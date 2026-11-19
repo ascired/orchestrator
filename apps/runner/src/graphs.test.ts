@@ -61,6 +61,22 @@ const node = {
   config: { instruction: 'hello' },
 }
 
+function loadedGameText(): NodeTypeDefinition {
+  const entry = loadPacks().list().find((item) => item.typeId === 'game.text')
+  assert.ok(entry)
+  return entry
+}
+
+function firstEnumValue(entry: NodeTypeDefinition, key: string): string {
+  const properties = entry.configSchema.properties
+  assert.ok(properties && typeof properties === 'object' && !Array.isArray(properties))
+  const property = (properties as Record<string, unknown>)[key]
+  assert.ok(property && typeof property === 'object' && !Array.isArray(property))
+  const values = (property as { enum?: unknown }).enum
+  assert.ok(Array.isArray(values) && typeof values[0] === 'string')
+  return values[0]
+}
+
 test('the first save stores one Untitled graph and mints a lowercase id', async () => {
   const { db, app } = setup()
   const response = await post(app, { schemaVersion: 1, nodes: [], edges: [] })
@@ -272,16 +288,43 @@ test('the default bind is loopback and the data directory holds one sqlite file'
   }
 })
 
-test('the game pack registers no types', () => {
-  assert.deepEqual(loadPacks().list(), [])
+test('the game pack registers game.text', () => {
+  const listed = loadPacks().list()
+  assert.deepEqual(
+    listed.map((entry) => entry.typeId),
+    ['game.text'],
+  )
+  assert.equal(listed[0]?.targetMediaType, null)
 })
 
-test('an empty pack beside the composition lists no node types', async () => {
+test('an empty pack beside the game pack lists only game.text', async () => {
+  const db = new Database(':memory:')
   const registry = loadPacks(() => {})
-  const app = createApp({ store: createGraphStore(new Database(':memory:')), origin, registry })
+  const app = createApp({ store: createGraphStore(db), origin, registry })
   const response = await app.request('/node-types')
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { nodeTypes: [] })
+  const body = (await response.json()) as { nodeTypes: NodeTypeDefinition[] }
+  assert.deepEqual(body.nodeTypes, registry.list())
+  assert.deepEqual(
+    body.nodeTypes.map((entry) => entry.typeId),
+    ['game.text'],
+  )
+  assert.equal(body.nodeTypes[0]?.targetMediaType, null)
+  assert.deepEqual(
+    body.nodeTypes[0]?.ports.map((port) => [port.id, port.direction, port.mediaType, port.required]),
+    [
+      ['text', 'in', 'text', false],
+      ['text', 'out', 'text', true],
+    ],
+  )
+  const schema = body.nodeTypes[0]?.configSchema
+  assert.equal(schema?.type, 'object')
+  assert.equal(schema?.additionalProperties, false)
+  assert.deepEqual(schema?.required, ['kind', 'instruction'])
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all() as { name: string }[]
+  assert.deepEqual(tables, [{ name: 'graphs' }])
 })
 
 test('one fixture type is listed with its four fields', async () => {
@@ -301,7 +344,7 @@ test('one fixture type is listed with its four fields', async () => {
   const app = createApp({ store: createGraphStore(db), origin, registry })
   const response = await app.request('/node-types')
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { nodeTypes: [entry] })
+  assert.deepEqual(await response.json(), { nodeTypes: [...loadPacks().list(), entry] })
 
   const sample = { ...node, typeId: 'fixture.sample' }
   const savedResponse = await post(app, { schemaVersion: 1, nodes: [sample], edges: [] })
@@ -358,6 +401,107 @@ test('an unregistered type id is not written and stored nodes stay', async () =>
   assert.equal(count(fresh.db), 0)
 })
 
+test('a saved game.text node returns kind, instruction, and position', async () => {
+  const kind = firstEnumValue(loadedGameText(), 'kind')
+  const text = {
+    id: '00000000-0000-4000-8000-0000000000c1',
+    typeId: 'game.text',
+    position: { x: 32, y: 64 },
+    config: { kind, instruction: 'Hold the gate.' },
+  }
+  const emptyInstruction = {
+    id: '00000000-0000-4000-8000-0000000000c2',
+    typeId: 'game.text',
+    position: { x: 0, y: 0 },
+    config: { kind, instruction: '' },
+  }
+  const db = new Database(':memory:')
+  const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
+  const saved = (await (await post(app, {
+    schemaVersion: 1,
+    nodes: [text, emptyInstruction],
+    edges: [],
+  })).json()) as GraphDocument
+  const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+  assert.deepEqual(opened.nodes, [text, emptyInstruction])
+  assert.equal(count(db), 1)
+})
+
+test('a game.text config outside its schema is not written', async () => {
+  const kind = firstEnumValue(loadedGameText(), 'kind')
+  const stored = {
+    id: '00000000-0000-4000-8000-0000000000c1',
+    typeId: 'game.text',
+    position: { x: 1, y: 2 },
+    config: { kind, instruction: 'Hold the gate.' },
+  }
+  const db = new Database(':memory:')
+  const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
+  const saved = (await (await post(app, { schemaVersion: 1, nodes: [stored], edges: [] })).json()) as GraphDocument
+  const cases = [
+    { kind: 'outside', instruction: 'Hold the gate.' },
+    { kind, instruction: 12 },
+    { kind, instruction: 'Hold the gate.', extra: true },
+    { instruction: 'Hold the gate.' },
+    { kind },
+  ]
+  for (const config of cases) {
+    const response = await post(app, { ...saved, nodes: [{ ...stored, config }] })
+    assert.equal(response.status, 400, JSON.stringify(config))
+    assert.deepEqual(await response.json(), {
+      error: { code: 'invalid-graph', message: 'The graph document is invalid.' },
+    })
+    assert.equal(count(db), 1)
+    const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(opened.nodes, [stored])
+  }
+
+  const mixed = await post(app, {
+    ...saved,
+    nodes: [
+      { ...stored, config: { kind: 'outside', instruction: '' } },
+      { ...node, id: '00000000-0000-4000-8000-0000000000c3', typeId: 'game.icon' },
+    ],
+  })
+  assert.equal(mixed.status, 400)
+  assert.deepEqual(await mixed.json(), {
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+  })
+  assert.equal(count(db), 1)
+  const still = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+  assert.deepEqual(still.nodes, [stored])
+
+  const freshDb = new Database(':memory:')
+  const fresh = createApp({ store: createGraphStore(freshDb), origin, registry: loadPacks() })
+  const refused = await post(fresh, {
+    schemaVersion: 1,
+    nodes: [{ ...stored, config: { kind: 'outside', instruction: '' } }],
+    edges: [],
+  })
+  assert.equal(refused.status, 400)
+  assert.deepEqual(await refused.json(), {
+    error: { code: 'invalid-graph', message: 'The graph document is invalid.' },
+  })
+  assert.equal(count(freshDb), 0)
+})
+
+test('game.icon is unregistered on the composition and is not written', async () => {
+  const db = new Database(':memory:')
+  const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
+  const response = await post(app, {
+    schemaVersion: 1,
+    nodes: [{ ...node, typeId: 'game.icon' }],
+    edges: [],
+  })
+  assert.equal(response.status, 400)
+  const payload = await response.json()
+  assert.equal(Array.isArray(payload), false)
+  assert.deepEqual(payload, {
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+  })
+  assert.equal(count(db), 0)
+})
+
 test('a duplicate type id during load does not listen and the first stays', async () => {
   const entry = definition('fixture.sample', 'text')
   let registry: Registry | undefined
@@ -380,7 +524,7 @@ test('a duplicate type id during load does not listen and the first stays', asyn
       },
     )
     assert.equal(running, undefined)
-    assert.deepEqual(registry?.list(), [entry])
+    assert.deepEqual(registry?.list(), [...loadPacks().list(), entry])
   } finally {
     if (running) await running.close()
     rmSync(dataDir, { recursive: true, force: true })
@@ -409,7 +553,10 @@ test('pack id core during load does not listen and names the type id', async () 
       },
     )
     assert.equal(running, undefined)
-    assert.deepEqual(listed, [])
+    assert.deepEqual(
+      listed.map((entry) => entry.typeId),
+      ['game.text'],
+    )
   } finally {
     if (running) await running.close()
     rmSync(dataDir, { recursive: true, force: true })

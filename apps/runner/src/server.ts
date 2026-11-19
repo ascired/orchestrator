@@ -71,6 +71,13 @@ export function createApp(options: { store: GraphStore; origin: string; registry
         400,
       )
     }
+    const invalidConfig = parsed.data.nodes.find((node) => {
+      const definition = options.registry.list().find((entry) => entry.typeId === node.typeId)
+      return !definition || !configSatisfies(definition.configSchema, node.config)
+    })
+    if (invalidConfig) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
     try {
       return c.json(options.store.save(parsed.data))
     } catch {
@@ -155,6 +162,38 @@ export async function start(
     if (server) await closeServer(server).catch(() => undefined)
     throw error
   }
+}
+
+function configSatisfies(schema: Record<string, unknown>, config: Record<string, unknown>): boolean {
+  if (schema.type === 'object' && !isPlainObject(config)) return false
+  const properties = isPlainObject(schema.properties) ? schema.properties : undefined
+  if (schema.additionalProperties === false) {
+    const allowed = new Set(properties ? Object.keys(properties) : [])
+    for (const key of Object.keys(config)) {
+      if (!allowed.has(key)) return false
+    }
+  }
+  if (Array.isArray(schema.required)) {
+    for (const key of schema.required) {
+      if (typeof key !== 'string' || !Object.hasOwn(config, key)) return false
+    }
+  }
+  if (!properties) return true
+  for (const [key, property] of Object.entries(properties)) {
+    if (!Object.hasOwn(config, key) || !isPlainObject(property)) continue
+    if (!propertySatisfies(property, config[key])) return false
+  }
+  return true
+}
+
+function propertySatisfies(schema: Record<string, unknown>, value: unknown): boolean {
+  if (schema.type === 'string' && typeof value !== 'string') return false
+  if (Array.isArray(schema.enum) && !schema.enum.some((item) => Object.is(item, value))) return false
+  return true
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function portFrom(value: string | undefined): number {

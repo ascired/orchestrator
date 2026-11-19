@@ -68,10 +68,34 @@ function button(label: string): HTMLButtonElement {
   return found
 }
 
+const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
+
 const listedType: NodeTypeEntry = {
   typeId: 'fixture.sample',
-  configSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema' },
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    additionalProperties: false,
+    required: ['mood', 'line'],
+    properties: {
+      mood: { type: 'string', enum: ['calm', 'sharp'], title: 'Mood' },
+      line: { type: 'string', title: 'Line' },
+    },
+  },
   ports: [{ id: 'out', direction: 'out', mediaType: 'text', required: true }],
+  targetMediaType: null,
+}
+
+const enumOnlyType: NodeTypeEntry = {
+  typeId: 'fixture.enum',
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    properties: {
+      shade: { type: 'string', enum: ['red', 'blue'], title: 'Shade' },
+    },
+  },
+  ports: [],
   targetMediaType: null,
 }
 
@@ -501,7 +525,46 @@ test('a blank field is not an attempt', async () => {
   await view.cleanup()
 })
 
-test('a listed id adds no node and does not show the refusal', async () => {
+function graphNodes(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('.react-flow__node')]
+}
+
+function nodePosition(node: HTMLElement): { x: number; y: number } {
+  const match = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(node.style.transform)
+  if (!match) throw new Error(`Missing position for ${node.getAttribute('data-id')}`)
+  return { x: Number(match[1]), y: Number(match[2]) }
+}
+
+function inspectorControls(): (HTMLSelectElement | HTMLTextAreaElement)[] {
+  return [...document.querySelectorAll('.inspector .field-control')].filter(
+    (item): item is HTMLSelectElement | HTMLTextAreaElement =>
+      item instanceof HTMLSelectElement || item instanceof HTMLTextAreaElement,
+  )
+}
+
+function labelTitle(label: Element): string {
+  const text = [...label.childNodes].find((node) => node.nodeType === Node.TEXT_NODE)
+  return text?.textContent?.trim() ?? ''
+}
+
+function setControlValue(field: HTMLSelectElement | HTMLTextAreaElement, value: string) {
+  const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
+  setter?.call(field, value)
+  field.dispatchEvent(new window.Event('input', { bubbles: true }))
+  field.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+async function place(typeId: string) {
+  await act(async () => {
+    setInputValue(typeField(), typeId)
+  })
+  await act(async () => {
+    button('Place').click()
+  })
+}
+
+test('a listed id is added and selected, and the node reads idle', async () => {
   let saved = 0
   const view = await render({
     async save() {
@@ -521,21 +584,252 @@ test('a listed id adds no node and does not show the refusal', async () => {
   assert.deepEqual(offeredIds(), ['fixture.sample'])
   assert.equal(text().includes('https://json-schema.org'), false)
   assert.equal(text().includes('game.text'), false)
-  const field = typeField()
-  await act(async () => {
-    setInputValue(field, 'fixture.sample')
-  })
-  await act(async () => {
-    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-  })
-  assert.equal(document.querySelector('[data-type-refusal]'), null)
-  assert.equal(nodeCount(), '0')
-  await act(async () => {
-    button('Place').click()
-  })
+  assert.equal(document.querySelector('.inspector')?.textContent, '')
+  await place('fixture.sample')
   assert.equal(document.querySelector('[data-type-refusal]'), null)
   assert.equal(text().includes('That Node type is not registered.'), false)
-  assert.equal(nodeCount(), '0')
+  assert.equal(nodeCount(), '1')
   assert.equal(saved, 0)
+  const node = graphNodes()[0]
+  assert.ok(node)
+  const toolbar = document.querySelector('.toolbar')
+  assert.ok(toolbar)
+  assert.equal((toolbar.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, true)
+  assert.equal(node.classList.contains('selected'), true)
+  assert.equal(node.classList.contains('draggable'), false)
+  assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
+  assert.equal(node.querySelector('.node-instruction')?.textContent, '')
+  assert.equal(node.textContent?.includes('fixture.sample'), false)
+  assert.equal(node.querySelector('button, a, input'), null)
+  assert.deepEqual(nodePosition(node), { x: 0, y: 0 })
+  const labels = [...document.querySelectorAll('.inspector .field-label')].map(labelTitle)
+  assert.deepEqual(labels, ['Mood', 'Line'])
+  const [mood, line] = inspectorControls()
+  assert.ok(mood instanceof HTMLSelectElement)
+  assert.ok(line instanceof HTMLTextAreaElement)
+  assert.deepEqual([...mood.options].map((option) => option.value), ['calm', 'sharp'])
+  assert.equal(mood.value, 'calm')
+  assert.equal(line.value, '')
+  await view.cleanup()
+})
+
+test('editing schema fields shows the instruction on the node', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [listedType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('fixture.sample')
+  const [mood, line] = inspectorControls()
+  assert.ok(mood instanceof HTMLSelectElement)
+  assert.ok(line instanceof HTMLTextAreaElement)
+  await act(async () => {
+    setControlValue(mood, 'sharp')
+    setControlValue(line, 'Hold the gate.')
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  assert.equal(node.querySelector('.node-instruction')?.textContent, 'Hold the gate.')
+  assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
+  assert.equal(mood.value, 'sharp')
+  await view.cleanup()
+})
+
+test('Enter opens the inspector, Tab moves through the fields, and Esc returns to the node', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [listedType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('fixture.sample')
+  const node = graphNodes()[0]
+  assert.ok(node)
+  node.focus()
+  await act(async () => {
+    node.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  const [mood, line] = inspectorControls()
+  assert.ok(mood instanceof HTMLSelectElement)
+  assert.ok(line instanceof HTMLTextAreaElement)
+  assert.equal(document.activeElement, mood)
+  await act(async () => {
+    mood.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement, line)
+  await act(async () => {
+    line.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, shiftKey: true }))
+  })
+  assert.equal(document.activeElement, mood)
+  await act(async () => {
+    mood.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement, node)
+  assert.equal(document.querySelector('.inspector .field-control') !== null, true)
+  assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
+  await view.cleanup()
+})
+
+test('save without a visit stores the defaults, and reopen keeps them', async () => {
+  const saves: { nodes: { id: string; typeId: string; position: { x: number; y: number }; config: Record<string, unknown> }[] }[] = []
+  let stored: GraphDocument | null = null
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      stored = {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: body.nodes,
+        edges: body.edges,
+      }
+      return stored
+    },
+    async list() {
+      return [{ id: savedId, name: 'Untitled' }]
+    },
+    async nodeTypes() {
+      return [listedType]
+    },
+    async open() {
+      if (!stored) throw new Error('nothing stored')
+      return stored
+    },
+  })
+  await place('fixture.sample')
+  await act(async () => {
+    button('Save').click()
+  })
+  const posted = saves[0]?.nodes[0]
+  assert.ok(posted)
+  assert.match(posted.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  assert.equal(posted.typeId, 'fixture.sample')
+  assert.deepEqual(posted.position, { x: 0, y: 0 })
+  assert.deepEqual(posted.config, { mood: 'calm', line: '' })
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+  })
+  assert.equal(nodeCount(), '1')
+  assert.equal(document.querySelector('.inspector')?.textContent, '')
+  const reopened = graphNodes()[0]
+  assert.ok(reopened)
+  assert.deepEqual(nodePosition(reopened), { x: 0, y: 0 })
+  assert.equal(reopened.querySelector('.node-instruction')?.textContent, '')
+  assert.equal(reopened.querySelector('.node-status')?.textContent, 'idle')
+  reopened.focus()
+  await act(async () => {
+    reopened.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  const [mood, line] = inspectorControls()
+  assert.ok(mood instanceof HTMLSelectElement)
+  assert.ok(line instanceof HTMLTextAreaElement)
+  assert.equal(document.activeElement, mood)
+  assert.equal(mood.value, 'calm')
+  assert.equal(line.value, '')
+  await view.cleanup()
+})
+
+test('a later node skips a position that is already taken', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return [{ id: savedId, name: 'Untitled' }]
+    },
+    async nodeTypes() {
+      return [listedType]
+    },
+    async open() {
+      return {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: [
+          {
+            id: nodeId,
+            typeId: 'fixture.sample',
+            position: { x: 0, y: 0 },
+            config: { mood: 'calm', line: 'kept' },
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000000dd',
+            typeId: 'fixture.sample',
+            position: { x: 32, y: 32 },
+            config: { mood: 'sharp', line: '' },
+          },
+        ],
+        edges: [],
+      }
+    },
+  })
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+  })
+  await place('fixture.sample')
+  const nodes = graphNodes()
+  assert.equal(nodes.length, 3)
+  assert.deepEqual(nodes.map(nodePosition), [
+    { x: 0, y: 0 },
+    { x: 32, y: 32 },
+    { x: 64, y: 64 },
+  ])
+  assert.equal(nodes[2]?.classList.contains('selected'), true)
+  assert.equal(nodes[0]?.querySelector('.node-instruction')?.textContent, 'kept')
+  assert.equal(nodes[2]?.querySelector('.node-status')?.textContent, 'idle')
+  await view.cleanup()
+})
+
+test('a schema with one enum shows that property', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [enumOnlyType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  assert.deepEqual(offeredIds(), ['fixture.enum'])
+  await place('fixture.enum')
+  const labels = [...document.querySelectorAll('.inspector .field-label')].map(labelTitle)
+  assert.deepEqual(labels, ['Shade'])
+  const [shade] = inspectorControls()
+  assert.ok(shade instanceof HTMLSelectElement)
+  assert.deepEqual([...shade.options].map((option) => option.value), ['red', 'blue'])
+  assert.equal(shade.value, 'red')
+  assert.equal(document.querySelector('.inspector textarea'), null)
+  const node = graphNodes()[0]
+  assert.ok(node)
+  assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
+  assert.equal(node.textContent?.includes('fixture.enum'), false)
   await view.cleanup()
 })
