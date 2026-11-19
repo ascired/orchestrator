@@ -1,0 +1,67 @@
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created, ready for development
+#   - in-progress: Developer actively working on implementation
+#   - review: Implementation complete, ready for review
+#   - done: Story completed
+
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+
+# Action Item Status:
+#   - open: Committed during a retrospective, not yet addressed
+#   - in-progress: Actively being worked on
+#   - done: Completed
+
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when its first story starts (via build's sprint sync)
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates the next story after the previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+# - Retrospective appends its action items to action_items; the status view surfaces open ones
+generated: 11-19-2026 15:01
+last_updated: 11-19-2026 15:01
+project: orchestrator
+project_key: NOKEY
+tracking_system: file-system
+story_location: d:\orchestrator\_bmad-output\implementation-artifacts
+development_status:
+  epic-1: backlog
+  1-1-save-and-reopen-a-graph: backlog
+  1-2-place-a-node-only-if-the-registry-lists-it: backlog
+  1-3-author-a-lore-dialogue-or-corporate-letter-node: backlog
+  1-4-connect-a-legal-edge-and-aim-a-critic: backlog
+  1-5-pin-a-world-bible-and-attach-exemplars: backlog
+  1-6-route-each-tier-outside-the-graph: backlog
+  1-7-run-a-text-node-and-read-its-artifact: backlog
+  1-8-expand-a-split-into-child-executions: backlog
+  1-9-retry-one-failed-node: backlog
+  1-10-judge-with-a-checklist-until-the-bound: backlog
+  1-11-leave-needs-decision: backlog
+  1-12-accept-or-reject-a-passed-artifact: backlog
+  1-13-rerun-finished-work-from-cache: backlog
+  1-14-export-accepted-artifacts: backlog
+  1-15-open-a-prior-run-and-delete-a-stored-artifact: backlog
+  1-16-pass-an-empty-geometry-list-through-without-the-worker: backlog
+  epic-1-retrospective: optional
+
+  epic-2: backlog
+  2-1-produce-one-icon-from-an-instruction: backlog
+  2-2-produce-one-portrait-per-named-emotion: backlog
+  2-3-judge-one-character-s-portraits-together: backlog
+  2-4-apply-geometry-on-this-machine: backlog
+  epic-2-retrospective: optional
+
+  epic-3: backlog
+  3-1-record-the-step-the-decision-and-what-it-is-for: backlog
+  3-2-follow-the-record-to-the-game-run: backlog
+  epic-3-retrospective: optional

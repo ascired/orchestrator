@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UX Design Validation: Universal AI DAG Orchestrator</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --border: #e7e5e4;
+    --text: #1c1917;
+    --muted: #78716c;
+    --verdict-strong: #16a34a;
+    --verdict-adequate: #65a30d;
+    --verdict-thin: #d97706;
+    --verdict-broken: #dc2626;
+    --sev-low: #64748b;
+    --sev-medium: #ca8a04;
+    --sev-high: #ea580c;
+    --sev-critical: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+  .container { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
+  header.report-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
+  }
+  .title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .title .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .synthesis {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--muted);
+    border-radius: 8px;
+    padding: 18px 22px;
+    margin-bottom: 24px;
+    font-size: 15.5px;
+  }
+  .synthesis p { margin: 0 0 10px; }
+  .synthesis p:last-child { margin-bottom: 0; }
+  .dimension-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+  .dim-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .dim-card .dim-name { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .dim-card .dim-verdict { font-size: 14px; font-weight: 600; }
+  section.dimension, section.reviewer-section { margin-bottom: 14px; }
+  section.dimension details, section.reviewer-section details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  section summary {
+    padding: 14px 20px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  section summary::-webkit-details-marker { display: none; }
+  section summary::before {
+    content: "▸";
+    display: inline-block;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  section details[open] summary::before { transform: rotate(90deg); }
+  section summary h2 {
+    display: inline;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    flex: 1;
+  }
+  .verdict-pill {
+    font-size: 11px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: white;
+  }
+  .verdict-strong { background: var(--verdict-strong); }
+  .verdict-adequate { background: var(--verdict-adequate); }
+  .verdict-thin { background: var(--verdict-thin); }
+  .verdict-broken { background: var(--verdict-broken); }
+  .dim-body { padding: 4px 20px 18px; }
+  .dim-judgment { color: var(--text); font-size: 14.5px; }
+  .dim-judgment p { margin: 0 0 10px; }
+  .findings-list { padding: 0 20px 4px; }
+  article.finding { padding: 14px 0; border-top: 1px solid var(--border); }
+  article.finding:first-child { border-top: none; }
+  article.finding header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .badge {
+    font-size: 10.5px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .badge-sev-low { background: rgba(100, 116, 139, 0.12); color: var(--sev-low); }
+  .badge-sev-medium { background: rgba(202, 138, 4, 0.14); color: var(--sev-medium); }
+  .badge-sev-high { background: rgba(234, 88, 12, 0.14); color: var(--sev-high); }
+  .badge-sev-critical { background: rgba(220, 38, 38, 0.14); color: var(--sev-critical); }
+  .finding-title { margin: 0; font-size: 15px; font-weight: 500; flex: 1; min-width: 200px; }
+  .finding-location { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--muted); }
+  .finding-note, .finding-fix { margin-top: 6px; font-size: 14px; }
+  .finding-fix strong { color: var(--muted); font-weight: 500; }
+  .reviewer-source {
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  .mechanical {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-top: 24px;
+    font-size: 14px;
+  }
+  .mechanical h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .mechanical ul { margin: 0; padding-left: 20px; }
+  .mechanical li { margin-bottom: 4px; color: var(--text); }
+  footer.report-footer {
+    margin-top: 40px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  footer .meta { display: flex; gap: 24px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div class="title">
+        <h1>Universal AI DAG Orchestrator — UX Design Validation Report</h1>
+        <div class="subtitle">_bmad-output/planning-artifacts/ux-designs/ux-orchestrator-2026-11-18/</div>
+      </div>
+    </header>
+
+    <div class="synthesis">
+      <p>A consumer can build the one journey, the status machine, and the visual tokens from this pair. UJ-1 is a real Key Flow, every named component has both a visual rule and a behavioral rule, and every token reference resolves. The pair is not yet a closed contract: five load-bearing behaviors are still ambiguous, so story-dev or architecture will guess on post-reject recovery, portrait and icon cardinality, where a Corporate Letter sits beside its exemplars, whether Style Exemplars fan out to every Node, and whether the Critic is its own Node.</p>
+      <p>The accessibility review shifts that picture. Named text pairs meet WCAG 2.2 AA, and status is a word plus color, but the keyboard floor only covers the inspector, the focused gate action, and Esc on export and the tier panel. Tai cannot place Nodes, connect them, or export from the keyboard. The floor is thin.</p>
+    </div>
+
+    <div class="dimension-summary">
+      <div class="dim-card"><div class="dim-name">Flow coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Token completeness</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Component coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">State coverage</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Visual reference coverage</div><div class="dim-verdict" style="color: var(--verdict-strong)">strong</div></div>
+      <div class="dim-card"><div class="dim-name">Bloat &amp; overspecification</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Inheritance discipline</div><div class="dim-verdict" style="color: var(--verdict-adequate)">adequate</div></div>
+      <div class="dim-card"><div class="dim-name">Shape fit</div><div class="dim-verdict" style="color: var(--verdict-strong)">strong</div></div>
+    </div>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Flow coverage</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>UJ-1 has protagonist Tai, steps 1–8, a climax, a resolution, and the OpenRouter failure path. FR-1 through FR-13 are present as behavior or as an explicit non-screen. Four behaviors inside that journey are still unnamed.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Reject has no next state</h3><span class="finding-location">EXPERIENCE.md UJ-1 step 7</span></header><div class="finding-note">After Reject at waiting for approval, the next state and the rerun are unnamed. FR-7 still lets Tai change the instruction and run that Node again. Edit and rerun and Raise the bound are attached only to needs decision.</div><div class="finding-fix"><strong>Fix:</strong> Name the status after Reject, and give that state the instruction edit and rerun. Keep Accept absent from needs decision.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Portrait and icon counts are unstated</h3><span class="finding-location">EXPERIENCE.md UJ-1 steps 3 and 7</span></header><div class="finding-note">The flow names emotions and shows portraits together. It never says one portrait Artifact per named emotion, tied to that character, or one icon Artifact per instruction.</div><div class="finding-fix"><strong>Fix:</strong> State both counts in the flow and on the inspector, in the PRD's words.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Dialogue has no World Bible context</h3><span class="finding-location">EXPERIENCE.md canvas, UJ-1 step 6</span></header><div class="finding-note">A dialogue Artifact is readable on the canvas. Presentation against a World Bible tone and era is absent. Corporate Letter comparison is specified.</div><div class="finding-fix"><strong>Fix:</strong> Say where the tone and the era are shown beside the dialogue Artifact when the World Bible states them.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">A prior Run does not open the Artifact</h3><span class="finding-location">EXPERIENCE.md run-record</span></header><div class="finding-note">FR-8 says Tai can open any Artifact from a Run. A prior Run only leads to what happened in the Run record.</div><div class="finding-fix"><strong>Fix:</strong> Say whether opening a prior Run also opens the Artifact, and on which surface.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Token completeness</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>Every color has a hex value. Every token reference resolves. The stated text pairs meet WCAG AA for normal text. The hairline that is supposed to separate surfaces does not.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">The hairline does not separate surfaces</h3><span class="finding-location">DESIGN.md Colors, Elevation</span></header><div class="finding-note">Surface on surface-raised is about 1.1:1. The line on those surfaces is about 1.2:1 and 1.4:1, under the 3:1 non-text boundary. Depth is that pair plus a 1px line, with no shadow.</div><div class="finding-fix"><strong>Fix:</strong> Darken the line until it is at least 3:1 on both surfaces, or state that the hairline is not the identifier and name what is.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-low">low</span><h3 class="finding-title">Light-only is implicit</h3><span class="finding-location">DESIGN.md Colors</span></header><div class="finding-note">Dark mode was an open fast-path concern and is not tagged. There is no dark token.</div><div class="finding-fix"><strong>Fix:</strong> One sentence that v1 is light-only.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Component coverage</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>The eleven named components each have a visual block and a behavioral row. Two inspector controls have behavior and no visual rule.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Delete and rerun have no visual rule</h3><span class="finding-location">EXPERIENCE.md inspector</span></header><div class="finding-note">Delete and "Run this Node again" are specified as behavior. DESIGN.md never says whether they use the secondary ink-and-line treatment or danger.</div><div class="finding-fix"><strong>Fix:</strong> Name both as the same secondary control as Reject and Save, or state a danger treatment for Delete.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>State coverage</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>Every information-architecture surface has an empty, load, or blocked treatment that applies to this product. Permission-denied does not apply. Two surfaces disagree about the letter comparison, and list and copy failures are silent.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Corporate Letter comparison has two surfaces</h3><span class="finding-location">DESIGN.md canvas; EXPERIENCE.md inspector</span></header><div class="finding-note">DESIGN.md reads the letter on the canvas beside its exemplars. EXPERIENCE.md shows that view in the inspector. The canvas row in EXPERIENCE.md only says the text is readable.</div><div class="finding-fix"><strong>Fix:</strong> Pick one surface, and use that sentence in both spines.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">List and copy failures are silent</h3><span class="finding-location">EXPERIENCE.md Saved graphs, Prior runs, Export</span></header><div class="finding-note">The lists are withheld until read, and they do not say what appears if the read fails. Export does not say what appears if the folder write fails.</div><div class="finding-fix"><strong>Fix:</strong> One visible error for a list that cannot be read, and one for a copy that did not happen, with nothing copied.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-low">low</span><h3 class="finding-title">Esc names no receiving control</h3><span class="finding-location">EXPERIENCE.md Interaction Primitives</span></header><div class="finding-note">Esc returns focus to the canvas without naming a control.</div><div class="finding-fix"><strong>Fix:</strong> Name the control that receives focus.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Visual reference coverage</h2><span class="verdict-pill verdict-strong">strong</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>mockups/ and wireframes/ are absent. imports/ is empty. There are no visual files to link and no orphans. Spines win on conflict is stated once, at the end of EXPERIENCE.md.</p></div></div>
+        <div class="findings-list"></div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Bloat &amp; overspecification</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>DESIGN.md prose is tied to tokens. EXPERIENCE.md stays concrete. The canvas and node rows repeat rules already committed in State Patterns and UJ-1.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Canvas and node rows repeat the contract</h3><span class="finding-location">EXPERIENCE.md canvas and node</span></header><div class="finding-note">Those two cells repeat status meanings, the GPU queue, critic start gates, edge refusal, and unregistered types.</div><div class="finding-fix"><strong>Fix:</strong> Keep each row to what the component does. Leave per-state copy in State Patterns.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Inheritance discipline</h2><span class="verdict-pill verdict-adequate">adequate</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>Sources resolve. The UJ-1 title and the nine status strings match the PRD. Component names match across both files. Two product structures still disagree with the PRD wording.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Style Exemplars do not fan out</h3><span class="finding-location">EXPERIENCE.md inspector; PRD FR-3</span></header><div class="finding-note">Both spines attach exemplars on the selected Node. FR-3 says every generative Node in the Run receives them. FR-4 attaches letter Style Exemplars to the Run.</div><div class="finding-fix"><strong>Fix:</strong> State the fan-out, or explicitly narrow FR-3 and tag that override.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Critic may be a Node or a field set</h3><span class="finding-location">EXPERIENCE.md inspector; PRD §3</span></header><div class="finding-note">The checklist, the retry bound, and the instruction sit on the selected Node. Nothing says whether Tai places a Critic Node.</div><div class="finding-fix"><strong>Fix:</strong> One sentence. Either the Critic is fields on the generative Node, or Tai places a Critic Node that owns the checklist and the bound.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <section class="dimension">
+      <details>
+        <summary><h2>Shape fit</h2><span class="verdict-pill verdict-strong">strong</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>DESIGN.md sections are in canonical order. EXPERIENCE.md has the required sections. Responsive is present because a window breakpoint is stated. Inspiration is omitted because no reference product was named.</p></div></div>
+        <div class="findings-list"></div>
+      </details>
+    </section>
+
+    <section class="reviewer-section">
+      <details open>
+        <summary><h2>Accessibility review</h2><span class="reviewer-source">review-accessibility.md</span></summary>
+        <div class="dim-body"><div class="dim-judgment"><p>The named text pairs meet WCAG 2.2 AA for normal text. The weakest, ink-muted on white, is 5.74:1. Status is a word plus color. The keyboard floor does not cover placing Nodes, connecting them, or export, so Tai cannot finish UJ-1 from the keyboard. Thin.</p></div></div>
+        <div class="findings-list">
+          <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Canvas has no keyboard operation</h3><span class="finding-location">Interaction Primitives</span></header><div class="finding-note">Placing Nodes, moving among them, opening the inspector, choosing the World Bible version, following an Artifact link, and Start have no keyboard operation.</div><div class="finding-fix"><strong>Fix:</strong> Add these controls to the tab order. Enter opens the focused Node, starts the Run, or follows an Artifact link.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Connect is drag-only</h3><span class="finding-location">Interaction Primitives</span></header><div class="finding-note">Drag is the only connect gesture. Tai cannot assemble the Graph from the keyboard, and a pointer user must drag.</div><div class="finding-fix"><strong>Fix:</strong> Add a connect action on the focused Node that chooses a target and confirms with Enter. Offer the same sequence as clicks.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-critical">critical</span><h3 class="finding-title">Export has no keyboard path</h3><span class="finding-location">Export open</span></header><div class="finding-note">Export is the last step of UJ-1. The only key named for it is Esc, which closes the dialog.</div><div class="finding-fix"><strong>Fix:</strong> Put Export in the canvas tab order, move focus into the dialog when it opens, and let Tab and Enter choose the folder and confirm.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Focus return is incomplete</h3><span class="finding-location">Accessibility Floor</span></header><div class="finding-note">Esc returns to the canvas only from export and the tier panel. The inspector, the lists, and the magnified image have no focus order.</div><div class="finding-fix"><strong>Fix:</strong> Focus the first control when a panel opens. Esc returns to the control that opened it. Esc from the inspector returns to the selected Node.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Image names omit artifact versus exemplar</h3><span class="finding-location">Image compare</span></header><div class="finding-note">The magnified image is named only with the emotion. Native views and Style Exemplars are unnamed, including when portraits are shown together.</div><div class="finding-fix"><strong>Fix:</strong> Name each portrait with its emotion and the word artifact. Name each Style Exemplar as a style exemplar. Keep identity scores out of those names.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Status changes are not announced</h3><span class="finding-location">State Patterns</span></header><div class="finding-note">Status, token progress, queued text, critic notes, and errors change on the canvas while focus may stay in the inspector. No live region is specified.</div><div class="finding-fix"><strong>Fix:</strong> Announce progress politely. Announce failures and blocks assertively. Do not move focus.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-high">high</span><h3 class="finding-title">Recovery controls are outside the keyboard contract</h3><span class="finding-location">inspector, failed</span></header><div class="finding-note">"Run this Node again" and Delete are the recovery and retention controls. The keyboard contract names inspector fields and gate actions only.</div><div class="finding-fix"><strong>Fix:</strong> Include both in the inspector tab order and activate them with Enter.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Saved graphs and prior runs are pointer-only</h3><span class="finding-location">saved-graph-row, prior-run-row</span></header><div class="finding-note">Lists open and rows activate by pointer only.</div><div class="finding-fix"><strong>Fix:</strong> Place each list and its rows in the tab order and open the focused row with Enter.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Tier changes have no keyboard path</h3><span class="finding-location">tier-routes</span></header><div class="finding-note">Esc dismisses the panel. Changing a Tier or clearing the credential has no key.</div><div class="finding-fix"><strong>Fix:</strong> Tab through the three Tiers and the clear-credential control. Enter changes the focused Tier or clears the credential.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">The line misses the 3:1 boundary</h3><span class="finding-location">DESIGN.md Colors</span></header><div class="finding-note">The line is 1.35:1 on white and 1.23:1 on the canvas ground. The same hairline is flagged under token completeness.</div><div class="finding-fix"><strong>Fix:</strong> Darken the line until it is at least 3:1 on both surfaces, and add those pairs to the targets.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">The focus ring fails on accent fills</h3><span class="finding-location">Accessibility Floor</span></header><div class="finding-note">Ink on the canvas is 15:1. Ink on accent is 2.59:1, on attention 2.46:1, and on danger 2.00:1.</div><div class="finding-fix"><strong>Fix:</strong> Draw the ring outside the control on the surrounding surface, including around Start and Accept, and require 3:1 there.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Reduced motion is not the platform preference</h3><span class="finding-location">Accessibility Floor</span></header><div class="finding-note">The spine stops animation for status and token progress. It does not name the platform preference, or connect, magnify, and dialog motion.</div><div class="finding-fix"><strong>Fix:</strong> Follow the platform reduced-motion preference. Status, token progress, connecting, magnifying, and dialogs then do not animate.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-medium">medium</span><h3 class="finding-title">Block messages are not tied to fields</h3><span class="finding-location">Critic blocked</span></header><div class="finding-note">"Checklist needs an item." and "Retry bound is missing." are canvas sentences with no tie to those fields.</div><div class="finding-fix"><strong>Fix:</strong> Associate each sentence with the checklist or the retry bound.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-low">low</span><h3 class="finding-title">Target size is unstated</h3><span class="finding-location">gate-actions, image-compare</span></header><div class="finding-note">Gate actions are about 36px tall. The 24 by 24 CSS pixel minimum is never stated.</div><div class="finding-fix"><strong>Fix:</strong> State that gate actions, and any control on a native or magnified image, are at least 24 by 24 CSS pixels.</div></article>
+          <article class="finding"><header><span class="badge badge-sev-low">low</span><h3 class="finding-title">The page language is unset</h3><span class="finding-location">Voice and Tone</span></header><div class="finding-note">Interface copy is English by assumption, and the page never identifies that language.</div><div class="finding-fix"><strong>Fix:</strong> Set the page language to English. Do not add a translation system.</div></article>
+        </div>
+      </details>
+    </section>
+
+    <div class="mechanical">
+      <h3>Mechanical notes</h3>
+      <ul>
+        <li>Both spines are status draft, created and updated 2026-11-18. Sources resolve.</li>
+        <li>No broken token reference. No Mermaid.</li>
+        <li>Spines-win is one sentence, only in EXPERIENCE.md.</li>
+        <li>Surface labels are title case. Component ids are kebab-case and match across both files.</li>
+        <li>The focus ring is specified only in EXPERIENCE.md. DESIGN.md has no focus rule.</li>
+        <li>imports/ is empty. mockups/ and wireframes/ are absent.</li>
+      </ul>
+    </div>
+
+    <footer class="report-footer">
+      <div class="meta">
+        <span>Rubric: review-rubric.md</span>
+        <span>Accessibility: review-accessibility.md</span>
+        <span>Generated: 2026-11-18T18:40:00+03:00</span>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
