@@ -1,0 +1,22 @@
+{
+  "name": "orchestrator",
+  "private": true,
+  "version": "0.0.0",
+  "engines": {
+    "node": "26.13.1"
+  },
+  "workspaces": [
+    "apps/web",
+    "apps/runner",
+    "apps/worker",
+    "packages/contracts",
+    "packages/core",
+    "packages/pack-game"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "start": "npm start --workspace @orchestrator/runner",
+    "dev": "npm run dev --workspace @orchestrator/web"
+  }
+}

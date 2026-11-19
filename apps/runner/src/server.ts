@@ -1,0 +1,173 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { serve, type ServerType } from '@hono/node-server'
+import { createRegistry } from '@orchestrator/core'
+import { register as registerGamePack } from '@orchestrator/pack-game'
+import {
+  errorBody,
+  errorCodes,
+  graphCommands,
+  graphSaveSchema,
+} from '@orchestrator/contracts'
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import Database from 'better-sqlite3'
+import { createGraphStore, type GraphStore } from './graphs.ts'
+
+export type RunnerConfig = {
+  bind: string
+  port: number
+  dataDir: string
+  origin: string
+}
+
+export function resolveConfig(env: Record<string, string | undefined> = process.env): RunnerConfig {
+  return {
+    bind: env.ORCHESTRATOR_BIND || '127.0.0.1',
+    port: portFrom(env.ORCHESTRATOR_PORT),
+    dataDir: env.ORCHESTRATOR_DATA || './data',
+    origin: env.ORCHESTRATOR_ORIGIN || 'http://127.0.0.1:5173',
+  }
+}
+
+export function loadPacks(): string[] {
+  const registry = createRegistry()
+  registerGamePack(registry)
+  const typeIds = registry.list()
+  if (typeIds.length !== 0) {
+    throw new Error('The game pack registered a type.')
+  }
+  return typeIds
+}
+
+export function createApp(options: { store: GraphStore; origin: string }): Hono {
+  if (options.origin === '*' || options.origin.trim() === '') {
+    throw new Error('The runner allows one origin.')
+  }
+
+  const app = new Hono()
+  app.use(
+    '*',
+    cors({
+      origin: options.origin,
+      allowMethods: ['GET', 'POST'],
+      allowHeaders: ['Content-Type'],
+    }),
+  )
+
+  app.on(graphCommands.saveGraph.method, graphCommands.saveGraph.path, async (c) => {
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = graphSaveSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    try {
+      return c.json(options.store.save(parsed.data))
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+  })
+
+  app.on(graphCommands.listGraphs.method, graphCommands.listGraphs.path, (c) => {
+    try {
+      return c.json({ graphs: options.store.list() })
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
+  app.on(graphCommands.openGraph.method, graphCommands.openGraph.path, (c) => {
+    const id = c.req.param('id')
+    if (!id) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    try {
+      const document = options.store.open(id)
+      if (!document) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+      return c.json(document)
+    } catch {
+      return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    }
+  })
+
+  app.notFound((c) => c.json(errorBody(errorCodes.notFound, 'Not found.'), 404))
+
+  return app
+}
+
+export type RunningRunner = {
+  bind: string
+  port: number
+  close(): Promise<void>
+}
+
+export async function start(overrides: Partial<RunnerConfig> = {}): Promise<RunningRunner> {
+  const config = { ...resolveConfig(), ...overrides }
+  if (config.origin === '*' || config.origin.trim() === '') {
+    throw new Error('The runner allows one origin.')
+  }
+  mkdirSync(config.dataDir, { recursive: true })
+  loadPacks()
+  const db = new Database(join(config.dataDir, 'runner.sqlite'))
+  let server: ServerType | undefined
+  try {
+    const app = createApp({ store: createGraphStore(db), origin: config.origin })
+    server = serve({
+      fetch: app.fetch,
+      hostname: config.bind,
+      port: config.port,
+    })
+    await waitUntilListening(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') {
+      throw new Error('The runner did not bind a TCP port.')
+    }
+    const listening = server
+    return {
+      bind: address.address,
+      port: address.port,
+      close() {
+        db.close()
+        return closeServer(listening)
+      },
+    }
+  } catch (error) {
+    db.close()
+    if (server) await closeServer(server).catch(() => undefined)
+    throw error
+  }
+}
+
+function portFrom(value: string | undefined): number {
+  if (value === undefined || value === '') return 8787
+  if (!/^\d+$/.test(value)) throw new Error('ORCHESTRATOR_PORT must be an integer.')
+  const port = Number(value)
+  if (port > 65535) throw new Error('ORCHESTRATOR_PORT is out of range.')
+  return port
+}
+
+function closeServer(server: ServerType): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()))
+  })
+}
+
+function waitUntilListening(server: ServerType): Promise<void> {
+  if (server.listening) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    server.once('listening', () => resolve())
+    server.once('error', (error: unknown) => reject(error))
+  })
+}
+
+const entry = process.argv[1]
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  start().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : 'The runner could not start.')
+    process.exit(1)
+  })
+}

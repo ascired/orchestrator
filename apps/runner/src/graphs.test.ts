@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { untitledGraphName, type GraphDocument } from '@orchestrator/contracts'
+import Database from 'better-sqlite3'
+import { createGraphStore } from './graphs.ts'
+import { createApp, loadPacks, resolveConfig, start } from './server.ts'
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const origin = 'http://127.0.0.1:5173'
+const root = fileURLToPath(new URL('../../../', import.meta.url))
+
+function setup() {
+  const db = new Database(':memory:')
+  const store = createGraphStore(db)
+  const app = createApp({ store, origin })
+  return { db, store, app }
+}
+
+async function post(app: ReturnType<typeof createApp>, body: unknown) {
+  return app.request('/graphs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function count(db: Database.Database): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM graphs').get() as { n: number }
+  return row.n
+}
+
+const node = {
+  id: '00000000-0000-4000-8000-000000000010',
+  typeId: 'note',
+  position: { x: 3, y: 4 },
+  config: { instruction: 'hello' },
+}
+
+test('the first save stores one Untitled graph and mints a lowercase id', async () => {
+  const { db, app } = setup()
+  const response = await post(app, { schemaVersion: 1, nodes: [], edges: [] })
+  assert.equal(response.status, 200)
+  const saved = (await response.json()) as GraphDocument
+  assert.equal(saved.schemaVersion, 1)
+  assert.equal(saved.name, untitledGraphName)
+  assert.match(saved.id, uuid)
+  assert.deepEqual(saved.nodes, [])
+  assert.deepEqual(saved.edges, [])
+  assert.equal(count(db), 1)
+  const listed = await app.request('/graphs')
+  assert.deepEqual(await listed.json(), { graphs: [{ id: saved.id, name: untitledGraphName }] })
+})
+
+test('renaming keeps the same id and one row, and a blank name is Untitled', async () => {
+  const { db, app } = setup()
+  const created = (await (await post(app, {
+    schemaVersion: 1,
+    nodes: [node],
+    edges: [],
+  })).json()) as GraphDocument
+
+  const renamedResponse = await post(app, { ...created, name: 'Letter' })
+  assert.equal(renamedResponse.status, 200)
+  const renamed = (await renamedResponse.json()) as GraphDocument
+  assert.equal(renamed.id, created.id)
+  assert.equal(renamed.name, 'Letter')
+  assert.deepEqual(renamed.nodes, [node])
+  assert.equal(count(db), 1)
+
+  const blank = (await (await post(app, { ...renamed, name: '   ' })).json()) as GraphDocument
+  assert.equal(blank.id, created.id)
+  assert.equal(blank.name, untitledGraphName)
+  assert.deepEqual(blank.nodes, [node])
+  assert.equal(count(db), 1)
+  const listed = (await (await app.request('/graphs')).json()) as { graphs: { id: string; name: string }[] }
+  assert.deepEqual(listed.graphs, [{ id: created.id, name: untitledGraphName }])
+})
+
+test('a bad document is refused and nothing is written', async () => {
+  const cases: unknown[] = [
+    { schemaVersion: 2, nodes: [], edges: [] },
+    { nodes: [], edges: [] },
+    { schemaVersion: 1, nodes: {}, edges: [] },
+    { schemaVersion: 1, nodes: [], edges: 'no' },
+    { schemaVersion: 1, id: 'not-a-uuid', nodes: [], edges: [] },
+    { schemaVersion: 1, id: '00000000-0000-4000-8000-0000000000AA', nodes: [], edges: [] },
+    { schemaVersion: 1, nodes: [{ id: node.id }], edges: [] },
+    { schemaVersion: 1, nodes: [], edges: [], runs: [] },
+    null,
+    [],
+  ]
+  for (const body of cases) {
+    const { db, app } = setup()
+    const response = await post(app, body)
+    assert.equal(response.status, 400, JSON.stringify(body))
+    const payload = (await response.json()) as { error?: { code?: string; message?: string }; graphs?: unknown }
+    assert.equal(payload.error?.code, 'invalid-graph')
+    assert.equal(typeof payload.error?.message, 'string')
+    assert.notEqual(payload.error?.message, '')
+    assert.equal(payload.graphs, undefined)
+    assert.equal(Array.isArray(payload), false)
+    assert.equal(count(db), 0)
+  }
+})
+
+test('an unknown id returns not-found and does not write', async () => {
+  const { db, app } = setup()
+  const response = await app.request('/graphs/00000000-0000-4000-8000-000000000099')
+  assert.equal(response.status, 404)
+  const payload = (await response.json()) as { error: { code: string; message: string } }
+  assert.equal(payload.error.code, 'not-found')
+  assert.notEqual(payload.error.message, '')
+  assert.equal(count(db), 0)
+})
+
+test('opening a saved id returns that document', async () => {
+  const { app } = setup()
+  const saved = (await (await post(app, { schemaVersion: 1, name: 'Letter', nodes: [], edges: [] })).json()) as GraphDocument
+  const response = await app.request(`/graphs/${saved.id}`)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), saved)
+})
+
+test('an empty list is an object and a failed list is not an array', async () => {
+  const empty = setup()
+  const emptyResponse = await empty.app.request('/graphs')
+  assert.equal(emptyResponse.status, 200)
+  assert.deepEqual(await emptyResponse.json(), { graphs: [] })
+
+  const failed = createApp({
+    origin,
+    store: {
+      save() {
+        throw new Error('save should not run')
+      },
+      list() {
+        throw new Error('disk read failed')
+      },
+      open() {
+        return null
+      },
+    },
+  })
+  const failedResponse = await failed.request('/graphs')
+  const payload = await failedResponse.json()
+  assert.equal(failedResponse.status, 500)
+  assert.equal(Array.isArray(payload), false)
+  assert.deepEqual(payload, { error: { code: 'list-failed', message: "Couldn't read the list." } })
+})
+
+test('the list is ordered by name, then id', async () => {
+  const { app } = setup()
+  const second = '00000000-0000-4000-8000-000000000002'
+  const first = '00000000-0000-4000-8000-000000000001'
+  await post(app, { schemaVersion: 1, id: second, name: 'Same', nodes: [], edges: [] })
+  await post(app, { schemaVersion: 1, id: first, name: 'Same', nodes: [], edges: [] })
+  await post(app, { schemaVersion: 1, name: 'Zed', nodes: [], edges: [] })
+  await post(app, { schemaVersion: 1, name: 'Alpha', nodes: [], edges: [] })
+  const listed = (await (await app.request('/graphs')).json()) as { graphs: { id: string; name: string }[] }
+  assert.deepEqual(
+    listed.graphs.map((graph) => graph.name),
+    ['Alpha', 'Same', 'Same', 'Zed'],
+  )
+  const same = listed.graphs.filter((graph) => graph.name === 'Same').map((graph) => graph.id)
+  assert.deepEqual(same, [first, second])
+})
+
+test('the only table is graphs', () => {
+  const { db } = setup()
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all() as { name: string }[]
+  assert.deepEqual(tables, [{ name: 'graphs' }])
+})
+
+test('a valid edge is stored and an edge missing sourcePort is refused', async () => {
+  const sourceId = '00000000-0000-4000-8000-000000000010'
+  const targetId = '00000000-0000-4000-8000-000000000011'
+  const edge = {
+    id: '00000000-0000-4000-8000-000000000012',
+    source: sourceId,
+    sourcePort: 'out',
+    target: targetId,
+    targetPort: 'in',
+  }
+  const nodes = [
+    { id: sourceId, typeId: 'note', position: { x: 0, y: 0 }, config: {} },
+    { id: targetId, typeId: 'note', position: { x: 40, y: 0 }, config: {} },
+  ]
+  const { app } = setup()
+  const saved = (await (await post(app, { schemaVersion: 1, name: 'Linked', nodes, edges: [edge] })).json()) as GraphDocument
+  const opened = await app.request(`/graphs/${saved.id}`)
+  assert.equal(opened.status, 200)
+  assert.deepEqual(((await opened.json()) as GraphDocument).edges, [edge])
+
+  const refused = setup()
+  const missingPort = await post(refused.app, {
+    schemaVersion: 1,
+    nodes,
+    edges: [{ id: edge.id, source: sourceId, target: targetId, targetPort: 'in' }],
+  })
+  assert.equal(missingPort.status, 400)
+  assert.equal(((await missingPort.json()) as { error: { code: string } }).error.code, 'invalid-graph')
+  assert.equal(count(refused.db), 0)
+})
+
+test('the save preflight allows POST and Content-Type', async () => {
+  const { app } = setup()
+  const response = await app.request('/graphs', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: origin,
+      'Access-Control-Request-Method': 'POST',
+    },
+  })
+  assert.match(response.headers.get('access-control-allow-methods') ?? '', /POST/)
+  assert.match(response.headers.get('access-control-allow-headers') ?? '', /content-type/i)
+})
+
+test('the runner allows one origin and does not allow every origin', async () => {
+  const { app } = setup()
+  assert.throws(() => createApp({ store: createGraphStore(new Database(':memory:')), origin: '*' }))
+  const allowed = await app.request('/graphs', { headers: { Origin: origin } })
+  const denied = await app.request('/graphs', { headers: { Origin: 'http://evil.example' } })
+  assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
+  assert.notEqual(allowed.headers.get('access-control-allow-origin'), '*')
+  assert.notEqual(denied.headers.get('access-control-allow-origin'), '*')
+  assert.notEqual(denied.headers.get('access-control-allow-origin'), 'http://evil.example')
+})
+
+test('the default bind is loopback and the data directory holds one sqlite file', async () => {
+  assert.deepEqual(resolveConfig({}), {
+    bind: '127.0.0.1',
+    port: 8787,
+    dataDir: './data',
+    origin,
+  })
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-'))
+  const running = await start({ dataDir, port: 0 })
+  try {
+    assert.equal(running.bind, '127.0.0.1')
+    assert.deepEqual(readdirSync(dataDir), ['runner.sqlite'])
+  } finally {
+    await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('the game pack registers no types', () => {
+  assert.deepEqual(loadPacks(), [])
+})
+
+test('the workspace seeds six packages and keeps the stated boundaries', () => {
+  const rootPackage = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+    engines: { node: string }
+    workspaces: string[]
+  }
+  assert.equal(rootPackage.engines.node, '26.13.1')
+  assert.deepEqual(rootPackage.workspaces, [
+    'apps/web',
+    'apps/runner',
+    'apps/worker',
+    'packages/contracts',
+    'packages/core',
+    'packages/pack-game',
+  ])
+
+  const web = JSON.parse(readFileSync(join(root, 'apps/web/package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+  const webDeps = { ...web.dependencies, ...web.devDependencies }
+  assert.equal(webDeps['@orchestrator/core'], undefined)
+  assert.equal(webDeps['@orchestrator/pack-game'], undefined)
+  assert.equal(webDeps.react, '19.3.1')
+  assert.equal(webDeps['react-dom'], '19.3.1')
+  assert.equal(webDeps.vite, '8.3.8')
+  assert.equal(webDeps['@xyflow/react'], '13.0.2')
+
+  const runner = JSON.parse(readFileSync(join(root, 'apps/runner/package.json'), 'utf8')) as {
+    dependencies: Record<string, string>
+    devDependencies: Record<string, string>
+    scripts: Record<string, string>
+  }
+  assert.equal(runner.dependencies.hono, '4.13.19')
+  assert.equal(runner.dependencies['@hono/node-server'], '2.1.9')
+  assert.equal(runner.dependencies['better-sqlite3'], '13.2.0')
+  assert.equal(runner.devDependencies.typescript, '7.0.2')
+  assert.equal(runner.scripts.listen, undefined)
+
+  const worker = JSON.parse(readFileSync(join(root, 'apps/worker/package.json'), 'utf8')) as {
+    scripts?: Record<string, string>
+    dependencies?: Record<string, string>
+  }
+  assert.equal(worker.scripts, undefined)
+  assert.equal(worker.dependencies, undefined)
+  const pyproject = readFileSync(join(root, 'apps/worker/pyproject.toml'), 'utf8')
+  assert.match(pyproject, /name = "orchestrator-worker"/)
+  for (const forbidden of ['fastapi', 'uvicorn', 'pillow', 'opencv', 'rembg', 'onnxruntime']) {
+    assert.equal(pyproject.toLowerCase().includes(forbidden), false)
+  }
+
+  const contracts = JSON.parse(readFileSync(join(root, 'packages/contracts/package.json'), 'utf8')) as {
+    dependencies: Record<string, string>
+  }
+  assert.equal(contracts.dependencies.zod, '4.6.7')
+
+  for (const file of sourceFiles(join(root, 'apps/web/src'))) {
+    const text = readFileSync(file, 'utf8')
+    assert.equal(text.includes('@orchestrator/core'), false, file)
+    assert.equal(text.includes('@orchestrator/pack-game'), false, file)
+    assert.equal(text.includes('engineering-record'), false, file)
+  }
+  for (const file of sourceFiles(join(root, 'packages/core/src'))) {
+    assert.equal(readFileSync(file, 'utf8').includes('pack-game'), false, file)
+  }
+  for (const file of sourceFiles(join(root, 'packages/pack-game/src'))) {
+    assert.equal(readFileSync(file, 'utf8').includes('@orchestrator/core'), false, file)
+  }
+  for (const dir of ['apps/runner/src', 'apps/web/src', 'packages']) {
+    for (const file of sourceFiles(join(root, dir))) {
+      assert.equal(readFileSync(file, 'utf8').includes('engineering-record'), false, file)
+    }
+  }
+})
+
+function sourceFiles(dir: string): string[] {
+  const found: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'fonts') continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) found.push(...sourceFiles(full))
+    else if (/\.(ts|tsx|js|mjs|css|toml|json)$/.test(entry.name) && !entry.name.endsWith('.test.ts')) found.push(full)
+  }
+  return found
+}

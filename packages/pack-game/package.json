@@ -1,0 +1,17 @@
+{
+  "name": "@orchestrator/pack-game",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "test": "node --test src/index.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

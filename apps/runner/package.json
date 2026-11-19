@@ -1,0 +1,27 @@
+{
+  "name": "@orchestrator/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.9",
+    "@orchestrator/contracts": "0.0.0",
+    "@orchestrator/core": "0.0.0",
+    "@orchestrator/pack-game": "0.0.0",
+    "better-sqlite3": "13.2.0",
+    "hono": "4.13.19"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test src/",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}
