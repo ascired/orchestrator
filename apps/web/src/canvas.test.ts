@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { GraphClient } from './api.ts'
-import type { GraphDocument, GraphSummary } from '@orchestrator/contracts'
+import type { GraphDocument, GraphSummary, NodeTypeEntry } from '@orchestrator/contracts'
 
 GlobalRegistrator.register({ url: 'http://127.0.0.1:5173/' })
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -68,13 +68,28 @@ function button(label: string): HTMLButtonElement {
   return found
 }
 
-async function render(client: GraphClient) {
+const listedType: NodeTypeEntry = {
+  typeId: 'fixture.sample',
+  configSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema' },
+  ports: [{ id: 'out', direction: 'out', mediaType: 'text', required: true }],
+  targetMediaType: null,
+}
+
+type CanvasClient = Omit<GraphClient, 'nodeTypes'> & { nodeTypes?: GraphClient['nodeTypes'] }
+
+async function render(client: CanvasClient) {
+  const ready: GraphClient = {
+    save: client.save,
+    list: client.list,
+    open: client.open,
+    nodeTypes: client.nodeTypes ?? (async () => []),
+  }
   const { createElement } = await import('react')
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   await act(async () => {
-    root.render(createElement(Canvas, { client }))
+    root.render(createElement(Canvas, { client: ready }))
   })
   return {
     async cleanup() {
@@ -95,6 +110,9 @@ test('a cold canvas shows no run and withholds the list', async () => {
     async list() {
       listed = true
       return []
+    },
+    async nodeTypes() {
+      return new Promise(() => {})
     },
     async open() {
       throw new Error('open should not run')
@@ -322,5 +340,202 @@ test('Enter in the row field saves that name, and Esc cancels or closes the list
   })
   assert.equal(document.querySelector('.graphs-panel'), null)
   assert.equal(document.activeElement, button('Graphs'))
+  await view.cleanup()
+})
+
+function typeField(): HTMLInputElement {
+  const field = document.querySelector('.node-type-field')
+  if (!(field instanceof HTMLInputElement)) throw new Error('Missing Node type field')
+  return field
+}
+
+function offeredIds(): string[] {
+  return [...document.querySelectorAll('.node-type-ids li')].map((item) => item.textContent ?? '')
+}
+
+function nodeCount(): string | null {
+  return document.querySelector('.canvas')?.getAttribute('data-node-count') ?? null
+}
+
+test('an empty type list offers the field and no ids', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  assert.equal(typeField() instanceof HTMLInputElement, true)
+  assert.equal(button('Place').textContent, 'Place')
+  assert.deepEqual(offeredIds(), [])
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(document.querySelector('[data-type-list-error]'), null)
+  assert.equal(text().includes('That Node type is not registered.'), false)
+  assert.equal(nodeCount(), '0')
+  await view.cleanup()
+})
+
+test('an unread type list withholds the field and does not look empty', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    nodeTypes: () => new Promise(() => {}),
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  assert.equal(document.querySelector('.node-type-field'), null)
+  assert.equal([...document.querySelectorAll('button')].some((item) => item.textContent === 'Place'), false)
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(document.querySelector('[data-type-list-error]'), null)
+  assert.equal(text().includes('That Node type is not registered.'), false)
+  assert.equal(text().includes("Couldn't read the list."), false)
+  assert.equal(nodeCount(), '0')
+  await view.cleanup()
+})
+
+test('a failed type list does not look empty', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      throw new Error('unreadable')
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  assert.equal(document.querySelector('[data-type-list-error]')?.textContent, "Couldn't read the list.")
+  assert.equal(document.querySelector('.node-type-field'), null)
+  assert.equal([...document.querySelectorAll('button')].some((item) => item.textContent === 'Place'), false)
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(text().includes('That Node type is not registered.'), false)
+  assert.equal(nodeCount(), '0')
+  await view.cleanup()
+})
+
+test('Enter and Place on an unregistered id add no node', async () => {
+  let saved = 0
+  const view = await render({
+    async save() {
+      saved += 1
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  const field = typeField()
+  await act(async () => {
+    setInputValue(field, 'game.text')
+  })
+  await act(async () => {
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('[data-type-refusal]')?.textContent, 'That Node type is not registered.')
+  assert.equal(nodeCount(), '0')
+  assert.equal(saved, 0)
+  await act(async () => {
+    button('Place').click()
+  })
+  assert.equal(document.querySelector('[data-type-refusal]')?.textContent, 'That Node type is not registered.')
+  assert.equal(nodeCount(), '0')
+  assert.equal(saved, 0)
+  await view.cleanup()
+})
+
+test('a blank field is not an attempt', async () => {
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  const field = typeField()
+  await act(async () => {
+    setInputValue(field, '   ')
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(nodeCount(), '0')
+  await act(async () => {
+    button('Place').click()
+  })
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(text().includes('That Node type is not registered.'), false)
+  assert.equal(nodeCount(), '0')
+
+  await act(async () => {
+    setInputValue(field, 'game.text')
+  })
+  await act(async () => {
+    button('Place').click()
+  })
+  assert.equal(document.querySelector('[data-type-refusal]')?.textContent, 'That Node type is not registered.')
+  await act(async () => {
+    setInputValue(field, '')
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(nodeCount(), '0')
+  await view.cleanup()
+})
+
+test('a listed id adds no node and does not show the refusal', async () => {
+  let saved = 0
+  const view = await render({
+    async save() {
+      saved += 1
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [listedType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  assert.deepEqual(offeredIds(), ['fixture.sample'])
+  assert.equal(text().includes('https://json-schema.org'), false)
+  assert.equal(text().includes('game.text'), false)
+  const field = typeField()
+  await act(async () => {
+    setInputValue(field, 'fixture.sample')
+  })
+  await act(async () => {
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(nodeCount(), '0')
+  await act(async () => {
+    button('Place').click()
+  })
+  assert.equal(document.querySelector('[data-type-refusal]'), null)
+  assert.equal(text().includes('That Node type is not registered.'), false)
+  assert.equal(nodeCount(), '0')
+  assert.equal(saved, 0)
   await view.cleanup()
 })

@@ -1,3 +1,5 @@
+const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
+
 export class DuplicateTypeIdError extends Error {
   readonly typeId: string
 
@@ -8,24 +10,113 @@ export class DuplicateTypeIdError extends Error {
   }
 }
 
+export class ReservedPackIdError extends Error {
+  readonly typeId: string
+
+  constructor(typeId: string) {
+    super(`Pack id core is reserved: ${typeId}`)
+    this.name = 'ReservedPackIdError'
+    this.typeId = typeId
+  }
+}
+
+export class InvalidNodeTypeError extends Error {
+  readonly typeId: string
+
+  constructor(typeId: string) {
+    super(`Invalid node type: ${typeId}`)
+    this.name = 'InvalidNodeTypeError'
+    this.typeId = typeId
+  }
+}
+
+export type NodePort = {
+  id: string
+  direction: 'in' | 'out'
+  mediaType: 'text' | 'image'
+  required: boolean
+}
+
+export type NodeTypeDefinition = {
+  typeId: string
+  configSchema: Record<string, unknown>
+  ports: NodePort[]
+  targetMediaType: 'text' | 'image' | null
+}
+
 export type Registry = {
-  register(typeId: string): void
+  register(definition: NodeTypeDefinition): void
   has(typeId: string): boolean
-  list(): string[]
+  list(): NodeTypeDefinition[]
 }
 
 export function createRegistry(): Registry {
-  const typeIds = new Set<string>()
+  const types = new Map<string, NodeTypeDefinition>()
   return {
-    register(typeId: string) {
-      if (typeIds.has(typeId)) throw new DuplicateTypeIdError(typeId)
-      typeIds.add(typeId)
+    register(definition: NodeTypeDefinition) {
+      const typeId = readTypeId(definition)
+      if (typeId.length === 0) throw new InvalidNodeTypeError(typeId)
+      if (packId(typeId) === 'core') throw new ReservedPackIdError(typeId)
+      if (types.has(typeId)) throw new DuplicateTypeIdError(typeId)
+      if (!isDefinition(definition)) throw new InvalidNodeTypeError(typeId)
+      types.set(typeId, {
+        typeId,
+        configSchema: definition.configSchema,
+        ports: definition.ports.map((port) => ({
+          id: port.id,
+          direction: port.direction,
+          mediaType: port.mediaType,
+          required: port.required,
+        })),
+        targetMediaType: definition.targetMediaType,
+      })
     },
     has(typeId: string) {
-      return typeIds.has(typeId)
+      return types.has(typeId)
     },
     list() {
-      return [...typeIds]
+      return [...types.values()]
     },
   }
+}
+
+function readTypeId(definition: NodeTypeDefinition): string {
+  if (definition === null || typeof definition !== 'object') return ''
+  return typeof definition.typeId === 'string' ? definition.typeId : ''
+}
+
+function packId(typeId: string): string {
+  const dot = typeId.indexOf('.')
+  return dot === -1 ? typeId : typeId.slice(0, dot)
+}
+
+function isDefinition(definition: NodeTypeDefinition): boolean {
+  return isConfigSchema(definition.configSchema) && isPorts(definition.ports) && isTarget(definition.targetMediaType)
+}
+
+function isConfigSchema(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  return (value as { $schema?: unknown }).$schema === schemaDialect
+}
+
+function isPorts(value: unknown): value is NodePort[] {
+  return Array.isArray(value) && value.every(isPort)
+}
+
+function isPort(value: unknown): value is NodePort {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const port = value as Record<string, unknown>
+  const keys = Object.keys(port)
+  if (keys.length !== 4) return false
+  return (
+    typeof port.id === 'string' &&
+    port.id.length > 0 &&
+    (port.direction === 'in' || port.direction === 'out') &&
+    (port.mediaType === 'text' || port.mediaType === 'image') &&
+    typeof port.required === 'boolean'
+  )
+}
+
+function isTarget(value: unknown): value is NodeTypeDefinition['targetMediaType'] {
+  return value === 'text' || value === 'image' || value === null
 }

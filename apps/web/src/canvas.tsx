@@ -7,6 +7,7 @@ import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListP
 const emptyDocument: GraphSave = { schemaVersion: 1, nodes: [], edges: [] }
 
 type Notice = { code: string; message: string }
+type TypePhase = 'unread' | 'ready' | 'failed'
 
 export function Canvas({ client }: { client: GraphClient }) {
   const [document, setDocument] = useState<GraphSave>(emptyDocument)
@@ -15,6 +16,10 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [graphs, setGraphs] = useState<GraphSummary[]>([])
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [typePhase, setTypePhase] = useState<TypePhase>('unread')
+  const [typeIds, setTypeIds] = useState<string[]>([])
+  const [typeDraft, setTypeDraft] = useState('')
+  const [typeRefusal, setTypeRefusal] = useState(false)
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
@@ -32,6 +37,25 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (listWasOpen.current && !listOpen) graphsButtonRef.current?.focus()
     listWasOpen.current = listOpen
   }, [listOpen])
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadTypes() {
+      try {
+        const entries = await client.nodeTypes()
+        if (cancelled) return
+        setTypeIds(entries.map((entry) => entry.typeId))
+        setTypePhase('ready')
+      } catch {
+        if (cancelled) return
+        setTypePhase('failed')
+      }
+    }
+    void loadTypes()
+    return () => {
+      cancelled = true
+    }
+  }, [client])
 
   async function save() {
     if (saving.current) return
@@ -97,6 +121,16 @@ export function Canvas({ client }: { client: GraphClient }) {
     setDrafts((current) => ({ ...current, [summary.id]: summary.name }))
   }
 
+  function attemptPlace() {
+    if (typePhase !== 'ready') return
+    const typeId = typeDraft.trim()
+    if (typeId === '') {
+      setTypeRefusal(false)
+      return
+    }
+    setTypeRefusal(!typeIds.includes(typeId))
+  }
+
   function cancelRename(id: string) {
     const graph = graphs.find((item) => item.id === id)
     if (!graph) return
@@ -145,7 +179,40 @@ export function Canvas({ client }: { client: GraphClient }) {
           >
             Graphs
           </button>
+          {typePhase === 'ready' ? (
+            <div className="node-type-offer">
+              <label className="node-type-label">
+                Node type
+                <input
+                  className="node-type-field"
+                  value={typeDraft}
+                  onChange={(event) => {
+                    setTypeDraft(event.target.value)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return
+                    event.preventDefault()
+                    attemptPlace()
+                  }}
+                />
+              </label>
+              <ul className="node-type-ids">
+                {typeIds.map((typeId) => (
+                  <li key={typeId}>{typeId}</li>
+                ))}
+              </ul>
+              <button type="button" className="place" onClick={() => attemptPlace()}>
+                Place
+              </button>
+            </div>
+          ) : null}
         </div>
+        {typePhase === 'failed' ? (
+          <p className="notice" role="alert" data-type-list-error>Couldn't read the list.</p>
+        ) : null}
+        {typeRefusal ? (
+          <p className="notice" role="alert" data-type-refusal>That Node type is not registered.</p>
+        ) : null}
         {notice ? (
           <p className="notice" role="alert">
             {notice.code} {notice.message}

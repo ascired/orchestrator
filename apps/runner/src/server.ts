@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
-import { createRegistry } from '@orchestrator/core'
+import { createRegistry, type Registry } from '@orchestrator/core'
 import { register as registerGamePack } from '@orchestrator/pack-game'
 import {
   errorBody,
@@ -31,17 +31,14 @@ export function resolveConfig(env: Record<string, string | undefined> = process.
   }
 }
 
-export function loadPacks(): string[] {
+export function loadPacks(extraPack?: (registrar: Registry) => void): Registry {
   const registry = createRegistry()
   registerGamePack(registry)
-  const typeIds = registry.list()
-  if (typeIds.length !== 0) {
-    throw new Error('The game pack registered a type.')
-  }
-  return typeIds
+  extraPack?.(registry)
+  return registry
 }
 
-export function createApp(options: { store: GraphStore; origin: string }): Hono {
+export function createApp(options: { store: GraphStore; origin: string; registry: Registry }): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
   }
@@ -66,6 +63,13 @@ export function createApp(options: { store: GraphStore; origin: string }): Hono 
     const parsed = graphSaveSchema.safeParse(body)
     if (!parsed.success) {
       return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const unregistered = parsed.data.nodes.find((node) => !options.registry.has(node.typeId))
+    if (unregistered) {
+      return c.json(
+        errorBody(errorCodes.typeUnregistered, `Type is not registered: ${unregistered.typeId}`),
+        400,
+      )
     }
     try {
       return c.json(options.store.save(parsed.data))
@@ -94,6 +98,14 @@ export function createApp(options: { store: GraphStore; origin: string }): Hono 
     }
   })
 
+  app.on(graphCommands.listNodeTypes.method, graphCommands.listNodeTypes.path, (c) => {
+    try {
+      return c.json({ nodeTypes: options.registry.list() })
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
   app.notFound((c) => c.json(errorBody(errorCodes.notFound, 'Not found.'), 404))
 
   return app
@@ -105,17 +117,20 @@ export type RunningRunner = {
   close(): Promise<void>
 }
 
-export async function start(overrides: Partial<RunnerConfig> = {}): Promise<RunningRunner> {
+export async function start(
+  overrides: Partial<RunnerConfig> = {},
+  extraPack?: (registrar: Registry) => void,
+): Promise<RunningRunner> {
   const config = { ...resolveConfig(), ...overrides }
   if (config.origin === '*' || config.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
   }
   mkdirSync(config.dataDir, { recursive: true })
-  loadPacks()
+  const registry = loadPacks(extraPack)
   const db = new Database(join(config.dataDir, 'runner.sqlite'))
   let server: ServerType | undefined
   try {
-    const app = createApp({ store: createGraphStore(db), origin: config.origin })
+    const app = createApp({ store: createGraphStore(db), origin: config.origin, registry })
     server = serve({
       fetch: app.fetch,
       hostname: config.bind,

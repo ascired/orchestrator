@@ -73,10 +73,26 @@ input:focus,
   align-items: center;
 }
 
+.node-type-offer,
+.node-type-label,
+.node-type-ids {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.node-type-ids {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .save,
+.place,
 .graphs-open,
 .row-open,
-.name-field {
+.name-field,
+.node-type-field {
   box-sizing: border-box;
   min-width: 24px;
   min-height: 24px;
@@ -84,6 +100,7 @@ input:focus,
 }
 
 .save,
+.place,
 .graphs-open {
   padding: 4px 12px;
   background: var(--raised);
@@ -173,7 +190,8 @@ input:focus,
   border: 0;
 }
 
-.name-field {
+.name-field,
+.node-type-field {
   min-width: 8rem;
   padding: 2px 8px;
   background: var(--raised);

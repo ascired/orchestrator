@@ -9,6 +9,9 @@ export {
   graphNodeSchema,
   graphSaveSchema,
   graphSummarySchema,
+  nodeTypeEntrySchema,
+  nodeTypeListSchema,
+  nodeTypePortSchema,
   openGraphPath,
   untitledGraphName,
 } from './graph.ts'
@@ -21,4 +24,6 @@ export type {
   GraphNode,
   GraphSave,
   GraphSummary,
+  NodeTypeEntry,
+  NodeTypeList,
 } from './graph.ts'

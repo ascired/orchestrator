@@ -31,6 +31,45 @@ test('save and open reject with the error envelope', async () => {
   })
 })
 
+test('the node type list is read and a failed read does not become an empty list', async () => {
+  const entry = {
+    typeId: 'fixture.sample',
+    configSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object' },
+    ports: [
+      { id: 'in', direction: 'in', mediaType: 'text', required: true },
+      { id: 'out', direction: 'out', mediaType: 'image', required: false },
+    ],
+    targetMediaType: 'text',
+  }
+  const calls: { url: string; method: string | undefined }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method })
+    return jsonResponse(200, { nodeTypes: [entry] })
+  })
+  assert.deepEqual(await client.nodeTypes(), [entry])
+  assert.deepEqual(calls, [{ url: 'http://127.0.0.1:8787/node-types', method: 'GET' }])
+
+  const empty = createRunnerClient(async () => jsonResponse(200, { nodeTypes: [] }))
+  assert.deepEqual(await empty.nodeTypes(), [])
+
+  const failed = createRunnerClient(async () => jsonResponse(500, {
+    error: { code: 'list-failed', message: "Couldn't read the list." },
+  }))
+  await assert.rejects(failed.nodeTypes(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.equal((error as { code?: string }).code, 'list-failed')
+    assert.equal(error.message, "Couldn't read the list.")
+    return true
+  })
+
+  const arrayBody = createRunnerClient(async () => jsonResponse(200, []))
+  await assert.rejects(arrayBody.nodeTypes(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.equal(Array.isArray(error), false)
+    return true
+  })
+})
+
 test('a failed list rejects', async () => {
   const client = createRunnerClient(async () => jsonResponse(500, {
     error: { code: 'list-failed', message: "Couldn't read the list." },

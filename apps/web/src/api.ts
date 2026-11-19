@@ -3,10 +3,12 @@ import {
   graphCommands,
   graphDocumentSchema,
   graphListSchema,
+  nodeTypeListSchema,
   openGraphPath,
   type GraphDocument,
   type GraphSave,
   type GraphSummary,
+  type NodeTypeEntry,
 } from '@orchestrator/contracts'
 
 export const runnerBaseUrl = 'http://127.0.0.1:8787'
@@ -24,6 +26,7 @@ export class GraphRequestError extends Error {
 export type GraphClient = {
   save(body: GraphSave): Promise<GraphDocument>
   list(): Promise<GraphSummary[]>
+  nodeTypes(): Promise<NodeTypeEntry[]>
   open(id: string): Promise<GraphDocument>
 }
 
@@ -48,6 +51,18 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
         throw new GraphRequestError('list-failed', "Couldn't read the list.")
       }
       return parsed.data.graphs
+    },
+    async nodeTypes() {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.listNodeTypes.path}`, {
+        method: graphCommands.listNodeTypes.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = nodeTypeListSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('list-failed', "Couldn't read the list.")
+      }
+      return parsed.data.nodeTypes
     },
     async open(id) {
       const response = await fetchImpl(`${baseUrl}${openGraphPath(id)}`, {

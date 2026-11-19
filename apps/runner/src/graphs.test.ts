@@ -5,18 +5,39 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { untitledGraphName, type GraphDocument } from '@orchestrator/contracts'
+import {
+  createRegistry,
+  DuplicateTypeIdError,
+  InvalidNodeTypeError,
+  ReservedPackIdError,
+  type NodeTypeDefinition,
+  type Registry,
+} from '@orchestrator/core'
 import Database from 'better-sqlite3'
 import { createGraphStore } from './graphs.ts'
-import { createApp, loadPacks, resolveConfig, start } from './server.ts'
+import { createApp, loadPacks, resolveConfig, start, type RunningRunner } from './server.ts'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const origin = 'http://127.0.0.1:5173'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 
+const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
+
+function definition(typeId: string, targetMediaType: NodeTypeDefinition['targetMediaType'] = null): NodeTypeDefinition {
+  return {
+    typeId,
+    configSchema: { $schema: schemaDialect },
+    ports: [{ id: 'out', direction: 'out', mediaType: 'text', required: true }],
+    targetMediaType,
+  }
+}
+
 function setup() {
   const db = new Database(':memory:')
+  const registry = createRegistry()
+  registry.register(definition('note'))
   const store = createGraphStore(db)
-  const app = createApp({ store, origin })
+  const app = createApp({ store, origin, registry })
   return { db, store, app }
 }
 
@@ -133,6 +154,7 @@ test('an empty list is an object and a failed list is not an array', async () =>
 
   const failed = createApp({
     origin,
+    registry: createRegistry(),
     store: {
       save() {
         throw new Error('save should not run')
@@ -223,7 +245,7 @@ test('the save preflight allows POST and Content-Type', async () => {
 
 test('the runner allows one origin and does not allow every origin', async () => {
   const { app } = setup()
-  assert.throws(() => createApp({ store: createGraphStore(new Database(':memory:')), origin: '*' }))
+  assert.throws(() => createApp({ store: createGraphStore(new Database(':memory:')), origin: '*', registry: createRegistry() }))
   const allowed = await app.request('/graphs', { headers: { Origin: origin } })
   const denied = await app.request('/graphs', { headers: { Origin: 'http://evil.example' } })
   assert.equal(allowed.headers.get('access-control-allow-origin'), origin)
@@ -251,7 +273,191 @@ test('the default bind is loopback and the data directory holds one sqlite file'
 })
 
 test('the game pack registers no types', () => {
-  assert.deepEqual(loadPacks(), [])
+  assert.deepEqual(loadPacks().list(), [])
+})
+
+test('an empty pack beside the composition lists no node types', async () => {
+  const registry = loadPacks(() => {})
+  const app = createApp({ store: createGraphStore(new Database(':memory:')), origin, registry })
+  const response = await app.request('/node-types')
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { nodeTypes: [] })
+})
+
+test('one fixture type is listed with its four fields', async () => {
+  const entry: NodeTypeDefinition = {
+    typeId: 'fixture.sample',
+    configSchema: { $schema: schemaDialect, type: 'object' },
+    ports: [
+      { id: 'in', direction: 'in', mediaType: 'text', required: true },
+      { id: 'out', direction: 'out', mediaType: 'image', required: false },
+    ],
+    targetMediaType: 'text',
+  }
+  const db = new Database(':memory:')
+  const registry = loadPacks((registrar) => {
+    registrar.register(entry)
+  })
+  const app = createApp({ store: createGraphStore(db), origin, registry })
+  const response = await app.request('/node-types')
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { nodeTypes: [entry] })
+
+  const sample = { ...node, typeId: 'fixture.sample' }
+  const savedResponse = await post(app, { schemaVersion: 1, nodes: [sample], edges: [] })
+  assert.equal(savedResponse.status, 200)
+  const saved = (await savedResponse.json()) as GraphDocument
+  assert.deepEqual(saved.nodes, [sample])
+  const opened = await app.request(`/graphs/${saved.id}`)
+  assert.deepEqual(((await opened.json()) as GraphDocument).nodes, [sample])
+  assert.equal(count(db), 1)
+
+  const refused = await post(app, {
+    schemaVersion: 1,
+    nodes: [{ ...node, typeId: 'fixture.other' }],
+    edges: [],
+  })
+  assert.equal(refused.status, 400)
+  assert.deepEqual(await refused.json(), {
+    error: { code: 'type-unregistered', message: 'Type is not registered: fixture.other' },
+  })
+  assert.equal(count(db), 1)
+})
+
+test('an unregistered type id is not written and stored nodes stay', async () => {
+  const created = setup()
+  const saved = (await (await post(created.app, {
+    schemaVersion: 1,
+    nodes: [node],
+    edges: [],
+  })).json()) as GraphDocument
+  const refused = await post(created.app, {
+    ...saved,
+    nodes: [{ ...node, typeId: 'game.text' }],
+  })
+  assert.equal(refused.status, 400)
+  assert.deepEqual(await refused.json(), {
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.text' },
+  })
+  assert.equal(count(created.db), 1)
+  const opened = await created.app.request(`/graphs/${saved.id}`)
+  assert.deepEqual(((await opened.json()) as GraphDocument).nodes, [node])
+
+  const fresh = setup()
+  const response = await post(fresh.app, {
+    schemaVersion: 1,
+    nodes: [{ ...node, typeId: 'game.text' }],
+    edges: [],
+  })
+  assert.equal(response.status, 400)
+  const payload = await response.json()
+  assert.equal(Array.isArray(payload), false)
+  assert.deepEqual(payload, {
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.text' },
+  })
+  assert.equal(count(fresh.db), 0)
+})
+
+test('a duplicate type id during load does not listen and the first stays', async () => {
+  const entry = definition('fixture.sample', 'text')
+  let registry: Registry | undefined
+  let running: RunningRunner | undefined
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-'))
+  try {
+    await assert.rejects(
+      async () => {
+        running = await start({ dataDir, port: 0 }, (registrar) => {
+          registrar.register(entry)
+          registry = registrar
+          registrar.register(entry)
+        })
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof DuplicateTypeIdError)
+        assert.equal(error.typeId, 'fixture.sample')
+        assert.equal(error.message, 'Duplicate type id: fixture.sample')
+        return true
+      },
+    )
+    assert.equal(running, undefined)
+    assert.deepEqual(registry?.list(), [entry])
+  } finally {
+    if (running) await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('pack id core during load does not listen and names the type id', async () => {
+  let listed: NodeTypeDefinition[] = []
+  let running: RunningRunner | undefined
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-'))
+  try {
+    await assert.rejects(
+      async () => {
+        running = await start({ dataDir, port: 0 }, (registrar) => {
+          try {
+            registrar.register(definition('core.example'))
+          } finally {
+            listed = registrar.list()
+          }
+        })
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof ReservedPackIdError)
+        assert.equal(error.message, 'Pack id core is reserved: core.example')
+        return true
+      },
+    )
+    assert.equal(running, undefined)
+    assert.deepEqual(listed, [])
+  } finally {
+    if (running) await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a bad schema during load does not listen and names the type id', async () => {
+  let running: RunningRunner | undefined
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-'))
+  try {
+    await assert.rejects(
+      async () => {
+        running = await start({ dataDir, port: 0 }, (registrar) => {
+          registrar.register({ ...definition('fixture.bad'), configSchema: { type: 'object' } })
+        })
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof InvalidNodeTypeError)
+        assert.match(error.message, /fixture\.bad/)
+        return true
+      },
+    )
+    assert.equal(running, undefined)
+  } finally {
+    if (running) await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a failed node type read is not an empty list', async () => {
+  const app = createApp({
+    origin,
+    store: createGraphStore(new Database(':memory:')),
+    registry: {
+      register() {},
+      has() {
+        return false
+      },
+      list() {
+        throw new Error('unreadable')
+      },
+    },
+  })
+  const response = await app.request('/node-types')
+  const payload = await response.json()
+  assert.equal(response.status, 500)
+  assert.equal(Array.isArray(payload), false)
+  assert.deepEqual(payload, { error: { code: 'list-failed', message: "Couldn't read the list." } })
 })
 
 test('the workspace seeds six packages and keeps the stated boundaries', () => {

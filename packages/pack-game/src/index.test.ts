@@ -5,8 +5,8 @@ import { register } from './index.ts'
 test('register adds no types', () => {
   const seen: string[] = []
   register({
-    register(typeId: string) {
-      seen.push(typeId)
+    register(definition) {
+      seen.push(definition.typeId)
     },
   })
   assert.deepEqual(seen, [])

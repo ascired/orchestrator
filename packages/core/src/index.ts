@@ -1,2 +1,7 @@
-export { createRegistry, DuplicateTypeIdError } from './registry.ts'
-export type { Registry } from './registry.ts'
+export {
+  createRegistry,
+  DuplicateTypeIdError,
+  InvalidNodeTypeError,
+  ReservedPackIdError,
+} from './registry.ts'
+export type { NodePort, NodeTypeDefinition, Registry } from './registry.ts'

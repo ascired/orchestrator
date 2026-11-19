@@ -8,6 +8,7 @@ export const errorCodes = {
   invalidGraph: 'invalid-graph',
   notFound: 'not-found',
   listFailed: 'list-failed',
+  typeUnregistered: 'type-unregistered',
 } as const
 
 export const graphNodeSchema = z
@@ -64,6 +65,34 @@ export const graphListSchema = z
   })
   .strict()
 
+const jsonSchemaDialect = 'https://json-schema.org/draft/2020-12/schema'
+
+export const nodeTypePortSchema = z
+  .object({
+    id: z.string().min(1),
+    direction: z.enum(['in', 'out']),
+    mediaType: z.enum(['text', 'image']),
+    required: z.boolean(),
+  })
+  .strict()
+
+export const nodeTypeEntrySchema = z
+  .object({
+    typeId: z.string().min(1),
+    configSchema: z.looseObject({
+      $schema: z.literal(jsonSchemaDialect),
+    }),
+    ports: z.array(nodeTypePortSchema),
+    targetMediaType: z.enum(['text', 'image']).nullable(),
+  })
+  .strict()
+
+export const nodeTypeListSchema = z
+  .object({
+    nodeTypes: z.array(nodeTypeEntrySchema),
+  })
+  .strict()
+
 export const errorBodySchema = z
   .object({
     error: z
@@ -79,6 +108,7 @@ export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
   openGraph: { method: 'GET', path: '/graphs/:id' },
+  listNodeTypes: { method: 'GET', path: '/node-types' },
 } as const
 
 export function openGraphPath(id: string): string {
@@ -95,4 +125,6 @@ export type GraphSave = z.infer<typeof graphSaveSchema>
 export type GraphDocument = z.infer<typeof graphDocumentSchema>
 export type GraphSummary = z.infer<typeof graphSummarySchema>
 export type GraphList = z.infer<typeof graphListSchema>
+export type NodeTypeEntry = z.infer<typeof nodeTypeEntrySchema>
+export type NodeTypeList = z.infer<typeof nodeTypeListSchema>
 export type ErrorBody = z.infer<typeof errorBodySchema>
