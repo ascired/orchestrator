@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { untitledGraphName, type GraphDocument } from '@orchestrator/contracts'
+import {
+  pngMediaType,
+  textMediaType,
+  untitledGraphName,
+  type BibleVersion,
+  type ExemplarRef,
+  type GraphDocument,
+} from '@orchestrator/contracts'
 import {
   createRegistry,
   DuplicateTypeIdError,
@@ -14,6 +22,7 @@ import {
   type Registry,
 } from '@orchestrator/core'
 import Database from 'better-sqlite3'
+import { createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore } from './graphs.ts'
 import { createApp, loadPacks, resolveConfig, start, type RunningRunner } from './server.ts'
 
@@ -1063,3 +1072,404 @@ function sourceFiles(dir: string): string[] {
   }
   return found
 }
+
+function sha256(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function blobNames(dataDir: string): string[] {
+  const dir = join(dataDir, 'blobs')
+  if (!existsSync(dir)) return []
+  return readdirSync(dir).sort()
+}
+
+function openBlobApp() {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-blobs-'))
+  const db = new Database(':memory:')
+  const app = createApp({
+    store: createGraphStore(db),
+    origin,
+    registry: loadPacks(),
+    blobs: createBlobStore(db, dataDir),
+  })
+  return { dataDir, db, app }
+}
+
+async function postBible(app: ReturnType<typeof createApp>, body: unknown) {
+  return app.request('/bible-versions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+async function postExemplar(app: ReturnType<typeof createApp>, bytes: Buffer, headers?: Record<string, string>) {
+  return app.request('/exemplars', { method: 'POST', headers, body: bytes })
+}
+
+function pngBytes(suffix: string): Buffer {
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(suffix)])
+}
+
+test('a bible version stores one file and a new lowercase id', async () => {
+  const fixture = openBlobApp()
+  try {
+    const columns = fixture.db.prepare('PRAGMA table_info(bible_versions)').all() as { name: string }[]
+    assert.deepEqual(
+      columns.map((column) => column.name),
+      ['id', 'label', 'sha256'],
+    )
+    const response = await postBible(fixture.app, { label: '  Lore  ', text: 'é', sha256: '0'.repeat(64), hash: 'ab' })
+    assert.equal(response.status, 200)
+    const saved = (await response.json()) as BibleVersion
+    assert.match(saved.id, uuid)
+    assert.equal(saved.label, '  Lore  ')
+    assert.equal(saved.sha256, sha256(Buffer.from('é', 'utf8')))
+    assert.notEqual(saved.sha256, '0'.repeat(64))
+    assert.deepEqual(blobNames(fixture.dataDir), [saved.sha256])
+    const rows = fixture.db.prepare('SELECT id, label, sha256 FROM bible_versions').all()
+    assert.deepEqual(rows, [saved])
+    const read = await fixture.app.request(`/blobs/${saved.sha256}`)
+    assert.equal(read.status, 200)
+    assert.equal(read.headers.get('content-type'), textMediaType)
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), Buffer.from('é', 'utf8'))
+
+    const empty = await postBible(fixture.app, { label: 'Empty', text: '' })
+    assert.equal(empty.status, 200)
+    const blank = (await empty.json()) as BibleVersion
+    assert.equal(blank.sha256, sha256(Buffer.alloc(0)))
+    assert.equal(blobNames(fixture.dataDir).length, 2)
+    const listed = (await (await fixture.app.request('/bible-versions')).json()) as { versions: BibleVersion[] }
+    assert.deepEqual(
+      listed.versions.map((version) => version.id),
+      [blank.id, saved.id],
+    )
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('the same bible text with a new label adds no second file', async () => {
+  const fixture = openBlobApp()
+  try {
+    const first = (await (await postBible(fixture.app, { label: 'One', text: 'same' })).json()) as BibleVersion
+    const second = (await (
+      await postBible(fixture.app, { label: 'Two', text: 'same', sha256: 'f'.repeat(64) })
+    ).json()) as BibleVersion
+    assert.notEqual(first.id, second.id)
+    assert.match(second.id, uuid)
+    assert.equal(first.sha256, second.sha256)
+    assert.notEqual(second.sha256, 'f'.repeat(64))
+    assert.deepEqual(blobNames(fixture.dataDir), [first.sha256])
+    const rows = fixture.db.prepare('SELECT id FROM bible_versions').all()
+    assert.equal(rows.length, 2)
+    const listed = (await (await fixture.app.request('/bible-versions')).json()) as { versions: BibleVersion[] }
+    assert.deepEqual(
+      listed.versions.map((version) => version.id),
+      [second.id, first.id],
+    )
+    const exemplars = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(exemplars.exemplars, [])
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a bad bible writes nothing and leaves blobs unchanged', async () => {
+  const fresh = openBlobApp()
+  try {
+    const cases: { body?: unknown; raw?: Buffer }[] = [
+      { raw: Buffer.from('not-json') },
+      { raw: Buffer.from('89504e470d0a1a0a', 'hex') },
+      { body: { label: '', text: 'Hello' } },
+      { body: { label: '   ', text: 'Hello' } },
+      { body: { label: '\n\t', text: 'Hello' } },
+      { body: { label: 'Lore', text: 1 } },
+      { body: { label: 'Lore' } },
+      { body: { text: 'Hello' } },
+      { body: null },
+      { body: ['Lore'] },
+      { body: { label: 'Lore', text: 'Hello', pin: true } },
+    ]
+    for (const item of cases) {
+      const response = await fresh.app.request('/bible-versions', {
+        method: 'POST',
+        headers: item.raw ? undefined : { 'Content-Type': 'application/json' },
+        body: item.raw ?? JSON.stringify(item.body),
+      })
+      assert.equal(response.status, 400, JSON.stringify(item.body ?? 'raw'))
+      assert.deepEqual(await response.json(), {
+        error: { code: 'invalid-blob', message: 'That cannot be stored.' },
+      })
+      assert.equal(existsSync(join(fresh.dataDir, 'blobs')), false)
+    }
+  } finally {
+    rmSync(fresh.dataDir, { recursive: true, force: true })
+  }
+
+  const kept = openBlobApp()
+  try {
+    const stored = (await (await postBible(kept.app, { label: 'Lore', text: 'Hello' })).json()) as BibleVersion
+    const before = blobNames(kept.dataDir)
+    const response = await postBible(kept.app, { label: '  ', text: 'Other' })
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { error: { code: 'invalid-blob', message: 'That cannot be stored.' } })
+    assert.deepEqual(blobNames(kept.dataDir), before)
+    const rows = kept.db.prepare('SELECT id, label, sha256 FROM bible_versions').all()
+    assert.deepEqual(rows, [stored])
+  } finally {
+    rmSync(kept.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('an exemplar is listed once in first-stored order', async () => {
+  const fixture = openBlobApp()
+  try {
+    const columns = fixture.db.prepare('PRAGMA table_info(exemplars)').all() as { name: string }[]
+    assert.deepEqual(
+      columns.map((column) => column.name),
+      ['sha256', 'media_type', 'byte_length'],
+    )
+    const first = Buffer.from('first letter')
+    const image = pngBytes('pixel')
+    let third = Buffer.from('later letter')
+    for (let i = 0; i < 40; i += 1) {
+      third = Buffer.from(`later letter ${i}`)
+      const digests = [sha256(first), sha256(image), sha256(third)]
+      if (digests.join() !== [...digests].sort().join()) break
+    }
+    const payloads = [first, image, third]
+    const digests = payloads.map((bytes) => sha256(bytes))
+    assert.notEqual(digests.join(), [...digests].sort().join())
+    const stored: ExemplarRef[] = []
+    for (const bytes of payloads) {
+      const response = await postExemplar(fixture.app, bytes, { 'Content-Type': 'text/plain' })
+      assert.equal(response.status, 200)
+      stored.push((await response.json()) as ExemplarRef)
+    }
+    assert.deepEqual(
+      stored.map((item) => item.mediaType),
+      [textMediaType, pngMediaType, textMediaType],
+    )
+    assert.deepEqual(
+      stored.map((item) => item.byteLength),
+      payloads.map((bytes) => bytes.length),
+    )
+    assert.deepEqual(
+      stored.map((item) => item.sha256),
+      digests,
+    )
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, stored)
+    assert.deepEqual(blobNames(fixture.dataDir), [...digests].sort())
+    const imageRead = await fixture.app.request(`/blobs/${stored[1]?.sha256}`)
+    assert.equal(imageRead.headers.get('content-type'), pngMediaType)
+    assert.deepEqual(Buffer.from(await imageRead.arrayBuffer()), image)
+    const versions = (await (await fixture.app.request('/bible-versions')).json()) as { versions: BibleVersion[] }
+    assert.deepEqual(versions.versions, [])
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('the same exemplar bytes add no second file or row', async () => {
+  const fixture = openBlobApp()
+  try {
+    const text = Buffer.from('Hold the tone.', 'utf8')
+    const image = pngBytes('same')
+    const firstText = (await (await postExemplar(fixture.app, text)).json()) as ExemplarRef
+    const secondText = (await (await postExemplar(fixture.app, text)).json()) as ExemplarRef
+    const firstImage = (await (await postExemplar(fixture.app, image)).json()) as ExemplarRef
+    const secondImage = (await (await postExemplar(fixture.app, image)).json()) as ExemplarRef
+    assert.deepEqual(secondText, firstText)
+    assert.deepEqual(secondImage, firstImage)
+    assert.deepEqual(blobNames(fixture.dataDir), [firstText.sha256, firstImage.sha256].sort())
+    const rows = fixture.db.prepare('SELECT sha256 FROM exemplars ORDER BY rowid').all() as { sha256: string }[]
+    assert.deepEqual(
+      rows.map((row) => row.sha256),
+      [firstText.sha256, firstImage.sha256],
+    )
+    const bible = await postBible(fixture.app, { label: 'Letter', text: 'Hold the tone.' })
+    assert.equal(bible.status, 200)
+    assert.deepEqual(blobNames(fixture.dataDir), [firstText.sha256, firstImage.sha256].sort())
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('bytes that are not text or a png are not stored', async () => {
+  const fixture = openBlobApp()
+  try {
+    const kept = Buffer.from('kept', 'utf8')
+    const stored = (await (await postExemplar(fixture.app, kept)).json()) as ExemplarRef
+    const cases = [Buffer.from([0xff, 0xfe, 0xfd]), Buffer.from('89504e470d0a1a', 'hex')]
+    for (const bytes of cases) {
+      const response = await postExemplar(fixture.app, bytes)
+      assert.equal(response.status, 400)
+      assert.deepEqual(await response.json(), { error: { code: 'invalid-blob', message: 'That cannot be stored.' } })
+      assert.deepEqual(blobNames(fixture.dataDir), [stored.sha256])
+      const rows = fixture.db.prepare('SELECT sha256 FROM exemplars').all() as { sha256: string }[]
+      assert.deepEqual(rows, [{ sha256: stored.sha256 }])
+    }
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, [stored])
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a missing blob or a bad hash says the checksum did not match', async () => {
+  const fixture = openBlobApp()
+  try {
+    const text = Buffer.from('Hold the tone.', 'utf8')
+    const stored = (await (await postExemplar(fixture.app, text)).json()) as ExemplarRef
+    unlinkSync(join(fixture.dataDir, 'blobs', stored.sha256))
+    const missing = await fixture.app.request(`/blobs/${stored.sha256}`)
+    const missingBody = await missing.text()
+    assert.equal(missing.status, 400)
+    assert.equal(missingBody.includes('Hold the tone.'), false)
+    assert.deepEqual(JSON.parse(missingBody), {
+      error: { code: 'checksum-mismatch', message: 'Checksum did not match.' },
+    })
+
+    writeFileSync(join(fixture.dataDir, 'blobs', stored.sha256), Buffer.from('tampered'))
+    const mismatch = await fixture.app.request(`/blobs/${stored.sha256}`)
+    const mismatchBody = await mismatch.text()
+    assert.equal(mismatch.status, 400)
+    assert.equal(mismatchBody.includes('Hold the tone.'), false)
+    assert.equal(mismatchBody.includes('tampered'), false)
+    assert.deepEqual(JSON.parse(mismatchBody), {
+      error: { code: 'checksum-mismatch', message: 'Checksum did not match.' },
+    })
+
+    for (const path of [`/blobs/${'a'.repeat(64)}`, `/blobs/${'g'.repeat(64)}`, '/blobs/short']) {
+      const response = await fixture.app.request(path)
+      const body = await response.text()
+      assert.equal(response.status, 400, path)
+      assert.equal(body.includes('Hold the tone.'), false)
+      assert.deepEqual(JSON.parse(body), {
+        error: { code: 'checksum-mismatch', message: 'Checksum did not match.' },
+      })
+    }
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a saved graph has no pin and no exemplar list', async () => {
+  const fixture = openBlobApp()
+  try {
+    const version = (await (await postBible(fixture.app, { label: 'Lore', text: 'Hello' })).json()) as BibleVersion
+    const exemplar = (await (await postExemplar(fixture.app, Buffer.from('Hello', 'utf8'))).json()) as ExemplarRef
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, name: 'Letter', nodes: [], edges: [] })
+    ).json()) as GraphDocument
+    assert.deepEqual(Object.keys(saved).sort(), ['edges', 'id', 'name', 'nodes', 'schemaVersion'])
+    assert.equal(JSON.stringify(saved).includes(version.id), false)
+    assert.equal(JSON.stringify(saved).includes(exemplar.sha256), false)
+    const opened = (await (await fixture.app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(opened, saved)
+    const refused = await post(fixture.app, {
+      ...saved,
+      pinnedBible: version.id,
+      exemplars: [exemplar.sha256],
+    })
+    assert.equal(refused.status, 400)
+    const still = (await (await fixture.app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(still, saved)
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a failed bible or exemplar list is not an empty list', async () => {
+  const blobs: BlobStore = {
+    storeBible() {
+      throw new Error('no')
+    },
+    listBible() {
+      throw new Error('disk')
+    },
+    storeExemplar() {
+      throw new Error('no')
+    },
+    listExemplars() {
+      throw new Error('disk')
+    },
+    read() {
+      throw new Error('no')
+    },
+  }
+  const app = createApp({
+    store: createGraphStore(new Database(':memory:')),
+    origin,
+    registry: createRegistry(),
+    blobs,
+  })
+  for (const path of ['/bible-versions', '/exemplars']) {
+    const response = await app.request(path)
+    const payload = await response.json()
+    assert.equal(response.status, 500, path)
+    assert.equal(Array.isArray(payload), false)
+    assert.deepEqual(payload, { error: { code: 'list-failed', message: "Couldn't read the list." } })
+  }
+})
+
+test('a fresh directory stores one file per byte string and the saved graph has no pin', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-pin-'))
+  const running = await start({ dataDir, port: 0 })
+  try {
+    assert.deepEqual(readdirSync(dataDir), ['runner.sqlite'])
+    const base = `http://${running.bind}:${running.port}`
+    const refused = await fetch(`${base}/bible-versions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: '   ', text: 'Hello' }),
+    })
+    assert.equal(refused.status, 400)
+    assert.deepEqual(await refused.json(), { error: { code: 'invalid-blob', message: 'That cannot be stored.' } })
+    assert.deepEqual(readdirSync(dataDir), ['runner.sqlite'])
+
+    const bible = await fetch(`${base}/bible-versions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Lore', text: 'Hello', sha256: '0'.repeat(64) }),
+    })
+    assert.equal(bible.status, 200)
+    const version = (await bible.json()) as BibleVersion
+    assert.match(version.id, uuid)
+    assert.equal(version.sha256, sha256(Buffer.from('Hello', 'utf8')))
+    assert.notEqual(version.sha256, '0'.repeat(64))
+
+    const same = await fetch(`${base}/exemplars`, { method: 'POST', body: Buffer.from('Hello', 'utf8') })
+    assert.equal(same.status, 200)
+    const letter = await fetch(`${base}/exemplars`, { method: 'POST', body: Buffer.from('letter', 'utf8') })
+    assert.equal(letter.status, 200)
+    const letterRef = (await letter.json()) as ExemplarRef
+    assert.deepEqual(readdirSync(dataDir).sort(), ['blobs', 'runner.sqlite'])
+    assert.deepEqual(readdirSync(join(dataDir, 'blobs')).sort(), [version.sha256, letterRef.sha256].sort())
+
+    const saved = await fetch(`${base}/graphs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 1, nodes: [], edges: [] }),
+    })
+    assert.equal(saved.status, 200)
+    const document = (await saved.json()) as GraphDocument
+    assert.deepEqual(Object.keys(document).sort(), ['edges', 'id', 'name', 'nodes', 'schemaVersion'])
+    assert.equal(JSON.stringify(document).includes(version.id), false)
+    assert.equal(JSON.stringify(document).includes(version.sha256), false)
+    assert.equal(JSON.stringify(document).includes(letterRef.sha256), false)
+  } finally {
+    await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('pack code does not write blobs', () => {
+  for (const file of sourceFiles(join(root, 'packages/pack-game/src'))) {
+    const source = readFileSync(file, 'utf8')
+    assert.equal(source.includes('blobs'), false, file)
+    assert.equal(source.includes('node:fs'), false, file)
+  }
+})

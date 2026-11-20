@@ -1,0 +1,116 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { errorCodes, pngMediaType, textMediaType, type BibleVersion, type ExemplarRef } from '@orchestrator/contracts'
+import Database from 'better-sqlite3'
+
+type SqliteDatabase = InstanceType<typeof Database>
+
+const cannotStore = 'That cannot be stored.'
+const checksumMismatch = 'Checksum did not match.'
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
+
+export class BlobStoreError extends Error {
+  readonly code: typeof errorCodes.invalidBlob | typeof errorCodes.checksumMismatch
+
+  constructor(code: typeof errorCodes.invalidBlob | typeof errorCodes.checksumMismatch, message: string) {
+    super(message)
+    this.name = 'BlobStoreError'
+    this.code = code
+  }
+}
+
+export type BlobStore = {
+  storeBible(input: { label: string; text: string }): BibleVersion
+  listBible(): BibleVersion[]
+  storeExemplar(bytes: Uint8Array): ExemplarRef
+  listExemplars(): ExemplarRef[]
+  read(sha256: string): { bytes: Buffer; mediaType: string }
+}
+
+export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore {
+  db.exec(`CREATE TABLE IF NOT EXISTS bible_versions (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    sha256 TEXT NOT NULL
+  )`)
+  db.exec(`CREATE TABLE IF NOT EXISTS exemplars (
+    sha256 TEXT PRIMARY KEY,
+    media_type TEXT NOT NULL,
+    byte_length INTEGER NOT NULL
+  )`)
+
+  const insertBible = db.prepare('INSERT INTO bible_versions (id, label, sha256) VALUES (?, ?, ?)')
+  const listBibleRows = db.prepare('SELECT id, label, sha256 FROM bible_versions ORDER BY rowid DESC')
+  const readExemplar = db.prepare(
+    'SELECT sha256, media_type AS mediaType, byte_length AS byteLength FROM exemplars WHERE sha256 = ?',
+  )
+  const insertExemplar = db.prepare('INSERT INTO exemplars (sha256, media_type, byte_length) VALUES (?, ?, ?)')
+  const listExemplarRows = db.prepare(
+    'SELECT sha256, media_type AS mediaType, byte_length AS byteLength FROM exemplars ORDER BY rowid ASC',
+  )
+  const bibleHas = db.prepare('SELECT sha256 FROM bible_versions WHERE sha256 = ?')
+
+  return {
+    storeBible(input) {
+      if (input.label.trim() === '') throw new BlobStoreError(errorCodes.invalidBlob, cannotStore)
+      const bytes = Buffer.from(input.text, 'utf8')
+      const sha256 = digestOf(bytes)
+      writeOnce(dataDir, sha256, bytes)
+      const id = randomUUID()
+      insertBible.run(id, input.label, sha256)
+      return { id, label: input.label, sha256 }
+    },
+    listBible() {
+      return listBibleRows.all() as BibleVersion[]
+    },
+    storeExemplar(bytes) {
+      const body = Buffer.from(bytes)
+      const mediaType = mediaTypeOf(body)
+      if (!mediaType) throw new BlobStoreError(errorCodes.invalidBlob, cannotStore)
+      const sha256 = digestOf(body)
+      const existing = readExemplar.get(sha256) as ExemplarRef | undefined
+      if (existing) return existing
+      writeOnce(dataDir, sha256, body)
+      insertExemplar.run(sha256, mediaType, body.length)
+      return { sha256, mediaType, byteLength: body.length }
+    },
+    listExemplars() {
+      return listExemplarRows.all() as ExemplarRef[]
+    },
+    read(sha256) {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
+      const exemplar = readExemplar.get(sha256) as ExemplarRef | undefined
+      const bible = bibleHas.get(sha256) as { sha256: string } | undefined
+      if (!exemplar && !bible) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
+      const file = join(dataDir, 'blobs', sha256)
+      if (!existsSync(file)) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
+      const bytes = readFileSync(file)
+      if (digestOf(bytes) !== sha256) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
+      return { bytes, mediaType: exemplar?.mediaType ?? textMediaType }
+    },
+  }
+}
+
+function digestOf(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function mediaTypeOf(bytes: Buffer): typeof textMediaType | typeof pngMediaType | null {
+  if (bytes.length >= pngSignature.length && bytes.subarray(0, pngSignature.length).equals(pngSignature)) {
+    return pngMediaType
+  }
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return textMediaType
+  } catch {
+    return null
+  }
+}
+
+function writeOnce(dataDir: string, sha256: string, bytes: Buffer): void {
+  const file = join(dataDir, 'blobs', sha256)
+  if (existsSync(file)) return
+  mkdirSync(join(dataDir, 'blobs'), { recursive: true })
+  if (!existsSync(file)) writeFileSync(file, bytes)
+}

@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Handle, Position, ReactFlow, ViewportPortal, type Edge as FlowEdge, type Node as FlowNode, type NodeProps } from '@xyflow/react'
-import { errorCodes, refusedCriticTarget, refusedDataEdge, type GraphSave, type GraphSummary, type NodeTypeEntry } from '@orchestrator/contracts'
+import {
+  errorCodes,
+  refusedCriticTarget,
+  refusedDataEdge,
+  textMediaType,
+  type BibleVersion,
+  type ExemplarRef,
+  type GraphSave,
+  type GraphSummary,
+  type NodeTypeEntry,
+} from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
 
@@ -10,6 +20,8 @@ const cardHeight = 64
 
 type Notice = { code: string; message: string }
 type TypePhase = 'unread' | 'ready' | 'failed'
+type BiblePhase = 'unread' | 'ready' | 'failed'
+type StylePreview = { sha256: string; text: string }
 type PortView = { id: string; direction: 'in' | 'out' }
 type CardData = {
   instruction: string
@@ -80,6 +92,15 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [typeRefusal, setTypeRefusal] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editGeneration, setEditGeneration] = useState(0)
+  const [biblePhase, setBiblePhase] = useState<BiblePhase>('unread')
+  const [versions, setVersions] = useState<BibleVersion[]>([])
+  const [pinnedId, setPinnedId] = useState('')
+  const [bibleLabel, setBibleLabel] = useState('')
+  const [bibleText, setBibleText] = useState('')
+  const [exemplarPhase, setExemplarPhase] = useState<BiblePhase>('unread')
+  const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
+  const [chosen, setChosen] = useState<string[]>([])
+  const [previews, setPreviews] = useState<StylePreview[]>([])
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
@@ -133,6 +154,70 @@ export function Canvas({ client }: { client: GraphClient }) {
       cancelled = true
     }
   }, [client])
+
+  useEffect(() => {
+    let cancelled = false
+    async function loadBible() {
+      try {
+        const next = await client.listBibleVersions()
+        if (cancelled) return
+        setVersions(next)
+        setBiblePhase('ready')
+      } catch {
+        if (cancelled) return
+        setBiblePhase('failed')
+      }
+    }
+    async function loadExemplars() {
+      try {
+        const next = await client.listExemplars()
+        if (cancelled) return
+        setExemplars(next)
+        setExemplarPhase('ready')
+      } catch {
+        if (cancelled) return
+        setExemplarPhase('failed')
+      }
+    }
+    void loadBible()
+    void loadExemplars()
+    return () => {
+      cancelled = true
+    }
+  }, [client])
+
+  useEffect(() => {
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (node?.typeId !== 'game.text') {
+      setPreviews([])
+      return
+    }
+    const ids = chosen.filter((sha256) =>
+      exemplars.some((item) => item.sha256 === sha256 && item.mediaType === textMediaType),
+    )
+    if (ids.length === 0) {
+      setPreviews([])
+      return
+    }
+    setPreviews((current) => current.filter((preview) => ids.includes(preview.sha256)))
+    let cancelled = false
+    async function loadPreviews() {
+      const next: StylePreview[] = []
+      for (const sha256 of ids) {
+        try {
+          const bytes = await client.readBlob(sha256)
+          next.push({ sha256, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) })
+        } catch {
+          next.push({ sha256, text: 'Checksum did not match.' })
+        }
+      }
+      if (!cancelled) setPreviews(next)
+    }
+    void loadPreviews()
+    return () => {
+      cancelled = true
+    }
+  }, [client, selectedId, chosen, exemplars])
 
   useEffect(() => {
     if (!focusFields.current) return
@@ -374,6 +459,39 @@ export function Canvas({ client }: { client: GraphClient }) {
     return true
   }
 
+  async function storeVersion() {
+    try {
+      await client.storeBibleVersion({ label: bibleLabel, text: bibleText })
+      const next = await client.listBibleVersions()
+      setVersions(next)
+      setBiblePhase('ready')
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  async function uploadExemplar(file: File) {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      await client.storeExemplar(bytes)
+      const next = await client.listExemplars()
+      setExemplars(next)
+      setExemplarPhase('ready')
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  function chooseExemplar(sha256: string) {
+    setChosen((current) => (current.includes(sha256) ? current : [...current, sha256]))
+  }
+
+  function removeExemplar(sha256: string) {
+    setChosen((current) => current.filter((item) => item !== sha256))
+  }
+
   function commitConfig(nodeId: string, config: Record<string, unknown>) {
     const current = documentRef.current
     const nodes = current.nodes.map((node) => (node.id === nodeId ? { ...node, config } : node))
@@ -473,8 +591,109 @@ export function Canvas({ client }: { client: GraphClient }) {
         className="canvas"
         data-document-id={document.id ?? ''}
         data-node-count={document.nodes.length}
+        data-exemplar-order={chosen.join(' ')}
       >
         <div className="toolbar">
+          <div className="bible-control" data-bible-phase={biblePhase}>
+            <label className="bible-label">
+              World Bible
+              {biblePhase === 'ready' ? (
+                <select
+                  className="bible-version"
+                  value={pinnedId}
+                  onChange={(event) => {
+                    setPinnedId(event.target.value)
+                  }}
+                >
+                  <option value="">None</option>
+                  {versions.map((version) => (
+                    <option key={version.id} value={version.id}>
+                      {version.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </label>
+            {biblePhase === 'failed' ? (
+              <p className="notice" role="alert" data-bible-list-error>
+                Couldn't read the list.
+              </p>
+            ) : null}
+            {biblePhase === 'ready' ? (
+              <>
+                <input
+                  className="bible-label-field"
+                  aria-label="Version label"
+                  value={bibleLabel}
+                  onChange={(event) => {
+                    setBibleLabel(event.target.value)
+                  }}
+                />
+                <textarea
+                  className="bible-text"
+                  aria-label="Version text"
+                  value={bibleText}
+                  onChange={(event) => {
+                    setBibleText(event.target.value)
+                  }}
+                />
+                <button type="button" className="bible-store" onClick={() => void storeVersion()}>
+                  Store
+                </button>
+              </>
+            ) : null}
+          </div>
+          <div className="exemplar-control" data-exemplar-phase={exemplarPhase}>
+            {exemplarPhase === 'failed' ? (
+              <p className="notice" role="alert" data-exemplar-list-error>
+                Couldn't read the list.
+              </p>
+            ) : null}
+            {exemplarPhase === 'ready' ? (
+              <>
+                <input
+                  className="exemplar-file"
+                  type="file"
+                  aria-label="Exemplar"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file) void uploadExemplar(file)
+                  }}
+                />
+                <ul className="exemplar-list">
+                  {exemplars.map((exemplar) => {
+                    const choiceIndex = chosen.indexOf(exemplar.sha256)
+                    return (
+                      <li key={exemplar.sha256}>
+                        <button
+                          type="button"
+                          className="exemplar-choose"
+                          data-sha256={exemplar.sha256}
+                          data-choice-index={choiceIndex < 0 ? undefined : choiceIndex}
+                          aria-pressed={choiceIndex >= 0}
+                          onClick={() => {
+                            chooseExemplar(exemplar.sha256)
+                          }}
+                        >
+                          {exemplar.mediaType} {exemplar.byteLength}
+                        </button>
+                        <button
+                          type="button"
+                          className="exemplar-remove"
+                          onClick={() => {
+                            removeExemplar(exemplar.sha256)
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
+            ) : null}
+          </div>
           <button
             type="button"
             className="save"
@@ -737,6 +956,13 @@ export function Canvas({ client }: { client: GraphClient }) {
                 </label>
               )
             })
+          : null}
+        {selected?.typeId === 'game.text'
+          ? previews.map((preview) => (
+              <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                {preview.text}
+              </p>
+            ))
           : null}
       </aside>
     </div>

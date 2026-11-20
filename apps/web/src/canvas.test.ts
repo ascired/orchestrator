@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { GraphClient } from './api.ts'
-import type { GraphDocument, GraphSummary, NodeTypeEntry } from '@orchestrator/contracts'
+import { pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry } from '@orchestrator/contracts'
+import { GraphRequestError, type GraphClient } from './api.ts'
 
 GlobalRegistrator.register({ url: 'http://127.0.0.1:5173/' })
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -99,7 +100,17 @@ const enumOnlyType: NodeTypeEntry = {
   targetMediaType: null,
 }
 
-type CanvasClient = Omit<GraphClient, 'nodeTypes'> & { nodeTypes?: GraphClient['nodeTypes'] }
+type CanvasClient = Omit<
+  GraphClient,
+  'nodeTypes' | 'listBibleVersions' | 'storeBibleVersion' | 'listExemplars' | 'storeExemplar' | 'readBlob'
+> & {
+  nodeTypes?: GraphClient['nodeTypes']
+  listBibleVersions?: GraphClient['listBibleVersions']
+  storeBibleVersion?: GraphClient['storeBibleVersion']
+  listExemplars?: GraphClient['listExemplars']
+  storeExemplar?: GraphClient['storeExemplar']
+  readBlob?: GraphClient['readBlob']
+}
 
 async function render(client: CanvasClient) {
   const ready: GraphClient = {
@@ -107,6 +118,23 @@ async function render(client: CanvasClient) {
     list: client.list,
     open: client.open,
     nodeTypes: client.nodeTypes ?? (async () => []),
+    listBibleVersions: client.listBibleVersions ?? (async () => []),
+    storeBibleVersion:
+      client.storeBibleVersion ??
+      (async () => {
+        throw new Error('store bible should not run')
+      }),
+    listExemplars: client.listExemplars ?? (async () => []),
+    storeExemplar:
+      client.storeExemplar ??
+      (async () => {
+        throw new Error('store exemplar should not run')
+      }),
+    readBlob:
+      client.readBlob ??
+      (async () => {
+        throw new Error('read should not run')
+      }),
   }
   const { createElement } = await import('react')
   const container = document.createElement('div')
@@ -147,7 +175,8 @@ test('a cold canvas shows no run and withholds the list', async () => {
   assert.equal(text().includes("Couldn't read the list."), false)
   assert.equal(text().includes('running'), false)
   assert.equal(document.querySelector('.inspector')?.textContent, '')
-  assert.equal(document.querySelector('input'), null)
+  assert.equal(document.querySelector('.node-type-field'), null)
+  assert.equal(document.querySelector('.name-field'), null)
   await view.cleanup()
 })
 
@@ -1255,5 +1284,391 @@ test('checklist rows and bound follow the critic schema', async () => {
     button('Save').click()
   })
   assert.deepEqual(saves.at(-1)?.nodes[0]?.config.checklist, [])
+  await view.cleanup()
+})
+
+const bibleId = '00000000-0000-4000-8000-0000000000b1'
+const laterBibleId = '00000000-0000-4000-8000-0000000000b2'
+const textSha = 'ab'.repeat(32)
+const pngSha = 'cd'.repeat(32)
+
+const gameTextType: NodeTypeEntry = {
+  typeId: 'game.text',
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind', 'instruction'],
+    properties: {
+      kind: { type: 'string', enum: ['lore', 'dialogue', 'corporate-letter'], title: 'Kind' },
+      instruction: { type: 'string', title: 'Instruction' },
+    },
+  },
+  ports: [
+    { id: 'text', direction: 'in', mediaType: 'text', required: false },
+    { id: 'text', direction: 'out', mediaType: 'text', required: true },
+  ],
+  targetMediaType: null,
+}
+
+function quietClient(): CanvasClient {
+  return {
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  }
+}
+
+function bibleSelect(): HTMLSelectElement {
+  const select = document.querySelector('.bible-version')
+  if (!(select instanceof HTMLSelectElement)) throw new Error('Missing World Bible choice')
+  return select
+}
+
+function exemplarButton(mediaType: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll('.exemplar-choose')].find((item) => item.textContent?.includes(mediaType))
+  if (!(found instanceof HTMLButtonElement)) throw new Error(`Missing exemplar ${mediaType}`)
+  return found
+}
+
+function tabStops(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea')].filter(
+    (element) => element.tabIndex >= 0,
+  )
+}
+
+function setFiles(input: HTMLInputElement, bytes: Uint8Array) {
+  const copy = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(copy).set(bytes)
+  const file = new File([copy], 'shot.png')
+  const transfer = new DataTransfer()
+  transfer.items.add(file)
+  input.files = transfer.files
+  input.dispatchEvent(new window.Event('change', { bubbles: true }))
+}
+
+test('the bible control sets its box and type', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.bible-control\s*\{[^}]*padding:\s*8px/s)
+  assert.match(css, /\.bible-control\s*\{[^}]*background:\s*#FFFFFF/s)
+  assert.match(css, /\.bible-control\s*\{[^}]*border:\s*1px solid #767C88/s)
+  assert.match(css, /\.bible-control\s*\{[^}]*border-radius:\s*4px/s)
+  assert.match(css, /\.bible-label\s*\{[^}]*font-family:\s*"IBM Plex Sans"/s)
+  assert.match(css, /\.bible-label\s*\{[^}]*font-size:\s*12px/s)
+  assert.match(css, /\.bible-label\s*\{[^}]*font-weight:\s*600/s)
+  assert.match(css, /\.bible-version\s*\{[^}]*font-family:\s*"IBM Plex Sans"/s)
+  assert.match(css, /\.bible-version\s*\{[^}]*font-size:\s*14px/s)
+  assert.match(css, /\.bible-version\s*\{[^}]*font-weight:\s*400/s)
+  assert.match(css, /\.bible-version\s*\{[^}]*color:\s*#1B1E23/s)
+  assert.match(css, /\.exemplar-remove\s*\{[^}]*padding:\s*4px 12px/s)
+  assert.match(css, /\.exemplar-remove\s*\{[^}]*border-radius:\s*2px/s)
+  assert.match(css, /\.inspector\s*\{[^}]*width:\s*360px/s)
+})
+
+test('versions are withheld while they are loading, then None comes first', async () => {
+  let resolveVersions: (versions: BibleVersion[]) => void = () => {}
+  const loading = await render({
+    ...quietClient(),
+    listBibleVersions: () =>
+      new Promise((resolve) => {
+        resolveVersions = resolve
+      }),
+  })
+  assert.ok(document.querySelector('.bible-control'))
+  assert.equal(document.querySelector('.bible-control')?.getAttribute('data-bible-phase'), 'unread')
+  assert.equal(document.querySelector('.bible-version'), null)
+  assert.equal(text().includes('None'), false)
+  assert.equal(text().includes('Zed'), false)
+  assert.equal(text().includes('Alpha'), false)
+  await act(async () => {
+    resolveVersions([
+      { id: laterBibleId, label: 'Zed', sha256: 'b'.repeat(64) },
+      { id: bibleId, label: 'Alpha', sha256: 'a'.repeat(64) },
+    ])
+  })
+  assert.deepEqual(
+    [...bibleSelect().options].map((option) => option.text),
+    ['None', 'Zed', 'Alpha'],
+  )
+  assert.equal(bibleSelect().value, '')
+  await loading.cleanup()
+
+  const empty = await render({
+    ...quietClient(),
+    async listBibleVersions() {
+      return []
+    },
+  })
+  assert.deepEqual(
+    [...bibleSelect().options].map((option) => option.text),
+    ['None'],
+  )
+  await empty.cleanup()
+
+  const failed = await render({
+    ...quietClient(),
+    async listBibleVersions() {
+      throw new Error('disk')
+    },
+  })
+  assert.equal(document.querySelector('[data-bible-list-error]')?.textContent, "Couldn't read the list.")
+  assert.equal(document.querySelector('.bible-version'), null)
+  assert.equal(text().includes('None'), false)
+  await failed.cleanup()
+})
+
+test('the bible control is the first tab stop and the exemplar list is before Save', async () => {
+  const view = await render(quietClient())
+  const stops = tabStops()
+  const version = bibleSelect()
+  const save = button('Save')
+  const file = document.querySelector('.exemplar-file')
+  assert.ok(file instanceof HTMLInputElement)
+  assert.equal(stops[0], version)
+  assert.ok(stops.indexOf(version) < stops.indexOf(file))
+  assert.ok(stops.indexOf(file) < stops.indexOf(save))
+  const list = document.querySelector('.exemplar-list')
+  assert.ok(list)
+  const bible = document.querySelector('.bible-control')
+  assert.ok(bible)
+  assert.notEqual(bible.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
+  assert.notEqual(list.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
+  await view.cleanup()
+})
+
+test('choosing an exemplar appends it once and remove drops it', async () => {
+  const uploads: Uint8Array[] = []
+  let exemplars: ExemplarRef[] = [{ sha256: textSha, mediaType: textMediaType, byteLength: 5 }]
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      return exemplars
+    },
+    async storeExemplar(bytes) {
+      uploads.push(Uint8Array.from(bytes))
+      const ref: ExemplarRef = { sha256: pngSha, mediaType: pngMediaType, byteLength: bytes.byteLength }
+      exemplars = [...exemplars, ref]
+      return ref
+    },
+  })
+  const choose = exemplarButton(textMediaType)
+  await act(async () => {
+    choose.click()
+  })
+  await act(async () => {
+    choose.click()
+  })
+  assert.equal(choose.getAttribute('aria-pressed'), 'true')
+  assert.equal(choose.getAttribute('data-choice-index'), '0')
+  assert.equal(document.querySelectorAll('.exemplar-choose[aria-pressed="true"]').length, 1)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  await act(async () => {
+    button('Remove').click()
+  })
+  assert.equal(choose.getAttribute('aria-pressed'), 'false')
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
+
+  const payload = new Uint8Array([3, 1, 4])
+  const input = document.querySelector('.exemplar-file')
+  assert.ok(input instanceof HTMLInputElement)
+  await act(async () => {
+    setFiles(input, payload)
+  })
+  assert.equal(uploads.length, 1)
+  assert.deepEqual([...uploads[0]], [...payload])
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
+  assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', new RegExp(pngMediaType.replace('/', '\\/')))
+  await view.cleanup()
+})
+
+test('save omits the pin and the exemplar list, and the pin stays', async () => {
+  const calls: unknown[] = []
+  let versions: BibleVersion[] = [{ id: bibleId, label: 'Lore', sha256: textSha }]
+  let failStore = false
+  const view = await render({
+    async save(body) {
+      calls.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async list() {
+      return [{ id: savedId, name: 'Untitled' }]
+    },
+    async open() {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: [savedNode], edges: [] }
+    },
+    async listBibleVersions() {
+      return versions
+    },
+    async storeBibleVersion(input) {
+      if (failStore) throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
+      const created = { id: laterBibleId, label: input.label, sha256: 'ef'.repeat(32) }
+      versions = [created, ...versions]
+      return created
+    },
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 4 }]
+    },
+  })
+  await act(async () => {
+    setControlValue(bibleSelect(), bibleId)
+  })
+  assert.equal(bibleSelect().value, bibleId)
+  const label = document.querySelector('.bible-label-field')
+  const versionText = document.querySelector('.bible-text')
+  assert.ok(label instanceof HTMLInputElement)
+  assert.ok(versionText instanceof HTMLTextAreaElement)
+  await act(async () => {
+    setInputValue(label, 'Later')
+    setControlValue(versionText, 'More')
+  })
+  await act(async () => {
+    button('Store').click()
+  })
+  assert.equal(bibleSelect().value, bibleId)
+  assert.deepEqual(
+    [...bibleSelect().options].map((option) => option.text),
+    ['None', 'Later', 'Lore'],
+  )
+
+  failStore = true
+  await act(async () => {
+    button('Store').click()
+  })
+  assert.equal(bibleSelect().value, bibleId)
+  assert.match(text(), /That cannot be stored\./)
+  assert.match(text(), /invalid-blob/)
+
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(calls[0], { schemaVersion: 1, nodes: [], edges: [] })
+  assert.equal(JSON.stringify(calls[0]).includes(bibleId), false)
+  assert.equal(JSON.stringify(calls[0]).includes(textSha), false)
+  assert.equal(bibleSelect().value, bibleId)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+  })
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-document-id'), savedId)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-node-count'), '1')
+  assert.equal(bibleSelect().value, bibleId)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  await view.cleanup()
+})
+
+test('the game.text inspector shows text exemplars and hides pngs', async () => {
+  const reads: string[] = []
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async listExemplars() {
+      return [
+        { sha256: textSha, mediaType: textMediaType, byteLength: 14 },
+        { sha256: pngSha, mediaType: pngMediaType, byteLength: 8 },
+      ]
+    },
+    async readBlob(sha256) {
+      reads.push(sha256)
+      if (sha256 === pngSha) return new TextEncoder().encode('PNG-BYTES-HIDDEN')
+      return new TextEncoder().encode('Hold the tone.')
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  await act(async () => {
+    exemplarButton(pngMediaType).click()
+  })
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  const shown = [...document.querySelectorAll('[aria-label="style exemplar"]')]
+  assert.equal(shown.length, 1)
+  assert.equal(shown[0]?.textContent, 'Hold the tone.')
+  assert.equal(shown[0]?.getAttribute('aria-label'), 'style exemplar')
+  const inspector = document.querySelector('.inspector')?.textContent ?? ''
+  assert.equal(inspector.includes('PNG-BYTES-HIDDEN'), false)
+  assert.equal(inspector.includes(pngMediaType), false)
+  assert.equal(inspector.includes(pngSha), false)
+  assert.equal(reads.includes(pngSha), false)
+  assert.equal(reads.includes(textSha), true)
+  assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', /image\/png/)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${pngSha}`)
+  await view.cleanup()
+})
+
+test('a bad exemplar read says the checksum did not match', async () => {
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 4 }]
+    },
+    async readBlob() {
+      throw new GraphRequestError('checksum-mismatch', 'Checksum did not match. stored-file-body')
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  const shown = document.querySelector('[aria-label="style exemplar"]')
+  assert.equal(shown?.textContent, 'Checksum did not match.')
+  assert.equal(text().includes('stored-file-body'), false)
+  assert.equal((document.querySelector('.inspector')?.textContent ?? '').includes(textSha), false)
+  await view.cleanup()
+})
+
+test('a failed exemplar list does not look empty', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      throw new Error('disk')
+    },
+  })
+  assert.equal(document.querySelector('[data-exemplar-list-error]')?.textContent, "Couldn't read the list.")
+  assert.equal(document.querySelector('.exemplar-list'), null)
+  assert.equal(document.querySelector('.exemplar-file'), null)
+  await view.cleanup()
+})
+
+test('a refused exemplar upload keeps the rows already listed', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 5 }]
+    },
+    async storeExemplar() {
+      throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
+    },
+  })
+  assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', /text\/plain/)
+  const input = document.querySelector('.exemplar-file')
+  assert.ok(input instanceof HTMLInputElement)
+  await act(async () => {
+    setFiles(input, new Uint8Array([0xff, 0xfe]))
+  })
+  assert.match(text(), /That cannot be stored\./)
+  assert.equal(document.querySelectorAll('.exemplar-choose').length, 1)
+  assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', /text\/plain/)
+  assert.equal(document.querySelector('.exemplar-list')?.textContent?.includes(pngMediaType), false)
   await view.cleanup()
 })

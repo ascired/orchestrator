@@ -1,10 +1,17 @@
 import {
+  bibleVersionListSchema,
+  bibleVersionSchema,
+  blobPath,
   errorBodySchema,
+  exemplarListSchema,
+  exemplarRefSchema,
   graphCommands,
   graphDocumentSchema,
   graphListSchema,
   nodeTypeListSchema,
   openGraphPath,
+  type BibleVersion,
+  type ExemplarRef,
   type GraphDocument,
   type GraphSave,
   type GraphSummary,
@@ -28,6 +35,11 @@ export type GraphClient = {
   list(): Promise<GraphSummary[]>
   nodeTypes(): Promise<NodeTypeEntry[]>
   open(id: string): Promise<GraphDocument>
+  listBibleVersions(): Promise<BibleVersion[]>
+  storeBibleVersion(input: { label: string; text: string }): Promise<BibleVersion>
+  listExemplars(): Promise<ExemplarRef[]>
+  storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
+  readBlob(sha256: string): Promise<Uint8Array>
 }
 
 export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = runnerBaseUrl): GraphClient {
@@ -70,6 +82,56 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       })
       return readDocument(response)
     },
+    async listBibleVersions() {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.listBibleVersions.path}`, {
+        method: graphCommands.listBibleVersions.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = bibleVersionListSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('list-failed', "Couldn't read the list.")
+      return parsed.data.versions
+    },
+    async storeBibleVersion(input) {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.storeBibleVersion.path}`, {
+        method: graphCommands.storeBibleVersion.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: input.label, text: input.text }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = bibleVersionSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
+      return parsed.data
+    },
+    async listExemplars() {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.listExemplars.path}`, {
+        method: graphCommands.listExemplars.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = exemplarListSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('list-failed', "Couldn't read the list.")
+      return parsed.data.exemplars
+    },
+    async storeExemplar(bytes) {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.storeExemplar.path}`, {
+        method: graphCommands.storeExemplar.method,
+        body: bytesBody(bytes),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = exemplarRefSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
+      return parsed.data
+    },
+    async readBlob(sha256) {
+      const response = await fetchImpl(`${baseUrl}${blobPath(sha256)}`, {
+        method: graphCommands.readBlob.method,
+      })
+      if (!response.ok) throw errorFrom(await readJson(response))
+      return new Uint8Array(await response.arrayBuffer())
+    },
   }
 }
 
@@ -91,6 +153,12 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
   }
+}
+
+function bytesBody(bytes: Uint8Array): ArrayBuffer {
+  const copy = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(copy).set(bytes)
+  return copy
 }
 
 function errorFrom(body: unknown): GraphRequestError {

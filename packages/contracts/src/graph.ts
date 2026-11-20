@@ -10,7 +10,12 @@ export const errorCodes = {
   listFailed: 'list-failed',
   typeUnregistered: 'type-unregistered',
   edgeRefused: 'edge-refused',
+  invalidBlob: 'invalid-blob',
+  checksumMismatch: 'checksum-mismatch',
 } as const
+
+export const textMediaType = 'text/plain; charset=utf-8'
+export const pngMediaType = 'image/png'
 
 export const graphNodeSchema = z
   .object({
@@ -105,15 +110,63 @@ export const errorBodySchema = z
   })
   .strict()
 
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/)
+
+export const bibleVersionStoreSchema = z
+  .object({
+    label: z.string(),
+    text: z.string(),
+    sha256: z.string().optional(),
+    hash: z.string().optional(),
+  })
+  .strict()
+
+export const bibleVersionSchema = z
+  .object({
+    id: lowercaseUuid,
+    label: z.string().min(1),
+    sha256: sha256Hex,
+  })
+  .strict()
+
+export const bibleVersionListSchema = z
+  .object({
+    versions: z.array(bibleVersionSchema),
+  })
+  .strict()
+
+export const exemplarRefSchema = z
+  .object({
+    sha256: sha256Hex,
+    mediaType: z.enum([textMediaType, pngMediaType]),
+    byteLength: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export const exemplarListSchema = z
+  .object({
+    exemplars: z.array(exemplarRefSchema),
+  })
+  .strict()
+
 export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
   openGraph: { method: 'GET', path: '/graphs/:id' },
   listNodeTypes: { method: 'GET', path: '/node-types' },
+  storeBibleVersion: { method: 'POST', path: '/bible-versions' },
+  listBibleVersions: { method: 'GET', path: '/bible-versions' },
+  storeExemplar: { method: 'POST', path: '/exemplars' },
+  listExemplars: { method: 'GET', path: '/exemplars' },
+  readBlob: { method: 'GET', path: '/blobs/:sha256' },
 } as const
 
 export function openGraphPath(id: string): string {
   return graphCommands.openGraph.path.replace(':id', encodeURIComponent(id))
+}
+
+export function blobPath(sha256: string): string {
+  return graphCommands.readBlob.path.replace(':sha256', encodeURIComponent(sha256))
 }
 
 export function errorBody(code: string, message: string): ErrorBody {
@@ -129,6 +182,11 @@ export type GraphList = z.infer<typeof graphListSchema>
 export type NodeTypeEntry = z.infer<typeof nodeTypeEntrySchema>
 export type NodeTypeList = z.infer<typeof nodeTypeListSchema>
 export type ErrorBody = z.infer<typeof errorBodySchema>
+export type BibleVersionStore = z.infer<typeof bibleVersionStoreSchema>
+export type BibleVersion = z.infer<typeof bibleVersionSchema>
+export type BibleVersionList = z.infer<typeof bibleVersionListSchema>
+export type ExemplarRef = z.infer<typeof exemplarRefSchema>
+export type ExemplarList = z.infer<typeof exemplarListSchema>
 
 const dataEdgeMessage = 'That output does not match the next input.'
 const criticTargetMessage = 'That critic cannot target that node.'

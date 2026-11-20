@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createRunnerClient } from './api.ts'
+import { blobPath, graphCommands, pngMediaType, textMediaType } from '@orchestrator/contracts'
+import { createRunnerClient, GraphRequestError } from './api.ts'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -68,6 +69,87 @@ test('the node type list is read and a failed read does not become an empty list
     assert.equal(Array.isArray(error), false)
     return true
   })
+})
+
+test('bible and exemplar calls use the command table and ignore a client hash', async () => {
+  const version = {
+    id: '00000000-0000-4000-8000-0000000000b1',
+    label: 'Lore',
+    sha256: 'ab'.repeat(32),
+  }
+  const exemplar = { sha256: 'cd'.repeat(32), mediaType: pngMediaType, byteLength: 3 }
+  const calls: { url: string; method: string | undefined; body: unknown; contentType: string | null }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    const headers = new Headers(init?.headers)
+    calls.push({
+      url: String(input),
+      method: init?.method,
+      body: init?.body,
+      contentType: headers.get('content-type'),
+    })
+    const url = String(input)
+    if (init?.method === 'POST' && url.endsWith(graphCommands.storeBibleVersion.path)) return jsonResponse(200, version)
+    if (init?.method === 'GET' && url.endsWith(graphCommands.listBibleVersions.path)) {
+      return jsonResponse(200, { versions: [version] })
+    }
+    if (init?.method === 'POST' && url.endsWith(graphCommands.storeExemplar.path)) return jsonResponse(200, exemplar)
+    if (init?.method === 'GET' && url.endsWith(graphCommands.listExemplars.path)) {
+      return jsonResponse(200, { exemplars: [exemplar] })
+    }
+    if (url.endsWith(blobPath(version.sha256))) {
+      return new Response(new Uint8Array([72, 105]), { status: 200, headers: { 'Content-Type': textMediaType } })
+    }
+    return jsonResponse(400, { error: { code: 'checksum-mismatch', message: 'Checksum did not match.' } })
+  })
+
+  assert.deepEqual(await client.storeBibleVersion({ label: 'Lore', text: 'Hi' }), version)
+  const posted = calls[0]
+  assert.ok(posted)
+  assert.equal(posted.method, 'POST')
+  assert.equal(posted.url, `http://127.0.0.1:8787${graphCommands.storeBibleVersion.path}`)
+  assert.equal(posted.contentType, 'application/json')
+  assert.deepEqual(JSON.parse(String(posted.body)), { label: 'Lore', text: 'Hi' })
+  assert.deepEqual(await client.listBibleVersions(), [version])
+  assert.equal(calls[1]?.method, 'GET')
+  assert.equal(calls[1]?.url, `http://127.0.0.1:8787${graphCommands.listBibleVersions.path}`)
+
+  const bytes = new Uint8Array([9, 8, 7])
+  assert.deepEqual(await client.storeExemplar(bytes), exemplar)
+  assert.equal(calls[2]?.method, 'POST')
+  assert.equal(calls[2]?.url, `http://127.0.0.1:8787${graphCommands.storeExemplar.path}`)
+  assert.equal(calls[2]?.contentType, null)
+  assert.ok(calls[2]?.body instanceof ArrayBuffer)
+  assert.deepEqual([...new Uint8Array(calls[2].body)], [...bytes])
+  assert.deepEqual(await client.listExemplars(), [exemplar])
+
+  assert.deepEqual([...(await client.readBlob(version.sha256))], [72, 105])
+  await assert.rejects(client.readBlob('f'.repeat(64)), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, 'checksum-mismatch')
+    assert.equal(error.message, 'Checksum did not match.')
+    return true
+  })
+})
+
+test('a failed bible or exemplar list rejects and is not an array', async () => {
+  const failed = createRunnerClient(async () => jsonResponse(500, {
+    error: { code: 'list-failed', message: "Couldn't read the list." },
+  }))
+  const bare = createRunnerClient(async () => jsonResponse(200, []))
+  for (const read of [
+    () => failed.listBibleVersions(),
+    () => failed.listExemplars(),
+    () => bare.listBibleVersions(),
+    () => bare.listExemplars(),
+  ]) {
+    await assert.rejects(read(), (error: unknown) => {
+      assert.ok(error instanceof GraphRequestError)
+      assert.equal(Array.isArray(error), false)
+      assert.equal(error.code, 'list-failed')
+      assert.equal(error.message, "Couldn't read the list.")
+      return true
+    })
+  }
 })
 
 test('a failed list rejects', async () => {

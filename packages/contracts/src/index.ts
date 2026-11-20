@@ -1,7 +1,13 @@
 export {
+  bibleVersionListSchema,
+  bibleVersionSchema,
+  bibleVersionStoreSchema,
+  blobPath,
   errorBody,
   errorBodySchema,
   errorCodes,
+  exemplarListSchema,
+  exemplarRefSchema,
   refusedCriticTarget,
   refusedDataEdge,
   graphCommands,
@@ -15,11 +21,18 @@ export {
   nodeTypeListSchema,
   nodeTypePortSchema,
   openGraphPath,
+  pngMediaType,
+  textMediaType,
   untitledGraphName,
 } from './graph.ts'
 
 export type {
+  BibleVersion,
+  BibleVersionList,
+  BibleVersionStore,
   ErrorBody,
+  ExemplarList,
+  ExemplarRef,
   GraphDocument,
   GraphEdge,
   GraphList,

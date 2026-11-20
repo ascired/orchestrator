@@ -5,8 +5,10 @@ import { serve, type ServerType } from '@hono/node-server'
 import { createRegistry, registerKernel, type Registry } from '@orchestrator/core'
 import { register as registerGamePack } from '@orchestrator/pack-game'
 import {
+  bibleVersionStoreSchema,
   errorBody,
   errorCodes,
+  exemplarRefSchema,
   graphCommands,
   graphSaveSchema,
   refusedCriticTarget,
@@ -15,6 +17,7 @@ import {
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import Database from 'better-sqlite3'
+import { BlobStoreError, createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore, type GraphStore } from './graphs.ts'
 
 export type RunnerConfig = {
@@ -41,7 +44,12 @@ export function loadPacks(extraPack?: (registrar: Registry) => void): Registry {
   return registry
 }
 
-export function createApp(options: { store: GraphStore; origin: string; registry: Registry }): Hono {
+export function createApp(options: {
+  store: GraphStore
+  origin: string
+  registry: Registry
+  blobs?: BlobStore
+}): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
   }
@@ -121,6 +129,76 @@ export function createApp(options: { store: GraphStore; origin: string; registry
     }
   })
 
+  app.on(graphCommands.storeBibleVersion.method, graphCommands.storeBibleVersion.path, async (c) => {
+    const blobs = options.blobs
+    if (!blobs) return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    }
+    const parsed = bibleVersionStoreSchema.safeParse(body)
+    if (!parsed.success || parsed.data.label.trim() === '') {
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    }
+    try {
+      return c.json(blobs.storeBible({ label: parsed.data.label, text: parsed.data.text }))
+    } catch (error) {
+      if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    }
+  })
+
+  app.on(graphCommands.listBibleVersions.method, graphCommands.listBibleVersions.path, (c) => {
+    const blobs = options.blobs
+    if (!blobs) return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    try {
+      return c.json({ versions: blobs.listBible() })
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
+  app.on(graphCommands.storeExemplar.method, graphCommands.storeExemplar.path, async (c) => {
+    const blobs = options.blobs
+    if (!blobs) return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    try {
+      const stored = blobs.storeExemplar(Buffer.from(await c.req.arrayBuffer()))
+      return c.json(exemplarRefSchema.parse(stored))
+    } catch (error) {
+      if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    }
+  })
+
+  app.on(graphCommands.listExemplars.method, graphCommands.listExemplars.path, (c) => {
+    const blobs = options.blobs
+    if (!blobs) return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    try {
+      return c.json({ exemplars: blobs.listExemplars() })
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
+  app.on(graphCommands.readBlob.method, graphCommands.readBlob.path, (c) => {
+    const blobs = options.blobs
+    if (!blobs) {
+      return c.json(errorBody(errorCodes.checksumMismatch, 'Checksum did not match.'), 400)
+    }
+    try {
+      const result = blobs.read(c.req.param('sha256') ?? '')
+      return new Response(new Uint8Array(result.bytes), {
+        status: 200,
+        headers: { 'Content-Type': result.mediaType },
+      })
+    } catch (error) {
+      if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
+      return c.json(errorBody(errorCodes.checksumMismatch, 'Checksum did not match.'), 400)
+    }
+  })
+
   app.notFound((c) => c.json(errorBody(errorCodes.notFound, 'Not found.'), 404))
 
   return app
@@ -145,7 +223,12 @@ export async function start(
   const db = new Database(join(config.dataDir, 'runner.sqlite'))
   let server: ServerType | undefined
   try {
-    const app = createApp({ store: createGraphStore(db), origin: config.origin, registry })
+    const app = createApp({
+      store: createGraphStore(db),
+      origin: config.origin,
+      registry,
+      blobs: createBlobStore(db, config.dataDir),
+    })
     server = serve({
       fetch: app.fetch,
       hostname: config.bind,
