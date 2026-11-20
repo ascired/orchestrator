@@ -104,6 +104,8 @@ select:focus,
 .save,
 .place,
 .graphs-open,
+.checklist-add,
+.checklist-remove,
 .row-open,
 .name-field,
 .node-type-field {
@@ -115,7 +117,9 @@ select:focus,
 
 .save,
 .place,
-.graphs-open {
+.graphs-open,
+.checklist-add,
+.checklist-remove {
   padding: 4px 12px;
   background: var(--raised);
   border: 1px solid var(--line);
@@ -276,4 +280,38 @@ select:focus,
 
 textarea.field-control {
   resize: vertical;
+}
+
+input.field-control,
+textarea.field-control,
+select.field-control {
+  box-sizing: border-box;
+}
+
+.checklist-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.checklist-row .field-control {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.return-layer {
+  position: absolute;
+  overflow: visible;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.return-stroke {
+  stroke: #767C88;
+  stroke-width: 1px;
+  stroke-dasharray: 4 4;
+  fill: none;
 }

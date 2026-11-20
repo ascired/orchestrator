@@ -2,13 +2,15 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
-import { createRegistry, type Registry } from '@orchestrator/core'
+import { createRegistry, registerKernel, type Registry } from '@orchestrator/core'
 import { register as registerGamePack } from '@orchestrator/pack-game'
 import {
   errorBody,
   errorCodes,
   graphCommands,
   graphSaveSchema,
+  refusedCriticTarget,
+  refusedDataEdge,
 } from '@orchestrator/contracts'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
@@ -33,6 +35,7 @@ export function resolveConfig(env: Record<string, string | undefined> = process.
 
 export function loadPacks(extraPack?: (registrar: Registry) => void): Registry {
   const registry = createRegistry()
+  registerKernel(registry)
   registerGamePack(registry)
   extraPack?.(registry)
   return registry
@@ -78,6 +81,11 @@ export function createApp(options: { store: GraphStore; origin: string; registry
     if (invalidConfig) {
       return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
     }
+    const listed = options.registry.list()
+    const edgeMessage = refusedDataEdge(parsed.data.nodes, parsed.data.edges, listed)
+    if (edgeMessage) return c.json(errorBody(errorCodes.edgeRefused, edgeMessage), 400)
+    const criticMessage = refusedCriticTarget(parsed.data.nodes, listed)
+    if (criticMessage) return c.json(errorBody(errorCodes.edgeRefused, criticMessage), 400)
     try {
       return c.json(options.store.save(parsed.data))
     } catch {
@@ -188,8 +196,24 @@ function configSatisfies(schema: Record<string, unknown>, config: Record<string,
 
 function propertySatisfies(schema: Record<string, unknown>, value: unknown): boolean {
   if (schema.type === 'string' && typeof value !== 'string') return false
+  if (schema.type === 'integer' && !integerFits(schema, value)) return false
+  if (schema.type === 'array' && !arrayFits(schema, value)) return false
+  if (schema.type === 'object' && (!isPlainObject(value) || !configSatisfies(schema, value))) return false
   if (Array.isArray(schema.enum) && !schema.enum.some((item) => Object.is(item, value))) return false
   return true
+}
+
+function integerFits(schema: Record<string, unknown>, value: unknown): boolean {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return false
+  if (typeof schema.minimum === 'number' && value < schema.minimum) return false
+  return true
+}
+
+function arrayFits(schema: Record<string, unknown>, value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  if (!isPlainObject(schema.items)) return true
+  const items = schema.items
+  return value.every((item) => propertySatisfies(items, item))
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

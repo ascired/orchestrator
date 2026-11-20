@@ -2,6 +2,8 @@ export {
   errorBody,
   errorBodySchema,
   errorCodes,
+  refusedCriticTarget,
+  refusedDataEdge,
   graphCommands,
   graphDocumentSchema,
   graphEdgeSchema,

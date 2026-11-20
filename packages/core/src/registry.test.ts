@@ -4,6 +4,7 @@ import {
   createRegistry,
   DuplicateTypeIdError,
   InvalidNodeTypeError,
+  registerKernel,
   ReservedPackIdError,
   type NodeTypeDefinition,
 } from './registry.ts'
@@ -67,6 +68,62 @@ test('pack id core is reserved and names the type id', () => {
   )
   assert.deepEqual(registry.list(), [])
   assert.equal(registry.has('core.example'), false)
+})
+
+test('the kernel registers both critics and register still rejects core', () => {
+  const registry = createRegistry()
+  registerKernel(registry)
+  const listed = registry.list()
+  assert.deepEqual(
+    listed.map((entry) => entry.typeId),
+    ['core.critic-text', 'core.critic-vision'],
+  )
+  assert.deepEqual(listed[0]?.ports, [])
+  assert.deepEqual(listed[1]?.ports, [])
+  assert.equal(listed[0]?.targetMediaType, 'text')
+  assert.equal(listed[1]?.targetMediaType, 'image')
+  const textSchema = listed[0]?.configSchema
+  const visionSchema = listed[1]?.configSchema
+  assert.deepEqual(textSchema, visionSchema)
+  assert.equal(textSchema?.$schema, dialect)
+  assert.equal(textSchema?.type, 'object')
+  assert.equal(textSchema?.additionalProperties, false)
+  assert.deepEqual(textSchema?.required, ['checklist', 'targetNodeId'])
+  const properties = textSchema?.properties
+  assert.ok(properties && typeof properties === 'object' && !Array.isArray(properties))
+  const fields = properties as Record<string, Record<string, unknown>>
+  assert.deepEqual(Object.keys(fields), ['checklist', 'bound', 'targetNodeId'])
+  assert.equal(fields.checklist?.type, 'array')
+  assert.equal(fields.checklist?.title, 'Checklist')
+  assert.equal(fields.bound?.type, 'integer')
+  assert.equal(fields.bound?.minimum, 0)
+  assert.equal(fields.bound?.title, 'Bound')
+  assert.equal(fields.targetNodeId?.type, 'string')
+  assert.equal(fields.targetNodeId?.title, 'targetNodeId')
+  assert.equal(Object.hasOwn(fields, 'tier'), false)
+  const items = fields.checklist?.items
+  assert.ok(items && typeof items === 'object' && !Array.isArray(items))
+  const item = items as Record<string, unknown>
+  assert.equal(item.type, 'object')
+  assert.equal(item.additionalProperties, false)
+  assert.deepEqual(item.required, ['itemId', 'text'])
+  assert.deepEqual(item.properties, {
+    itemId: { type: 'string' },
+    text: { type: 'string' },
+  })
+  assert.throws(
+    () => registry.register(entry('core.critic-text')),
+    (error: unknown) => {
+      assert.ok(error instanceof ReservedPackIdError)
+      assert.equal(error.typeId, 'core.critic-text')
+      assert.equal(error.message, 'Pack id core is reserved: core.critic-text')
+      return true
+    },
+  )
+  assert.deepEqual(
+    registry.list().map((item) => item.typeId),
+    ['core.critic-text', 'core.critic-vision'],
+  )
 })
 
 test('a bad schema or port is rejected and names the type id', () => {

@@ -9,6 +9,7 @@ export const errorCodes = {
   notFound: 'not-found',
   listFailed: 'list-failed',
   typeUnregistered: 'type-unregistered',
+  edgeRefused: 'edge-refused',
 } as const
 
 export const graphNodeSchema = z
@@ -128,3 +129,80 @@ export type GraphList = z.infer<typeof graphListSchema>
 export type NodeTypeEntry = z.infer<typeof nodeTypeEntrySchema>
 export type NodeTypeList = z.infer<typeof nodeTypeListSchema>
 export type ErrorBody = z.infer<typeof errorBodySchema>
+
+const dataEdgeMessage = 'That output does not match the next input.'
+const criticTargetMessage = 'That critic cannot target that node.'
+
+type EdgeNode = Pick<GraphNode, 'id' | 'typeId'>
+type EdgeLink = Pick<GraphEdge, 'source' | 'sourcePort' | 'target' | 'targetPort'>
+type EdgeType = Pick<NodeTypeEntry, 'typeId' | 'ports' | 'targetMediaType'>
+
+export function refusedDataEdge(
+  nodes: readonly EdgeNode[],
+  edges: readonly EdgeLink[],
+  nodeTypes: readonly EdgeType[],
+): string | null {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]))
+  const typeById = new Map(nodeTypes.map((entry) => [entry.typeId, entry]))
+  const taken = new Set<string>()
+  const outgoing = new Map<string, string[]>()
+  for (const edge of edges) {
+    const sourceType = typeById.get(nodeById.get(edge.source)?.typeId ?? '')
+    const targetType = typeById.get(nodeById.get(edge.target)?.typeId ?? '')
+    const sourcePort = sourceType?.ports.find((port) => port.id === edge.sourcePort && port.direction === 'out')
+    const targetPort = targetType?.ports.find((port) => port.id === edge.targetPort && port.direction === 'in')
+    const slot = `${edge.target}\0${edge.targetPort}`
+    if (!sourcePort || !targetPort || sourcePort.mediaType !== targetPort.mediaType || taken.has(slot)) {
+      return dataEdgeMessage
+    }
+    if (edge.source === edge.target || reaches(edge.target, edge.source, outgoing)) return dataEdgeMessage
+    taken.add(slot)
+    const next = outgoing.get(edge.source)
+    if (next) next.push(edge.target)
+    else outgoing.set(edge.source, [edge.target])
+  }
+  return null
+}
+
+export function refusedCriticTarget(
+  nodes: readonly Pick<GraphNode, 'id' | 'typeId' | 'config'>[],
+  nodeTypes: readonly EdgeType[],
+): string | null {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]))
+  const typeById = new Map(nodeTypes.map((entry) => [entry.typeId, entry]))
+  const claimed = new Set<string>()
+  for (const node of nodes) {
+    const type = typeById.get(node.typeId)
+    if (!type || type.targetMediaType === null) continue
+    if (!Object.hasOwn(node.config, 'targetNodeId')) continue
+    const targetId = node.config.targetNodeId
+    if (typeof targetId !== 'string') return criticTargetMessage
+    if (targetId === '') continue
+    const target = nodeById.get(targetId)
+    const targetType = target ? typeById.get(target.typeId) : undefined
+    const matchingOut = targetType?.ports.some(
+      (port) => port.direction === 'out' && port.mediaType === type.targetMediaType,
+    )
+    if (!target || !targetType || targetType.targetMediaType !== null || claimed.has(targetId) || !matchingOut) {
+      return criticTargetMessage
+    }
+    claimed.add(targetId)
+  }
+  return null
+}
+
+function reaches(from: string, to: string, outgoing: Map<string, string[]>): boolean {
+  const seen = new Set<string>()
+  const pending = [from]
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (current === undefined || seen.has(current)) continue
+    if (current === to) return true
+    seen.add(current)
+    const next = outgoing.get(current)
+    if (next) {
+      for (const item of next) pending.push(item)
+    }
+  }
+  return false
+}

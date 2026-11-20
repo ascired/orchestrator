@@ -27,7 +27,10 @@ function definition(typeId: string, targetMediaType: NodeTypeDefinition['targetM
   return {
     typeId,
     configSchema: { $schema: schemaDialect },
-    ports: [{ id: 'out', direction: 'out', mediaType: 'text', required: true }],
+    ports: [
+      { id: 'in', direction: 'in', mediaType: 'text', required: false },
+      { id: 'out', direction: 'out', mediaType: 'text', required: true },
+    ],
     targetMediaType,
   }
 }
@@ -288,16 +291,22 @@ test('the default bind is loopback and the data directory holds one sqlite file'
   }
 })
 
-test('the game pack registers game.text', () => {
+test('the runner lists the critics and then game.text', () => {
   const listed = loadPacks().list()
   assert.deepEqual(
     listed.map((entry) => entry.typeId),
-    ['game.text'],
+    ['core.critic-text', 'core.critic-vision', 'game.text'],
   )
-  assert.equal(listed[0]?.targetMediaType, null)
+  assert.equal(listed[0]?.targetMediaType, 'text')
+  assert.equal(listed[1]?.targetMediaType, 'image')
+  assert.deepEqual(listed[0]?.ports, [])
+  assert.deepEqual(listed[1]?.ports, [])
+  assert.equal(listed[2]?.targetMediaType, null)
+  assert.equal(JSON.stringify(listed[0]?.configSchema).includes('tier'), false)
+  assert.equal(JSON.stringify(listed[1]?.configSchema).includes('tier'), false)
 })
 
-test('an empty pack beside the game pack lists only game.text', async () => {
+test('an empty pack beside the kernel and the game pack lists the critics then game.text', async () => {
   const db = new Database(':memory:')
   const registry = loadPacks(() => {})
   const app = createApp({ store: createGraphStore(db), origin, registry })
@@ -307,17 +316,18 @@ test('an empty pack beside the game pack lists only game.text', async () => {
   assert.deepEqual(body.nodeTypes, registry.list())
   assert.deepEqual(
     body.nodeTypes.map((entry) => entry.typeId),
-    ['game.text'],
+    ['core.critic-text', 'core.critic-vision', 'game.text'],
   )
-  assert.equal(body.nodeTypes[0]?.targetMediaType, null)
+  const gameText = body.nodeTypes.find((entry) => entry.typeId === 'game.text')
+  assert.equal(gameText?.targetMediaType, null)
   assert.deepEqual(
-    body.nodeTypes[0]?.ports.map((port) => [port.id, port.direction, port.mediaType, port.required]),
+    gameText?.ports.map((port) => [port.id, port.direction, port.mediaType, port.required]),
     [
       ['text', 'in', 'text', false],
       ['text', 'out', 'text', true],
     ],
   )
-  const schema = body.nodeTypes[0]?.configSchema
+  const schema = gameText?.configSchema
   assert.equal(schema?.type, 'object')
   assert.equal(schema?.additionalProperties, false)
   assert.deepEqual(schema?.required, ['kind', 'instruction'])
@@ -555,8 +565,9 @@ test('pack id core during load does not listen and names the type id', async () 
     assert.equal(running, undefined)
     assert.deepEqual(
       listed.map((entry) => entry.typeId),
-      ['game.text'],
+      ['core.critic-text', 'core.critic-vision', 'game.text'],
     )
+    assert.equal(listed.some((entry) => entry.typeId === 'core.example'), false)
   } finally {
     if (running) await running.close()
     rmSync(dataDir, { recursive: true, force: true })
@@ -605,6 +616,367 @@ test('a failed node type read is not an empty list', async () => {
   assert.equal(response.status, 500)
   assert.equal(Array.isArray(payload), false)
   assert.deepEqual(payload, { error: { code: 'list-failed', message: "Couldn't read the list." } })
+})
+
+function gameTextNode(id: string, x = 0) {
+  return {
+    id,
+    typeId: 'game.text',
+    position: { x, y: 0 },
+    config: { kind: firstEnumValue(loadedGameText(), 'kind'), instruction: '' },
+  }
+}
+
+function runnerApp() {
+  const db = new Database(':memory:')
+  const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
+  return { db, app }
+}
+
+test('a legal text edge is stored and an open input stays valid', async () => {
+  const sourceId = '00000000-0000-4000-8000-0000000000a1'
+  const targetId = '00000000-0000-4000-8000-0000000000a2'
+  const edge = {
+    id: '00000000-0000-4000-8000-0000000000a3',
+    source: sourceId,
+    sourcePort: 'text',
+    target: targetId,
+    targetPort: 'text',
+  }
+  const nodes = [gameTextNode(sourceId), gameTextNode(targetId, 40)]
+  const { db, app } = runnerApp()
+  const open = await post(app, { schemaVersion: 1, nodes, edges: [] })
+  assert.equal(open.status, 200)
+  assert.deepEqual(((await open.json()) as GraphDocument).edges, [])
+  const saved = (await (await post(app, { schemaVersion: 1, nodes, edges: [edge] })).json()) as GraphDocument
+  const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+  assert.deepEqual(opened.edges, [edge])
+  assert.equal(count(db), 2)
+
+  const thirdId = '00000000-0000-4000-8000-0000000000a4'
+  const chain = [
+    edge,
+    {
+      id: '00000000-0000-4000-8000-0000000000a5',
+      source: targetId,
+      sourcePort: 'text',
+      target: thirdId,
+      targetPort: 'text',
+    },
+  ]
+  const chained = await post(app, {
+    schemaVersion: 1,
+    nodes: [...nodes, gameTextNode(thirdId, 80)],
+    edges: chain,
+  })
+  assert.equal(chained.status, 200)
+  assert.deepEqual(((await chained.json()) as GraphDocument).edges, chain)
+})
+
+test('a cycle, a second edge, or a media mismatch is not stored', async () => {
+  const sourceId = '00000000-0000-4000-8000-0000000000a1'
+  const targetId = '00000000-0000-4000-8000-0000000000a2'
+  const otherId = '00000000-0000-4000-8000-0000000000a6'
+  const edge = {
+    id: '00000000-0000-4000-8000-0000000000a3',
+    source: sourceId,
+    sourcePort: 'text',
+    target: targetId,
+    targetPort: 'text',
+  }
+  const nodes = [gameTextNode(sourceId), gameTextNode(targetId, 40)]
+  const { db, app } = runnerApp()
+  const saved = (await (await post(app, { schemaVersion: 1, nodes, edges: [edge] })).json()) as GraphDocument
+  const cases = [
+    [edge, { ...edge, id: '00000000-0000-4000-8000-0000000000a7', source: sourceId, target: sourceId }],
+    [
+      edge,
+      {
+        id: '00000000-0000-4000-8000-0000000000a8',
+        source: otherId,
+        sourcePort: 'text',
+        target: targetId,
+        targetPort: 'text',
+      },
+    ],
+    [
+      edge,
+      {
+        id: '00000000-0000-4000-8000-0000000000a9',
+        source: targetId,
+        sourcePort: 'text',
+        target: sourceId,
+        targetPort: 'text',
+      },
+    ],
+    [edge, { ...edge, id: '00000000-0000-4000-8000-0000000000b1', sourcePort: 'in' }],
+    [edge, { ...edge, id: '00000000-0000-4000-8000-0000000000b2', targetPort: 'out' }],
+    [edge, { ...edge, id: '00000000-0000-4000-8000-0000000000b3', sourcePort: 'missing' }],
+  ]
+  for (const edges of cases) {
+    const extra = edges.some((item) => item.source === otherId) ? [gameTextNode(otherId, 80)] : []
+    const response = await post(app, { ...saved, nodes: [...nodes, ...extra], edges })
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), {
+      error: { code: 'edge-refused', message: 'That output does not match the next input.' },
+    })
+    assert.equal(count(db), 1)
+    const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(opened.edges, [edge])
+  }
+
+  const fresh = runnerApp()
+  const image = {
+    typeId: 'fixture.image',
+    configSchema: { $schema: schemaDialect },
+    ports: [{ id: 'image', direction: 'out' as const, mediaType: 'image' as const, required: true }],
+    targetMediaType: null,
+  }
+  const mismatch = createApp({
+    store: createGraphStore(fresh.db),
+    origin,
+    registry: loadPacks((registrar) => {
+      registrar.register(image)
+    }),
+  })
+  const response = await post(mismatch, {
+    schemaVersion: 1,
+    nodes: [
+      { id: sourceId, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+      gameTextNode(targetId, 40),
+    ],
+    edges: [
+      {
+        id: edge.id,
+        source: sourceId,
+        sourcePort: 'image',
+        target: targetId,
+        targetPort: 'text',
+      },
+    ],
+  })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), {
+    error: { code: 'edge-refused', message: 'That output does not match the next input.' },
+  })
+  assert.equal(count(fresh.db), 0)
+})
+
+test('an unregistered type still wins over a bad edge, then an invalid config', async () => {
+  const sourceId = '00000000-0000-4000-8000-0000000000a1'
+  const targetId = '00000000-0000-4000-8000-0000000000a2'
+  const edge = {
+    id: '00000000-0000-4000-8000-0000000000a3',
+    source: sourceId,
+    sourcePort: 'text',
+    target: sourceId,
+    targetPort: 'text',
+  }
+  const { db, app } = runnerApp()
+  const unregistered = await post(app, {
+    schemaVersion: 1,
+    nodes: [{ ...gameTextNode(sourceId), typeId: 'game.icon' }, gameTextNode(targetId, 40)],
+    edges: [edge],
+  })
+  assert.equal(unregistered.status, 400)
+  assert.deepEqual(await unregistered.json(), {
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+  })
+  const invalid = await post(app, {
+    schemaVersion: 1,
+    nodes: [{ ...gameTextNode(sourceId), config: { kind: 'outside', instruction: '' } }, gameTextNode(targetId, 40)],
+    edges: [edge],
+  })
+  assert.equal(invalid.status, 400)
+  assert.deepEqual(await invalid.json(), {
+    error: { code: 'invalid-graph', message: 'The graph document is invalid.' },
+  })
+  assert.equal(count(db), 0)
+})
+
+test('an empty critic is stored, and a bad bound or checklist item is not written', async () => {
+  const criticId = '00000000-0000-4000-8000-0000000000c1'
+  const stored = {
+    id: criticId,
+    typeId: 'core.critic-text',
+    position: { x: 8, y: 12 },
+    config: { checklist: [], targetNodeId: '' },
+  }
+  const withBound = {
+    ...stored,
+    config: { checklist: [], targetNodeId: '', bound: 0 },
+  }
+  const { db, app } = runnerApp()
+  const saved = (await (await post(app, { schemaVersion: 1, nodes: [stored], edges: [] })).json()) as GraphDocument
+  const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+  assert.deepEqual(opened.nodes, [stored])
+  assert.deepEqual(opened.edges, [])
+  const zero = (await (await post(app, { ...saved, nodes: [withBound] })).json()) as GraphDocument
+  assert.deepEqual(zero.nodes, [withBound])
+  const cases = [
+    { checklist: [], targetNodeId: '', bound: -1 },
+    { checklist: [], targetNodeId: '', bound: 1.5 },
+    { checklist: [{ itemId: '00000000-0000-4000-8000-0000000000c2' }], targetNodeId: '' },
+  ]
+  for (const config of cases) {
+    const response = await post(app, { ...saved, nodes: [{ ...stored, config }] })
+    assert.equal(response.status, 400, JSON.stringify(config))
+    assert.deepEqual(await response.json(), {
+      error: { code: 'invalid-graph', message: 'The graph document is invalid.' },
+    })
+    const still = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(still.nodes, [withBound])
+  }
+  assert.equal(count(db), 1)
+})
+
+test('a critic aim is stored, and a bad aim leaves the previous target', async () => {
+  const textId = '00000000-0000-4000-8000-0000000000b1'
+  const otherId = '00000000-0000-4000-8000-0000000000b2'
+  const criticId = '00000000-0000-4000-8000-0000000000c1'
+  const otherCriticId = '00000000-0000-4000-8000-0000000000c2'
+  const imageId = '00000000-0000-4000-8000-0000000000d1'
+  const edge = {
+    id: '00000000-0000-4000-8000-0000000000e1',
+    source: textId,
+    sourcePort: 'text',
+    target: otherId,
+    targetPort: 'text',
+  }
+  const aimed = {
+    id: criticId,
+    typeId: 'core.critic-text',
+    position: { x: 4, y: 8 },
+    config: {
+      checklist: [{ itemId: '00000000-0000-4000-8000-0000000000c3', text: 'Names the city' }],
+      targetNodeId: textId,
+    },
+  }
+  const nodes = [gameTextNode(textId), gameTextNode(otherId, 48), aimed]
+  const { db, app } = runnerApp()
+  const saved = (await (await post(app, { schemaVersion: 1, nodes, edges: [edge] })).json()) as GraphDocument
+  const opened = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+  assert.deepEqual(opened.nodes, nodes)
+  assert.deepEqual(opened.edges, [edge])
+  assert.equal(count(db), 1)
+
+  const cleared = { ...aimed, config: { ...aimed.config, targetNodeId: '' } }
+  const clear = (await (await post(app, { ...saved, nodes: [gameTextNode(textId), gameTextNode(otherId, 48), cleared] })).json()) as GraphDocument
+  assert.equal(clear.nodes[2]?.config.targetNodeId, '')
+
+  const badTargets = ['00000000-0000-4000-8000-000000000099', criticId, otherCriticId]
+  for (const targetNodeId of badTargets) {
+    const nextNodes = [
+      gameTextNode(textId),
+      gameTextNode(otherId, 48),
+      { ...aimed, config: { ...aimed.config, targetNodeId } },
+      {
+        id: otherCriticId,
+        typeId: 'core.critic-text',
+        position: { x: 0, y: 40 },
+        config: { checklist: [], targetNodeId: textId },
+      },
+    ]
+    const response = await post(app, { ...clear, nodes: nextNodes })
+    assert.equal(response.status, 400, targetNodeId)
+    assert.deepEqual(await response.json(), {
+      error: { code: 'edge-refused', message: 'That critic cannot target that node.' },
+    })
+    const still = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.equal(still.nodes[2]?.config.targetNodeId, '')
+    assert.deepEqual(still.edges, [edge])
+  }
+
+  const taken = await post(app, {
+    ...clear,
+    nodes: [
+      gameTextNode(textId),
+      gameTextNode(otherId, 48),
+      { ...aimed, config: { ...aimed.config, targetNodeId: otherId } },
+      {
+        id: otherCriticId,
+        typeId: 'core.critic-text',
+        position: { x: 0, y: 40 },
+        config: { checklist: [], targetNodeId: otherId },
+      },
+    ],
+  })
+  assert.equal(taken.status, 400)
+  assert.deepEqual(await taken.json(), {
+    error: { code: 'edge-refused', message: 'That critic cannot target that node.' },
+  })
+
+  const imageRegistry = loadPacks((registrar) => {
+    registrar.register({
+      typeId: 'fixture.image',
+      configSchema: { $schema: schemaDialect },
+      ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+      targetMediaType: null,
+    })
+  })
+  const imageDb = new Database(':memory:')
+  const imageApp = createApp({ store: createGraphStore(imageDb), origin, registry: imageRegistry })
+  const vision = await post(imageApp, {
+    schemaVersion: 1,
+    nodes: [
+      { id: imageId, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+      {
+        id: criticId,
+        typeId: 'core.critic-vision',
+        position: { x: 20, y: 0 },
+        config: { checklist: [], targetNodeId: imageId },
+      },
+    ],
+    edges: [],
+  })
+  assert.equal(vision.status, 200)
+  const visionSaved = (await vision.json()) as GraphDocument
+  const visionMiss = await post(imageApp, {
+    ...visionSaved,
+    nodes: [
+      gameTextNode(textId),
+      { ...visionSaved.nodes[1], config: { checklist: [], targetNodeId: textId } },
+    ],
+  })
+  assert.equal(visionMiss.status, 400)
+  assert.deepEqual(await visionMiss.json(), {
+    error: { code: 'edge-refused', message: 'That critic cannot target that node.' },
+  })
+  const visionOpened = (await (await imageApp.request(`/graphs/${visionSaved.id}`)).json()) as GraphDocument
+  assert.equal(visionOpened.nodes[1]?.config.targetNodeId, imageId)
+  assert.equal(count(imageDb), 1)
+})
+
+test('a bad edge is reported before a bad critic aim', async () => {
+  const textId = '00000000-0000-4000-8000-0000000000b1'
+  const criticId = '00000000-0000-4000-8000-0000000000c1'
+  const { db, app } = runnerApp()
+  const response = await post(app, {
+    schemaVersion: 1,
+    nodes: [
+      gameTextNode(textId),
+      {
+        id: criticId,
+        typeId: 'core.critic-text',
+        position: { x: 0, y: 0 },
+        config: { checklist: [], targetNodeId: '00000000-0000-4000-8000-000000000099' },
+      },
+    ],
+    edges: [
+      {
+        id: '00000000-0000-4000-8000-0000000000e1',
+        source: textId,
+        sourcePort: 'text',
+        target: textId,
+        targetPort: 'text',
+      },
+    ],
+  })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), {
+    error: { code: 'edge-refused', message: 'That output does not match the next input.' },
+  })
+  assert.equal(count(db), 0)
 })
 
 test('the workspace seeds six packages and keeps the stated boundaries', () => {

@@ -833,3 +833,427 @@ test('a schema with one enum shows that property', async () => {
   assert.equal(node.textContent?.includes('fixture.enum'), false)
   await view.cleanup()
 })
+
+const linkedType: NodeTypeEntry = {
+  typeId: 'fixture.linked',
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    additionalProperties: false,
+    required: ['instruction'],
+    properties: {
+      instruction: { type: 'string', title: 'Instruction' },
+    },
+  },
+  ports: [
+    { id: 'text', direction: 'in', mediaType: 'text', required: false },
+    { id: 'text', direction: 'out', mediaType: 'text', required: true },
+  ],
+  targetMediaType: null,
+}
+
+const imageOutType: NodeTypeEntry = {
+  typeId: 'fixture.image',
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    properties: {},
+  },
+  ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+  targetMediaType: null,
+}
+
+const criticType: NodeTypeEntry = {
+  typeId: 'core.critic-text',
+  configSchema: {
+    $schema: schemaDialect,
+    type: 'object',
+    additionalProperties: false,
+    required: ['checklist', 'targetNodeId'],
+    properties: {
+      checklist: {
+        type: 'array',
+        title: 'Checklist',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['itemId', 'text'],
+          properties: {
+            itemId: { type: 'string' },
+            text: { type: 'string' },
+          },
+        },
+      },
+      bound: { type: 'integer', minimum: 0, title: 'Bound' },
+      targetNodeId: { type: 'string', title: 'targetNodeId' },
+    },
+  },
+  ports: [],
+  targetMediaType: 'text',
+}
+
+function portHandle(node: HTMLElement, direction: 'source' | 'target'): HTMLElement {
+  const found = node.querySelector(`.react-flow__handle.${direction}`)
+  if (!(found instanceof HTMLElement)) throw new Error(`Missing ${direction} handle`)
+  return found
+}
+
+function flowEdgeIds(): string {
+  return document.querySelector('.flow')?.getAttribute('data-flow-edge-ids') ?? ''
+}
+
+function returnIds(): string {
+  return document.querySelector('.flow')?.getAttribute('data-return-ids') ?? ''
+}
+
+function targetField(): HTMLTextAreaElement {
+  const fields = [...document.querySelectorAll('.inspector textarea')]
+  const found = fields.at(-1)
+  if (!(found instanceof HTMLTextAreaElement)) throw new Error('Missing target field')
+  return found
+}
+
+test('a keyboard edge is stored, selects the target, and a refused edge leaves the selection', async () => {
+  const saves: { edges: { source: string; sourcePort: string; target: string; targetPort: string }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [linkedType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('fixture.linked')
+  await place('fixture.linked')
+  const [first, second] = graphNodes()
+  assert.ok(first && second)
+  assert.equal(first.querySelectorAll('.react-flow__handle').length, 2)
+  assert.equal((first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, true)
+  await act(async () => {
+    first.click()
+  })
+  assert.equal(first.classList.contains('selected'), true)
+  first.focus()
+  await act(async () => {
+    first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement, second)
+  await act(async () => {
+    second.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  const edgeIds = flowEdgeIds()
+  assert.match(edgeIds, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves.at(-1)?.edges.map(({ source, sourcePort, target, targetPort }) => ({ source, sourcePort, target, targetPort })), [
+    {
+      source: first.getAttribute('data-id'),
+      sourcePort: 'text',
+      target: second.getAttribute('data-id'),
+      targetPort: 'text',
+    },
+  ])
+  assert.equal(returnIds(), '')
+  assert.equal(document.querySelector('.return-stroke'), null)
+  assert.equal(second.classList.contains('selected'), true)
+  await act(async () => {
+    second.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement?.classList.contains('field-control'), true)
+  await act(async () => {
+    first.click()
+  })
+  first.focus()
+  await act(async () => {
+    first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    second.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(flowEdgeIds(), edgeIds)
+  assert.equal(first.classList.contains('selected'), true)
+  const refusal = [...document.querySelectorAll('[role="alert"]')].find((item) =>
+    item.textContent?.includes('That output does not match the next input.'),
+  )
+  assert.ok(refusal)
+  assert.match(refusal.textContent ?? '', /edge-refused/)
+  await view.cleanup()
+})
+
+test('click and drag from the output handle store one legal edge', async () => {
+  const saves: { edges: { source: string; sourcePort: string; target: string; targetPort: string }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [linkedType, imageOutType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('fixture.linked')
+  await place('fixture.linked')
+  const [first, second] = graphNodes()
+  assert.ok(first && second)
+  await act(async () => {
+    portHandle(first, 'source').click()
+  })
+  await act(async () => {
+    portHandle(second, 'target').click()
+  })
+  const clicked = flowEdgeIds()
+  assert.match(clicked, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves.at(-1)?.edges.map(({ source, sourcePort, target, targetPort }) => ({ source, sourcePort, target, targetPort })), [
+    {
+      source: first.getAttribute('data-id'),
+      sourcePort: 'text',
+      target: second.getAttribute('data-id'),
+      targetPort: 'text',
+    },
+  ])
+  assert.equal(second.classList.contains('selected'), true)
+  assert.equal(returnIds(), '')
+
+  await place('fixture.image')
+  const image = graphNodes()[2]
+  assert.ok(image)
+  await act(async () => {
+    portHandle(image, 'source').click()
+  })
+  await act(async () => {
+    portHandle(second, 'target').click()
+  })
+  assert.equal(flowEdgeIds(), clicked)
+  assert.equal(image.classList.contains('selected'), true)
+  assert.match(text(), /That output does not match the next input\./)
+
+  await place('fixture.linked')
+  const third = graphNodes()[3]
+  assert.ok(third)
+  await act(async () => {
+    portHandle(first, 'source').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  await act(async () => {
+    portHandle(third, 'target').dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }))
+  })
+  const dragged = flowEdgeIds().split(' ').filter((id) => id !== '')
+  assert.equal(dragged.length, 2)
+  assert.match(dragged[1] ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves.at(-1)?.edges.map(({ source, sourcePort, target, targetPort }) => ({ source, sourcePort, target, targetPort })), [
+    {
+      source: first.getAttribute('data-id'),
+      sourcePort: 'text',
+      target: second.getAttribute('data-id'),
+      targetPort: 'text',
+    },
+    {
+      source: first.getAttribute('data-id'),
+      sourcePort: 'text',
+      target: third.getAttribute('data-id'),
+      targetPort: 'text',
+    },
+  ])
+  assert.equal(third.classList.contains('selected'), true)
+  await view.cleanup()
+})
+
+test('aiming a critic draws a return stroke that is not an edge, and a bad aim keeps the previous target', async () => {
+  const saves: { nodes: { id: string; config: Record<string, unknown> }[]; edges: { id: string }[] }[] = []
+  let stored: GraphDocument | null = null
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      stored = {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: body.nodes,
+        edges: body.edges,
+      }
+      return stored
+    },
+    async list() {
+      return [{ id: savedId, name: 'Untitled' }]
+    },
+    async nodeTypes() {
+      return [linkedType, criticType]
+    },
+    async open() {
+      if (!stored) throw new Error('nothing stored')
+      return stored
+    },
+  })
+  await place('fixture.linked')
+  const textNode = graphNodes()[0]
+  assert.ok(textNode)
+  const textId = textNode.getAttribute('data-id') ?? ''
+  await place('core.critic-text')
+  const critic = graphNodes()[1]
+  assert.ok(critic)
+  assert.equal(critic.querySelector('.react-flow__handle'), null)
+  assert.equal(critic.querySelector('.node-status')?.textContent, 'idle')
+  assert.equal(critic.querySelector('.node-instruction')?.textContent, '')
+  assert.equal(critic.textContent?.includes(textId), false)
+  const labels = [...document.querySelectorAll('.inspector .field-label')].map(labelTitle)
+  assert.deepEqual(labels, ['Checklist', 'Bound', 'targetNodeId'])
+  const target = targetField()
+  assert.equal(target.value, '')
+  await act(async () => {
+    setControlValue(target, textId)
+  })
+  assert.equal(targetField().value, textId)
+  const aimed = graphNodes()[1]
+  assert.equal(aimed?.querySelector('.node-instruction')?.textContent, '')
+  assert.equal(aimed?.textContent?.includes(textId), false)
+  assert.equal(returnIds(), textId)
+  assert.equal(flowEdgeIds(), '')
+  const stroke = document.querySelector('.return-stroke')
+  assert.ok(stroke instanceof SVGElement)
+  const style = stroke.getAttribute('style') ?? ''
+  assert.match(style, /767C88|118,\s*124,\s*136/)
+  assert.match(style, /dasharray/i)
+  await act(async () => {
+    setControlValue(targetField(), 'missing')
+  })
+  assert.equal(targetField().value, textId)
+  assert.equal(returnIds(), textId)
+  const badAim = [...document.querySelectorAll('[role="alert"]')].find((item) =>
+    item.textContent?.includes('That critic cannot target that node.'),
+  )
+  assert.ok(badAim)
+  assert.match(badAim.textContent ?? '', /edge-refused/)
+  await act(async () => {
+    setControlValue(targetField(), '')
+  })
+  assert.equal(targetField().value, '')
+  assert.equal(returnIds(), '')
+  assert.equal(document.querySelector('.return-stroke'), null)
+  await act(async () => {
+    setControlValue(targetField(), textId)
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  const posted = saves.at(-1)
+  assert.ok(posted)
+  assert.equal(posted.edges.length, 0)
+  assert.equal(posted.edges.some((edge) => edge.id.startsWith('return-')), false)
+  assert.equal(posted.nodes[1]?.config.targetNodeId, textId)
+  assert.deepEqual(posted.nodes[1]?.config.checklist, [])
+  assert.equal(Object.hasOwn(posted.nodes[1]?.config ?? {}, 'bound'), false)
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+  })
+  assert.equal(flowEdgeIds(), '')
+  assert.equal(returnIds(), textId)
+  assert.equal(document.querySelector('.inspector')?.textContent, '')
+  const reopened = graphNodes()[0]
+  assert.ok(reopened)
+  reopened.focus()
+  await act(async () => {
+    reopened.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement?.classList.contains('field-control'), true)
+  await view.cleanup()
+})
+
+test('checklist rows and bound follow the critic schema', async () => {
+  const saves: { nodes: { config: Record<string, unknown> }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: body.nodes,
+        edges: body.edges,
+      }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [criticType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('core.critic-text')
+  const bound = document.querySelector('.inspector input.field-control')
+  assert.ok(bound instanceof HTMLInputElement)
+  assert.equal(bound.value, '')
+  await act(async () => {
+    button('Add').click()
+  })
+  const row = document.querySelector('.inspector textarea.field-control')
+  assert.ok(row instanceof HTMLTextAreaElement)
+  assert.equal(row.value, '')
+  await act(async () => {
+    setControlValue(row, 'Names the city')
+  })
+  await act(async () => {
+    setInputValue(bound, '0')
+  })
+  assert.equal(bound.value, '0')
+  await act(async () => {
+    setInputValue(bound, '01')
+  })
+  assert.equal(bound.value, '0')
+  await act(async () => {
+    setInputValue(bound, '')
+  })
+  assert.equal(bound.value, '')
+  await act(async () => {
+    setInputValue(bound, '2')
+  })
+  await act(async () => {
+    setInputValue(bound, '-1')
+  })
+  assert.equal(bound.value, '2')
+  await act(async () => {
+    button('Save').click()
+  })
+  const config = saves.at(-1)?.nodes[0]?.config
+  assert.ok(config)
+  const checklist = config.checklist
+  assert.ok(Array.isArray(checklist))
+  const item = checklist[0] as { itemId?: string; text?: string }
+  assert.match(item.itemId ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  assert.equal(item.text, 'Names the city')
+  assert.equal(config.bound, 2)
+  assert.equal(config.targetNodeId, '')
+  await act(async () => {
+    button('Remove').click()
+  })
+  assert.equal(document.querySelector('.checklist-row'), null)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves.at(-1)?.nodes[0]?.config.checklist, [])
+  await view.cleanup()
+})

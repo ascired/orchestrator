@@ -1,24 +1,66 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ReactFlow, type Edge as FlowEdge, type Node as FlowNode, type NodeProps } from '@xyflow/react'
-import type { GraphSave, GraphSummary, NodeTypeEntry } from '@orchestrator/contracts'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { Handle, Position, ReactFlow, ViewportPortal, type Edge as FlowEdge, type Node as FlowNode, type NodeProps } from '@xyflow/react'
+import { errorCodes, refusedCriticTarget, refusedDataEdge, type GraphSave, type GraphSummary, type NodeTypeEntry } from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
 
 const emptyDocument: GraphSave = { schemaVersion: 1, nodes: [], edges: [] }
+const cardWidth = 180
+const cardHeight = 64
 
 type Notice = { code: string; message: string }
 type TypePhase = 'unread' | 'ready' | 'failed'
-type CardData = { instruction: string }
+type PortView = { id: string; direction: 'in' | 'out' }
+type CardData = {
+  instruction: string
+  ports: PortView[]
+  onSourceClick: (nodeId: string, portId: string) => void
+  onTargetClick: (nodeId: string, portId: string) => void
+}
 type CardNode = FlowNode<CardData, 'card'>
 type SchemaField =
   | { key: string; title: string; kind: 'enum'; options: string[] }
   | { key: string; title: string; kind: 'string' }
+  | { key: string; title: string; kind: 'integer' }
+  | { key: string; title: string; kind: 'checklist' }
+type ChecklistItem = { itemId: string; text: string }
+type ArmedPort = { nodeId: string; portId: string }
 
-function GraphNode({ data }: NodeProps<CardNode>) {
+function GraphNode({ id, data }: NodeProps<CardNode>) {
   return (
     <>
+      {data.ports
+        .filter((port) => port.direction === 'in')
+        .map((port) => (
+          <Handle
+            key={`in-${port.id}`}
+            id={port.id}
+            type="target"
+            position={Position.Left}
+            tabIndex={-1}
+            onClick={(event) => {
+              event.stopPropagation()
+              data.onTargetClick(id, port.id)
+            }}
+          />
+        ))}
       <p className="node-instruction">{data.instruction}</p>
       <p className="node-status">idle</p>
+      {data.ports
+        .filter((port) => port.direction === 'out')
+        .map((port) => (
+          <Handle
+            key={`out-${port.id}`}
+            id={port.id}
+            type="source"
+            position={Position.Right}
+            tabIndex={-1}
+            onClick={(event) => {
+              event.stopPropagation()
+              data.onSourceClick(id, port.id)
+            }}
+          />
+        ))}
     </>
   )
 }
@@ -37,11 +79,28 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [typeDraft, setTypeDraft] = useState('')
   const [typeRefusal, setTypeRefusal] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [editGeneration, setEditGeneration] = useState(0)
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
   const saving = useRef(false)
   const focusFields = useRef(false)
+  const documentRef = useRef(document)
+  const flowRef = useRef<HTMLDivElement>(null)
+  const dragFrom = useRef<ArmedPort | null>(null)
+  const armed = useRef<ArmedPort | null>(null)
+  const recentConnection = useRef('')
+  documentRef.current = document
+
+  useEffect(() => {
+    function release(event: MouseEvent) {
+      const flow = flowRef.current
+      if (flow && event.target instanceof Node && flow.contains(event.target)) return
+      dragFrom.current = null
+    }
+    window.addEventListener('mouseup', release)
+    return () => window.removeEventListener('mouseup', release)
+  }, [])
 
   useEffect(() => {
     if (!listOpen) return
@@ -116,6 +175,9 @@ export function Canvas({ client }: { client: GraphClient }) {
   async function reopen(id: string) {
     try {
       const opened = await client.open(id)
+      documentRef.current = opened
+      dragFrom.current = null
+      armed.current = null
       setDocument(opened)
       setSelectedId(null)
       setNotice(null)
@@ -160,6 +222,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
     const id = crypto.randomUUID().toLowerCase()
     setTypeRefusal(false)
+    if (id !== selectedId) armed.current = null
     setSelectedId(id)
     setDocument((current) => ({
       ...current,
@@ -187,17 +250,72 @@ export function Canvas({ client }: { client: GraphClient }) {
       return
     }
     focusFields.current = true
+    if (id !== selectedId) armed.current = null
     setSelectedId(id)
   }
 
   function onFlowKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (event.key !== 'Enter') return
     const target = event.target
-    if (!(target instanceof HTMLElement) || !target.classList.contains('react-flow__node')) return
-    const id = target.getAttribute('data-id')
+    if (!(target instanceof HTMLElement)) return
+    const node = target.classList.contains('react-flow__node')
+      ? target
+      : target.closest('.react-flow__handle')?.closest('.react-flow__node')
+    if (!(node instanceof HTMLElement)) return
+    const id = node.getAttribute('data-id')
     if (!id) return
+    if (event.key === 'Tab') {
+      const nodes = [...globalThis.document.querySelectorAll<HTMLElement>('.react-flow__node')]
+      const index = nodes.indexOf(node)
+      const next = nodes[index + (event.shiftKey ? -1 : 1)]
+      if (index < 0 || !next) return
+      event.preventDefault()
+      next.focus()
+      return
+    }
+    if (event.key !== 'Enter') return
     event.preventDefault()
-    openInspector(id)
+    if (!selectedId || selectedId === id) {
+      openInspector(id)
+      return
+    }
+    const source = documentRef.current.nodes.find((item) => item.id === selectedId)
+    const destination = documentRef.current.nodes.find((item) => item.id === id)
+    const stored = storeEdge(selectedId, portId(source?.typeId, 'out'), id, portId(destination?.typeId, 'in'))
+    if (stored) armed.current = null
+  }
+
+  function onFlowMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
+    const handle = handleFrom(event.target)
+    if (!handle?.classList.contains('source')) return
+    const nodeId = handle.getAttribute('data-nodeid')
+    const port = handle.getAttribute('data-handleid')
+    if (!nodeId || port === null) return
+    dragFrom.current = { nodeId, portId: port }
+  }
+
+  function onFlowMouseUp(event: ReactMouseEvent<HTMLDivElement>) {
+    const from = dragFrom.current
+    dragFrom.current = null
+    if (!from) return
+    const handle = handleFrom(event.target)
+    if (!handle?.classList.contains('target')) return
+    const nodeId = handle.getAttribute('data-nodeid')
+    const port = handle.getAttribute('data-handleid')
+    if (!nodeId || port === null) return
+    armed.current = null
+    storeEdge(from.nodeId, from.portId, nodeId, port)
+  }
+
+  function onSourceClick(nodeId: string, portId: string) {
+    armed.current = { nodeId, portId }
+    setSelectedId(nodeId)
+  }
+
+  function onTargetClick(nodeId: string, portId: string) {
+    const from = armed.current
+    if (!from) return
+    armed.current = null
+    storeEdge(from.nodeId, from.portId, nodeId, portId)
   }
 
   function onFieldKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -218,14 +336,84 @@ export function Canvas({ client }: { client: GraphClient }) {
     next.focus()
   }
 
+  function portId(typeId: string | undefined, direction: 'in' | 'out'): string {
+    if (!typeId) return ''
+    return types.find((entry) => entry.typeId === typeId)?.ports.find((port) => port.direction === direction)?.id ?? ''
+  }
+
+  function clearEdgeNotice() {
+    setNotice((current) => (current?.code === errorCodes.edgeRefused ? null : current))
+  }
+
+  function storeEdge(sourceId: string, sourcePort: string, targetId: string, targetPort: string): boolean {
+    const key = `${sourceId}\0${sourcePort}\0${targetId}\0${targetPort}`
+    if (recentConnection.current === key) return true
+    const current = documentRef.current
+    const edge = {
+      id: crypto.randomUUID().toLowerCase(),
+      source: sourceId,
+      sourcePort,
+      target: targetId,
+      targetPort,
+    }
+    const message = refusedDataEdge(current.nodes, [...current.edges, edge], types)
+    if (message) {
+      setNotice({ code: errorCodes.edgeRefused, message })
+      return false
+    }
+    recentConnection.current = key
+    queueMicrotask(() => {
+      if (recentConnection.current === key) recentConnection.current = ''
+    })
+    const next = { ...current, edges: [...current.edges, edge] }
+    documentRef.current = next
+    setDocument(next)
+    if (targetId !== selectedId) armed.current = null
+    setSelectedId(targetId)
+    clearEdgeNotice()
+    return true
+  }
+
+  function commitConfig(nodeId: string, config: Record<string, unknown>) {
+    const current = documentRef.current
+    const nodes = current.nodes.map((node) => (node.id === nodeId ? { ...node, config } : node))
+    const message = refusedCriticTarget(nodes, types)
+    if (message) {
+      setNotice({ code: errorCodes.edgeRefused, message })
+      return
+    }
+    const next = { ...current, nodes }
+    documentRef.current = next
+    setDocument(next)
+    clearEdgeNotice()
+  }
+
   function changeField(key: string, value: string) {
     if (!selectedId) return
-    setDocument((current) => ({
-      ...current,
-      nodes: current.nodes.map((node) =>
-        node.id === selectedId ? { ...node, config: { ...node.config, [key]: value } } : node,
-      ),
-    }))
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    commitConfig(selectedId, { ...node.config, [key]: value })
+  }
+
+  function changeBound(text: string) {
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    if (text !== '' && text !== '0' && !/^[1-9]\d*$/.test(text)) {
+      setEditGeneration((generation) => generation + 1)
+      return
+    }
+    const config = { ...node.config }
+    if (text === '') delete config.bound
+    else config.bound = Number(text)
+    commitConfig(selectedId, config)
+  }
+
+  function writeChecklist(items: ChecklistItem[]) {
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    commitConfig(selectedId, { ...node.config, checklist: items })
   }
 
   const message = listOpen ? listMessage(listPhase, graphs.length) : null
@@ -239,13 +427,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     position: node.position,
     selected: node.id === selectedId,
     focusable: true,
-    initialWidth: 180,
-    initialHeight: 64,
+    initialWidth: cardWidth,
+    initialHeight: cardHeight,
     data: {
       instruction: instructionText(
         types.find((entry) => entry.typeId === node.typeId)?.configSchema,
         node.config,
       ),
+      ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
+        id: port.id,
+        direction: port.direction,
+      })),
+      onSourceClick,
+      onTargetClick,
     },
   }))
   const flowEdges: FlowEdge[] = document.edges.map((edge) => ({
@@ -255,6 +449,23 @@ export function Canvas({ client }: { client: GraphClient }) {
     sourceHandle: edge.sourcePort,
     targetHandle: edge.targetPort,
   }))
+  const returnStrokes = document.nodes.flatMap((node) => {
+    const entry = types.find((item) => item.typeId === node.typeId)
+    const targetId = node.config.targetNodeId
+    if (!entry || entry.targetMediaType === null || typeof targetId !== 'string' || targetId === '') return []
+    const target = document.nodes.find((item) => item.id === targetId)
+    if (!target) return []
+    return [
+      {
+        id: node.id,
+        targetId,
+        x1: node.position.x + 12,
+        y1: node.position.y + 32,
+        x2: target.position.x + 12,
+        y2: target.position.y + 32,
+      },
+    ]
+  })
 
   return (
     <div className="shell">
@@ -391,26 +602,110 @@ export function Canvas({ client }: { client: GraphClient }) {
             ) : null}
           </div>
         ) : null}
-        <div className="flow" data-flow-edge-ids={flowEdges.map((edge) => edge.id).join(' ')} onKeyDown={onFlowKeyDown}>
+        <div
+          className="flow"
+          ref={flowRef}
+          data-flow-edge-ids={flowEdges.map((edge) => edge.id).join(' ')}
+          data-return-ids={returnStrokes.map((stroke) => stroke.targetId).join(' ')}
+          onKeyDown={onFlowKeyDown}
+          onMouseDown={onFlowMouseDown}
+          onMouseUp={onFlowMouseUp}
+        >
           <ReactFlow
             nodes={flowNodes}
             edges={flowEdges}
             nodeTypes={nodeTypes}
             nodesDraggable={false}
-            nodesConnectable={false}
+            nodesConnectable
             elementsSelectable={false}
             nodesFocusable
-            onNodeClick={(_event, node) => {
+            edgesFocusable={false}
+            onConnect={(connection) => {
+              if (!connection.source || !connection.target) return
+              storeEdge(connection.source, connection.sourceHandle ?? '', connection.target, connection.targetHandle ?? '')
+            }}
+            onNodeClick={(event, node) => {
+              if (event.target instanceof Element && event.target.closest('.react-flow__handle')) return
+              if (node.id !== selectedId) armed.current = null
               setSelectedId(node.id)
             }}
-          />
+          >
+            <ViewportPortal>
+              <svg className="return-layer">
+                {returnStrokes.map((stroke) => (
+                  <path
+                    key={stroke.id}
+                    className="return-stroke"
+                    d={`M${stroke.x1},${stroke.y1} L${stroke.x2},${stroke.y2}`}
+                    fill="none"
+                    style={{ stroke: '#767C88', strokeWidth: 1, strokeDasharray: '4 4' }}
+                  />
+                ))}
+              </svg>
+            </ViewportPortal>
+          </ReactFlow>
         </div>
       </section>
-      <aside className="inspector" aria-label="Inspector">
+      <aside className="inspector" aria-label="Inspector" data-edit-generation={editGeneration}>
         {selected
           ? fields.map((field) => {
               const stored = selected.config[field.key]
               const value = typeof stored === 'string' ? stored : ''
+              if (field.kind === 'checklist') {
+                const items = checklistItems(stored)
+                return (
+                  <div className="field-label" key={field.key}>
+                    {field.title}
+                    {items.map((item) => (
+                      <div className="checklist-row" key={item.itemId}>
+                        <textarea
+                          className="field-control"
+                          aria-label={field.title}
+                          value={item.text}
+                          onChange={(event) => {
+                            writeChecklist(items.map((row) => (row.itemId === item.itemId ? { ...row, text: event.target.value } : row)))
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        />
+                        <button
+                          type="button"
+                          className="checklist-remove"
+                          onClick={() => {
+                            writeChecklist(items.filter((row) => row.itemId !== item.itemId))
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="checklist-add"
+                      onClick={() => {
+                        writeChecklist([...items, { itemId: crypto.randomUUID().toLowerCase(), text: '' }])
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                )
+              }
+              if (field.kind === 'integer') {
+                const boundValue = typeof stored === 'number' ? String(stored) : ''
+                return (
+                  <label className="field-label" key={field.key}>
+                    {field.title}
+                    <input
+                      className="field-control"
+                      value={boundValue}
+                      onChange={(event) => {
+                        changeBound(event.target.value)
+                      }}
+                      onKeyDown={onFieldKeyDown}
+                    />
+                  </label>
+                )
+              }
               return (
                 <label className="field-label" key={field.key}>
                   {field.title}
@@ -465,6 +760,8 @@ function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[
       continue
     }
     if (value.type === 'string') fields.push({ key, title, kind: 'string' })
+    else if (value.type === 'integer') fields.push({ key, title, kind: 'integer' })
+    else if (value.type === 'array') fields.push({ key, title, kind: 'checklist' })
   }
   return fields
 }
@@ -477,16 +774,33 @@ function stringEnum(value: unknown): string[] | null {
 function defaultConfig(schema: Record<string, unknown>): Record<string, unknown> {
   const config: Record<string, unknown> = {}
   for (const field of schemaFields(schema)) {
-    config[field.key] = field.kind === 'enum' ? field.options[0] : ''
+    if (field.kind === 'enum') config[field.key] = field.options[0]
+    else if (field.kind === 'string') config[field.key] = ''
+    else if (field.kind === 'checklist') config[field.key] = []
   }
   return config
 }
 
 function instructionText(schema: Record<string, unknown> | undefined, config: Record<string, unknown>): string {
-  const field = schemaFields(schema).find((item) => item.kind === 'string')
+  if (typeof config.instruction === 'string') return config.instruction
+  const field = schemaFields(schema).find((item) => item.kind === 'string' && item.key !== 'targetNodeId')
   if (!field) return ''
   const value = config[field.key]
   return typeof value === 'string' ? value : ''
+}
+
+function checklistItems(value: unknown): ChecklistItem[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!isRecord(item) || typeof item.itemId !== 'string') return []
+    return [{ itemId: item.itemId, text: typeof item.text === 'string' ? item.text : '' }]
+  })
+}
+
+function handleFrom(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null
+  const handle = target.closest('.react-flow__handle')
+  return handle instanceof HTMLElement ? handle : null
 }
 
 function nextPosition(nodes: { position: { x: number; y: number } }[]): { x: number; y: number } {

@@ -50,26 +50,13 @@ export type Registry = {
   list(): NodeTypeDefinition[]
 }
 
+const kernelAdmit = new WeakMap<Registry, (definition: NodeTypeDefinition) => void>()
+
 export function createRegistry(): Registry {
   const types = new Map<string, NodeTypeDefinition>()
-  return {
+  const registry: Registry = {
     register(definition: NodeTypeDefinition) {
-      const typeId = readTypeId(definition)
-      if (typeId.length === 0) throw new InvalidNodeTypeError(typeId)
-      if (packId(typeId) === 'core') throw new ReservedPackIdError(typeId)
-      if (types.has(typeId)) throw new DuplicateTypeIdError(typeId)
-      if (!isDefinition(definition)) throw new InvalidNodeTypeError(typeId)
-      types.set(typeId, {
-        typeId,
-        configSchema: definition.configSchema,
-        ports: definition.ports.map((port) => ({
-          id: port.id,
-          direction: port.direction,
-          mediaType: port.mediaType,
-          required: port.required,
-        })),
-        targetMediaType: definition.targetMediaType,
-      })
+      admit(types, definition, false)
     },
     has(typeId: string) {
       return types.has(typeId)
@@ -78,6 +65,76 @@ export function createRegistry(): Registry {
       return [...types.values()]
     },
   }
+  kernelAdmit.set(registry, (definition) => admit(types, definition, true))
+  return registry
+}
+
+export function registerKernel(registry: Registry): void {
+  const admitKernel = kernelAdmit.get(registry)
+  if (!admitKernel) return
+  admitKernel(critic('core.critic-text', 'text'))
+  admitKernel(critic('core.critic-vision', 'image'))
+}
+
+function critic(typeId: string, targetMediaType: 'text' | 'image'): NodeTypeDefinition {
+  return {
+    typeId,
+    configSchema: criticSchema(),
+    ports: [],
+    targetMediaType,
+  }
+}
+
+function criticSchema(): Record<string, unknown> {
+  return {
+    $schema: schemaDialect,
+    type: 'object',
+    additionalProperties: false,
+    required: ['checklist', 'targetNodeId'],
+    properties: {
+      checklist: {
+        type: 'array',
+        title: 'Checklist',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['itemId', 'text'],
+          properties: {
+            itemId: { type: 'string' },
+            text: { type: 'string' },
+          },
+        },
+      },
+      bound: {
+        type: 'integer',
+        minimum: 0,
+        title: 'Bound',
+      },
+      targetNodeId: {
+        type: 'string',
+        title: 'targetNodeId',
+      },
+    },
+  }
+}
+
+function admit(types: Map<string, NodeTypeDefinition>, definition: NodeTypeDefinition, kernel: boolean) {
+  const typeId = readTypeId(definition)
+  if (typeId.length === 0) throw new InvalidNodeTypeError(typeId)
+  if (!kernel && packId(typeId) === 'core') throw new ReservedPackIdError(typeId)
+  if (types.has(typeId)) throw new DuplicateTypeIdError(typeId)
+  if (!isDefinition(definition)) throw new InvalidNodeTypeError(typeId)
+  types.set(typeId, {
+    typeId,
+    configSchema: definition.configSchema,
+    ports: definition.ports.map((port) => ({
+      id: port.id,
+      direction: port.direction,
+      mediaType: port.mediaType,
+      required: port.required,
+    })),
+    targetMediaType: definition.targetMediaType,
+  })
 }
 
 function readTypeId(definition: NodeTypeDefinition): string {
