@@ -152,6 +152,51 @@ test('a failed bible or exemplar list rejects and is not an array', async () => 
   }
 })
 
+test('tier routes and the credential use the command table and hide the secret', async () => {
+  const calls: { url: string; method: string | undefined; body: unknown }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: init?.body })
+    const url = String(input)
+    if (init?.method === 'GET' && url.endsWith(graphCommands.listTierRoutes.path)) {
+      return jsonResponse(200, {
+        routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+        credentialPresent: false,
+      })
+    }
+    if (init?.method === 'POST' && url.endsWith(graphCommands.setTierRoute.path)) {
+      return jsonResponse(200, { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null })
+    }
+    if (init?.method === 'POST' && url.endsWith(graphCommands.setOpenRouterCredential.path)) {
+      return jsonResponse(200, { credentialPresent: true })
+    }
+    if (init?.method === 'POST' && url.endsWith(graphCommands.clearOpenRouterCredential.path)) {
+      return jsonResponse(200, { credentialPresent: false })
+    }
+    return jsonResponse(400, { error: { code: 'invalid-route', message: 'That route cannot be stored.' } })
+  })
+
+  const listed = await client.listTierRoutes()
+  assert.equal(JSON.stringify(listed).includes('secret'), false)
+  assert.equal(listed.credentialPresent, false)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${graphCommands.listTierRoutes.path}`)
+  assert.equal(calls[0]?.method, 'GET')
+  const stored = await client.setTierRoute({ tier: 'vision', mode: 'openrouter', target: 'author/model' })
+  assert.equal(stored.concurrency, null)
+  assert.equal(calls[1]?.method, graphCommands.setTierRoute.method)
+  assert.equal(calls[1]?.url, `http://127.0.0.1:8787${graphCommands.setTierRoute.path}`)
+  assert.deepEqual(JSON.parse(String(calls[1]?.body)), { tier: 'vision', mode: 'openrouter', target: 'author/model' })
+  await client.setTierRoute({ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 2 })
+  assert.equal(JSON.parse(String(calls[2]?.body)).concurrency, 2)
+  const presence = await client.setOpenRouterCredential('sk-secret')
+  assert.deepEqual(presence, { credentialPresent: true })
+  assert.equal(JSON.stringify(presence).includes('sk-secret'), false)
+  assert.equal(calls[3]?.url, `http://127.0.0.1:8787${graphCommands.setOpenRouterCredential.path}`)
+  assert.deepEqual(JSON.parse(String(calls[3]?.body)), { secret: 'sk-secret' })
+  assert.deepEqual(await client.clearOpenRouterCredential(), { credentialPresent: false })
+  assert.equal(calls[4]?.url, `http://127.0.0.1:8787${graphCommands.clearOpenRouterCredential.path}`)
+  assert.equal(calls[4]?.method, graphCommands.clearOpenRouterCredential.method)
+})
+
 test('a failed list rejects', async () => {
   const client = createRunnerClient(async () => jsonResponse(500, {
     error: { code: 'list-failed', message: "Couldn't read the list." },

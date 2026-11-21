@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  graphCommands,
   pngMediaType,
   textMediaType,
   untitledGraphName,
@@ -24,6 +25,7 @@ import {
 import Database from 'better-sqlite3'
 import { createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore } from './graphs.ts'
+import { createTierRouteStore } from './tier-routes.ts'
 import { createApp, loadPacks, resolveConfig, start, type RunningRunner } from './server.ts'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -1471,5 +1473,356 @@ test('pack code does not write blobs', () => {
     const source = readFileSync(file, 'utf8')
     assert.equal(source.includes('blobs'), false, file)
     assert.equal(source.includes('node:fs'), false, file)
+    assert.equal(source.includes('credential'), false, file)
+    assert.equal(source.includes('openrouter'), false, file)
+    assert.equal(source.includes('tier_routes'), false, file)
+  }
+})
+
+function tierApp() {
+  const db = new Database(':memory:')
+  const registry = createRegistry()
+  registry.register(definition('note'))
+  const app = createApp({
+    store: createGraphStore(db),
+    origin,
+    registry,
+    tierRoutes: createTierRouteStore(db),
+  })
+  return { db, app }
+}
+
+function postCommand(app: ReturnType<typeof createApp>, path: string, body?: unknown) {
+  return app.request(path, {
+    method: 'POST',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+function routeRows(db: Database.Database): { tier: string; mode: string; target: string; concurrency: number | null }[] {
+  return db.prepare('SELECT tier, mode, target, concurrency FROM tier_routes ORDER BY tier').all() as {
+    tier: string
+    mode: string
+    target: string
+    concurrency: number | null
+  }[]
+}
+
+function storedSecret(db: Database.Database): string | null {
+  const row = db.prepare('SELECT id, secret FROM openrouter_credential').get() as { id: number; secret: string } | undefined
+  if (!row) return null
+  assert.equal(row.id, 1)
+  return row.secret
+}
+
+test('a local route replaces that tier and an omitted limit is 1', async () => {
+  const { app, db } = tierApp()
+  const first = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+  })
+  assert.equal(first.status, 200)
+  assert.deepEqual(await first.json(), {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+    concurrency: 1,
+  })
+  const replaced = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'HTTP://LocalHost:11434/v1',
+    concurrency: 2,
+  })
+  assert.equal(replaced.status, 200)
+  assert.deepEqual(await replaced.json(), {
+    tier: 'text',
+    mode: 'local',
+    target: 'HTTP://LocalHost:11434/v1',
+    concurrency: 2,
+  })
+  const bareHost = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1',
+  })
+  assert.equal(bareHost.status, 200)
+  const secure = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'vision',
+    mode: 'local',
+    target: 'https://127.0.0.1:11434/v1',
+  })
+  assert.equal(secure.status, 200)
+  assert.deepEqual(await secure.json(), {
+    tier: 'vision',
+    mode: 'local',
+    target: 'https://127.0.0.1:11434/v1',
+    concurrency: 1,
+  })
+  assert.deepEqual(routeRows(db), [
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1', concurrency: 1 },
+    { tier: 'text', mode: 'local', target: 'HTTP://LocalHost:11434/v1', concurrency: 2 },
+    { tier: 'vision', mode: 'local', target: 'https://127.0.0.1:11434/v1', concurrency: 1 },
+  ])
+})
+
+test('an openrouter route stores no concurrency', async () => {
+  const { app, db } = tierApp()
+  const absent = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'vision',
+    mode: 'openrouter',
+    target: '  author/model  ',
+  })
+  assert.equal(absent.status, 200)
+  assert.deepEqual(await absent.json(), {
+    tier: 'vision',
+    mode: 'openrouter',
+    target: 'author/model',
+    concurrency: null,
+  })
+  const present = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'vision',
+    mode: 'openrouter',
+    target: 'author/model',
+    concurrency: 4,
+  })
+  assert.equal(present.status, 200)
+  assert.deepEqual(await present.json(), {
+    tier: 'vision',
+    mode: 'openrouter',
+    target: 'author/model',
+    concurrency: null,
+  })
+  assert.equal(
+    (
+      await postCommand(app, graphCommands.setTierRoute.path, {
+        tier: 'text',
+        mode: 'local',
+        target: 'http://127.0.0.1:9/v1',
+        concurrency: 2,
+      })
+    ).status,
+    200,
+  )
+  const replaced = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'openrouter',
+    target: 'author/model',
+  })
+  assert.equal(replaced.status, 200)
+  assert.deepEqual(await replaced.json(), {
+    tier: 'text',
+    mode: 'openrouter',
+    target: 'author/model',
+    concurrency: null,
+  })
+  assert.deepEqual(routeRows(db), [
+    { tier: 'text', mode: 'openrouter', target: 'author/model', concurrency: null },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null },
+  ])
+})
+
+test('a bad route writes nothing', async () => {
+  const { app, db } = tierApp()
+  const kept = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+  })
+  assert.equal(kept.status, 200)
+  const before = routeRows(db)
+  const bodies = [
+    { tier: 'audio', mode: 'local', target: 'http://127.0.0.1:9/v1' },
+    { tier: 'text', mode: 'local', target: '/v1' },
+    { tier: 'text', mode: 'local', target: 'http://user:pass@127.0.0.1/v1' },
+    { tier: 'text', mode: 'local', target: 'http://@127.0.0.1/' },
+    { tier: 'vision', mode: 'openrouter', target: '   ' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: null },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 0 },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1.5 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:9/v1', budget: 3 },
+  ]
+  for (const body of bodies) {
+    const response = await postCommand(app, graphCommands.setTierRoute.path, body)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { error: { code: 'invalid-route', message: 'That route cannot be stored.' } })
+  }
+  assert.deepEqual(routeRows(db), before)
+})
+
+test('a route read never returns the secret, and clear leaves the routes', async () => {
+  const { app, db } = tierApp()
+  const lines: string[] = []
+  const methods = ['log', 'info', 'debug', 'warn', 'error'] as const
+  const originals = methods.map((method) => console[method])
+  for (const method of methods) {
+    console[method] = ((...args: unknown[]) => {
+      lines.push(args.map((item) => String(item)).join(' '))
+    }) as typeof console.log
+  }
+  try {
+    assert.equal((await postCommand(app, graphCommands.setOpenRouterCredential.path, { secret: '   ' })).status, 400)
+    assert.deepEqual(await (await postCommand(app, graphCommands.setOpenRouterCredential.path, { secret: '' })).json(), {
+      error: { code: 'invalid-credential', message: 'That credential cannot be stored.' },
+    })
+    assert.equal(storedSecret(db), null)
+    const route = await postCommand(app, graphCommands.setTierRoute.path, {
+      tier: 'text',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+    })
+    assert.equal(route.status, 200)
+    const stored = await postCommand(app, graphCommands.setOpenRouterCredential.path, { secret: '  sk-route-secret  ' })
+    const storedText = await stored.text()
+    assert.equal(stored.status, 200)
+    assert.equal(storedText.includes('sk-route-secret'), false)
+    assert.deepEqual(JSON.parse(storedText), { credentialPresent: true })
+    assert.equal(storedSecret(db), 'sk-route-secret')
+    const empty = await postCommand(app, graphCommands.setOpenRouterCredential.path, { secret: '   ' })
+    assert.equal(empty.status, 400)
+    assert.equal(storedSecret(db), 'sk-route-secret')
+    const listed = await app.request(graphCommands.listTierRoutes.path)
+    const listedText = await listed.text()
+    assert.equal(listed.status, 200)
+    assert.equal(listedText.includes('sk-route-secret'), false)
+    assert.equal(listedText.includes('"secret"'), false)
+    assert.deepEqual(JSON.parse(listedText), {
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+      credentialPresent: true,
+    })
+    const cleared = await postCommand(app, graphCommands.clearOpenRouterCredential.path)
+    assert.equal(cleared.status, 200)
+    assert.deepEqual(await cleared.json(), { credentialPresent: false })
+    assert.equal(storedSecret(db), null)
+    const again = await postCommand(app, graphCommands.clearOpenRouterCredential.path)
+    assert.equal(again.status, 200)
+    const after = await (await app.request(graphCommands.listTierRoutes.path)).json()
+    assert.deepEqual(after, {
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+      credentialPresent: false,
+    })
+    assert.equal(lines.some((line) => line.includes('sk-route-secret')), false)
+  } finally {
+    methods.forEach((method, index) => {
+      console[method] = originals[index] as typeof console.log
+    })
+  }
+})
+
+test('saving a graph omits the route and does not call fetch', async () => {
+  const { app, db } = tierApp()
+  const calls: string[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = ((input: unknown) => {
+    calls.push(String(input))
+    return Promise.reject(new Error('fetch should not run'))
+  }) as typeof fetch
+  try {
+    assert.equal(
+      (
+        await postCommand(app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(app, graphCommands.setTierRoute.path, {
+          tier: 'vision',
+          mode: 'openrouter',
+          target: 'author/model',
+        })
+      ).status,
+      200,
+    )
+    assert.equal((await postCommand(app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-route-secret' })).status, 200)
+    const saved = await post(app, { schemaVersion: 1, nodes: [], edges: [] })
+    assert.equal(saved.status, 200)
+    const document = (await saved.json()) as GraphDocument
+    assert.deepEqual(Object.keys(document).sort(), ['edges', 'id', 'name', 'nodes', 'schemaVersion'])
+    const raw = JSON.stringify(document)
+    assert.equal(raw.includes('11434'), false)
+    assert.equal(raw.includes('author/model'), false)
+    assert.equal(raw.includes('sk-route-secret'), false)
+    assert.equal(raw.includes('tier'), false)
+    assert.equal(raw.includes('credential'), false)
+    const stored = db.prepare('SELECT document FROM graphs').get() as { document: string }
+    assert.equal(stored.document.includes('11434'), false)
+    assert.equal(stored.document.includes('author/model'), false)
+    assert.equal(stored.document.includes('sk-route-secret'), false)
+    assert.deepEqual(calls, [])
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('a fresh directory keeps the route and secret in runner.sqlite', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-routes-'))
+  const running = await start({ dataDir, port: 0 })
+  const calls: string[] = []
+  const original = globalThis.fetch
+  const base = `http://${running.bind}:${running.port}`
+  let closed = false
+  globalThis.fetch = (async (input: Parameters<typeof original>[0], init?: Parameters<typeof original>[1]) => {
+    const url = String(input)
+    if (url.startsWith(base)) return original(input, init)
+    calls.push(url)
+    throw new Error(`fetch should not run ${url}`)
+  }) as typeof fetch
+  try {
+    assert.deepEqual(readdirSync(dataDir), ['runner.sqlite'])
+    const local = await fetch(`${base}${graphCommands.setTierRoute.path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1' }),
+    })
+    assert.equal(local.status, 200)
+    const secret = await fetch(`${base}${graphCommands.setOpenRouterCredential.path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: 'sk-route-secret' }),
+    })
+    const secretText = await secret.text()
+    assert.equal(secret.status, 200)
+    assert.equal(secretText.includes('sk-route-secret'), false)
+    const listed = await fetch(`${base}${graphCommands.listTierRoutes.path}`)
+    const listedText = await listed.text()
+    assert.equal(listed.status, 200)
+    assert.equal(listedText.includes('sk-route-secret'), false)
+    assert.equal(listedText.includes('"secret"'), false)
+    const saved = await fetch(`${base}/graphs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schemaVersion: 1, nodes: [], edges: [] }),
+    })
+    assert.equal(saved.status, 200)
+    const document = (await saved.json()) as GraphDocument
+    assert.deepEqual(Object.keys(document).sort(), ['edges', 'id', 'name', 'nodes', 'schemaVersion'])
+    const raw = JSON.stringify(document)
+    assert.equal(raw.includes('11434'), false)
+    assert.equal(raw.includes('sk-route-secret'), false)
+    assert.equal(raw.includes('tier'), false)
+    assert.deepEqual(calls, [])
+    assert.deepEqual(readdirSync(dataDir), ['runner.sqlite'])
+    await running.close()
+    closed = true
+    const db = new Database(join(dataDir, 'runner.sqlite'), { readonly: true })
+    try {
+      assert.deepEqual(routeRows(db), [
+        { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 },
+      ])
+      assert.equal(storedSecret(db), 'sk-route-secret')
+    } finally {
+      db.close()
+    }
+  } finally {
+    globalThis.fetch = original
+    if (!closed) await running.close()
+    rmSync(dataDir, { recursive: true, force: true })
   }
 })

@@ -22,6 +22,8 @@
   --line: #767C88;
   --accent: #0E6B56;
   --accent-foreground: #FFFFFF;
+  --local: #1E4D78;
+  --hosted: #5C3D7A;
   color-scheme: light;
 }
 
@@ -56,6 +58,7 @@ input:focus,
 textarea:focus,
 select:focus,
 .graphs-panel:focus,
+.tier-routes-panel:focus,
 .react-flow__node:focus {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
@@ -104,6 +107,8 @@ select:focus,
 .save,
 .place,
 .graphs-open,
+.tier-routes-open,
+.tier-clear,
 .checklist-add,
 .checklist-remove,
 .row-open,
@@ -118,6 +123,8 @@ select:focus,
 .save,
 .place,
 .graphs-open,
+.tier-routes-open,
+.tier-clear,
 .checklist-add,
 .checklist-remove {
   padding: 4px 12px;
@@ -369,4 +376,49 @@ select.field-control {
 .style-exemplar {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.tier-routes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 16px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.tier-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tier-mode-local,
+.tier-mode-hosted,
+.tier-mode-unset {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.tier-mode-local {
+  color: var(--local);
+}
+
+.tier-mode-hosted {
+  color: var(--hosted);
+}
+
+.tier-credential-missing,
+.tier-routes-message {
+  margin: 0;
 }

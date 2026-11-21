@@ -12,6 +12,8 @@ export const errorCodes = {
   edgeRefused: 'edge-refused',
   invalidBlob: 'invalid-blob',
   checksumMismatch: 'checksum-mismatch',
+  invalidRoute: 'invalid-route',
+  invalidCredential: 'invalid-credential',
 } as const
 
 export const textMediaType = 'text/plain; charset=utf-8'
@@ -149,6 +151,45 @@ export const exemplarListSchema = z
   })
   .strict()
 
+export const tierNames = ['text', 'image', 'vision'] as const
+
+export const tierRouteSetSchema = z
+  .object({
+    tier: z.enum(tierNames),
+    mode: z.enum(['local', 'openrouter']),
+    target: z.string(),
+    concurrency: z.number().nullable().optional(),
+  })
+  .strict()
+
+export const tierRouteSchema = z
+  .object({
+    tier: z.enum(tierNames),
+    mode: z.enum(['local', 'openrouter']),
+    target: z.string().min(1),
+    concurrency: z.number().int().min(1).nullable(),
+  })
+  .strict()
+
+export const tierRouteListSchema = z
+  .object({
+    routes: z.array(tierRouteSchema),
+    credentialPresent: z.boolean(),
+  })
+  .strict()
+
+export const openRouterCredentialSchema = z
+  .object({
+    secret: z.string(),
+  })
+  .strict()
+
+export const credentialPresenceSchema = z
+  .object({
+    credentialPresent: z.boolean(),
+  })
+  .strict()
+
 export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
@@ -159,6 +200,10 @@ export const graphCommands = {
   storeExemplar: { method: 'POST', path: '/exemplars' },
   listExemplars: { method: 'GET', path: '/exemplars' },
   readBlob: { method: 'GET', path: '/blobs/:sha256' },
+  setTierRoute: { method: 'POST', path: '/tier-routes' },
+  listTierRoutes: { method: 'GET', path: '/tier-routes' },
+  setOpenRouterCredential: { method: 'POST', path: '/openrouter-credential' },
+  clearOpenRouterCredential: { method: 'POST', path: '/openrouter-credential/clear' },
 } as const
 
 export function openGraphPath(id: string): string {
@@ -187,6 +232,12 @@ export type BibleVersion = z.infer<typeof bibleVersionSchema>
 export type BibleVersionList = z.infer<typeof bibleVersionListSchema>
 export type ExemplarRef = z.infer<typeof exemplarRefSchema>
 export type ExemplarList = z.infer<typeof exemplarListSchema>
+export type TierName = (typeof tierNames)[number]
+export type TierRouteSet = z.infer<typeof tierRouteSetSchema>
+export type TierRoute = z.infer<typeof tierRouteSchema>
+export type TierRouteList = z.infer<typeof tierRouteListSchema>
+export type OpenRouterCredential = z.infer<typeof openRouterCredentialSchema>
+export type CredentialPresence = z.infer<typeof credentialPresenceSchema>
 
 const dataEdgeMessage = 'That output does not match the next input.'
 const criticTargetMessage = 'That critic cannot target that node.'

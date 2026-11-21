@@ -5,11 +5,14 @@ import {
   refusedCriticTarget,
   refusedDataEdge,
   textMediaType,
+  tierNames,
   type BibleVersion,
   type ExemplarRef,
   type GraphSave,
   type GraphSummary,
   type NodeTypeEntry,
+  type TierName,
+  type TierRoute,
 } from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
@@ -22,6 +25,8 @@ type Notice = { code: string; message: string }
 type TypePhase = 'unread' | 'ready' | 'failed'
 type BiblePhase = 'unread' | 'ready' | 'failed'
 type StylePreview = { sha256: string; text: string }
+type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
+type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string }
 type PortView = { id: string; direction: 'in' | 'out' }
 type CardData = {
   instruction: string
@@ -101,9 +106,17 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
   const [chosen, setChosen] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
+  const [routesOpen, setRoutesOpen] = useState(false)
+  const [routesPhase, setRoutesPhase] = useState<RoutesPhase>('unread')
+  const [tierDrafts, setTierDrafts] = useState<Record<TierName, TierDraft>>(blankTierDrafts())
+  const [credentialPresent, setCredentialPresent] = useState<boolean | null>(null)
+  const [credentialDraft, setCredentialDraft] = useState('')
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
+  const tierRoutesButtonRef = useRef<HTMLButtonElement>(null)
+  const routesPanelRef = useRef<HTMLDivElement>(null)
+  const routesWasOpen = useRef(false)
   const saving = useRef(false)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
@@ -135,6 +148,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (listWasOpen.current && !listOpen) graphsButtonRef.current?.focus()
     listWasOpen.current = listOpen
   }, [listOpen])
+
+  useEffect(() => {
+    if (!routesOpen) return
+    const panel = routesPanelRef.current
+    if (!panel) return
+    const text = panel.querySelector<HTMLElement>('[data-tier="text"]')
+    ;(text ?? panel).focus()
+  }, [routesOpen, routesPhase])
+
+  useEffect(() => {
+    if (routesWasOpen.current && !routesOpen) tierRoutesButtonRef.current?.focus()
+    routesWasOpen.current = routesOpen
+  }, [routesOpen])
 
   useEffect(() => {
     let cancelled = false
@@ -255,6 +281,120 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   function closeList() {
     setListOpen(false)
+  }
+
+  async function openRoutes() {
+    setRoutesOpen(true)
+    setRoutesPhase('loading')
+    setCredentialPresent(null)
+    setCredentialDraft('')
+    try {
+      const next = await client.listTierRoutes()
+      setTierDrafts(draftsFromRoutes(next.routes))
+      setCredentialPresent(next.credentialPresent)
+      setCredentialDraft('')
+      setRoutesPhase('ready')
+    } catch {
+      setRoutesPhase('failed')
+    }
+  }
+
+  function closeRoutes() {
+    setRoutesOpen(false)
+  }
+
+  function onRoutesKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeRoutes()
+      return
+    }
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    if (event.key === 'Tab') {
+      const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('.tier-stop')]
+      const current = target.closest<HTMLElement>('.tier-stop')
+      const index = current ? stops.indexOf(current) : -1
+      if (index < 0) return
+      const next = stops[index + (event.shiftKey ? -1 : 1)]
+      if (!next) return
+      event.preventDefault()
+      next.focus()
+      return
+    }
+    if (event.key !== 'Enter') return
+    if (target instanceof HTMLSelectElement) return
+    if (target.closest('[data-credential]')) {
+      event.preventDefault()
+      void storeCredential()
+      return
+    }
+    if (target.closest('[data-clear-credential]')) {
+      event.preventDefault()
+      void clearCredential()
+      return
+    }
+    const tier = target.closest<HTMLElement>('[data-tier-row]')?.getAttribute('data-tier-row')
+    if (!isTierName(tier)) return
+    event.preventDefault()
+    void sendTier(tier)
+  }
+
+  async function sendTier(tier: TierName) {
+    const draft = tierDrafts[tier]
+    const input: { tier: TierName; mode: string; target: string; concurrency?: number } = {
+      tier,
+      mode: draft.mode,
+      target: draft.target,
+    }
+    if (draft.mode === 'local' && draft.concurrency.trim() !== '') {
+      const concurrency = Number(draft.concurrency)
+      if (!Number.isInteger(concurrency) || concurrency < 1) {
+        setNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
+        return
+      }
+      input.concurrency = concurrency
+    }
+    try {
+      const saved = await client.setTierRoute(input)
+      setTierDrafts((current) => ({
+        ...current,
+        [saved.tier]: {
+          mode: saved.mode,
+          target: saved.target,
+          concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
+        },
+      }))
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  async function storeCredential() {
+    try {
+      await client.setOpenRouterCredential(credentialDraft)
+      setCredentialDraft('')
+      setCredentialPresent(true)
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  async function clearCredential() {
+    try {
+      await client.clearOpenRouterCredential()
+      setCredentialPresent(false)
+      setCredentialDraft('')
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  function changeTierDraft(tier: TierName, patch: Partial<TierDraft>) {
+    setTierDrafts((current) => ({ ...current, [tier]: { ...current[tier], ...patch } }))
   }
 
   async function reopen(id: string) {
@@ -714,6 +854,14 @@ export function Canvas({ client }: { client: GraphClient }) {
           >
             Graphs
           </button>
+          <button
+            type="button"
+            className="tier-routes-open"
+            ref={tierRoutesButtonRef}
+            onClick={() => void openRoutes()}
+          >
+            Tier routes
+          </button>
           {typePhase === 'ready' ? (
             <div className="node-type-offer">
               <label className="node-type-label">
@@ -818,6 +966,97 @@ export function Canvas({ client }: { client: GraphClient }) {
                   </li>
                 ))}
               </ul>
+            ) : null}
+          </div>
+        ) : null}
+        {routesOpen ? (
+          <div
+            className="tier-routes-panel"
+            role="dialog"
+            aria-label="Tier routes"
+            tabIndex={-1}
+            ref={routesPanelRef}
+            data-routes-phase={routesPhase}
+            onKeyDown={onRoutesKeyDown}
+          >
+            {routesPhase === 'failed' ? <p className="tier-routes-message">Couldn't read the list.</p> : null}
+            {routesPhase === 'ready'
+              ? tierNames.map((tier) => {
+                  const draft = tierDrafts[tier]
+                  return (
+                    <div className="tier-row" data-tier-row={tier} key={tier}>
+                      <span className="field-label">{tier}</span>
+                      <span className={routeWordClass(draft.mode)}>{routeWord(draft.mode)}</span>
+                      <select
+                        className="field-control"
+                        aria-label={`${tier} mode`}
+                        tabIndex={-1}
+                        value={draft.mode}
+                        onChange={(event) => {
+                          const mode = event.target.value
+                          changeTierDraft(tier, { mode: mode === 'local' || mode === 'openrouter' ? mode : '' })
+                        }}
+                      >
+                        <option value="">unset</option>
+                        <option value="local">local</option>
+                        <option value="openrouter">OpenRouter</option>
+                      </select>
+                      <input
+                        className="field-control tier-stop"
+                        data-tier={tier}
+                        aria-label={`${tier} target`}
+                        value={draft.target}
+                        onChange={(event) => {
+                          changeTierDraft(tier, { target: event.target.value })
+                        }}
+                      />
+                      {draft.mode === 'local' ? (
+                        <input
+                          className="field-control"
+                          aria-label={`${tier} concurrency`}
+                          tabIndex={-1}
+                          value={draft.concurrency}
+                          onChange={(event) => {
+                            changeTierDraft(tier, { concurrency: event.target.value })
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  )
+                })
+              : null}
+            {routesPhase === 'ready' ? (
+              <>
+                <button
+                  type="button"
+                  className="tier-clear tier-stop"
+                  data-clear-credential
+                  onClick={() => {
+                    void clearCredential()
+                  }}
+                >
+                  Clear credential
+                </button>
+                <label className="field-label">
+                  OpenRouter credential
+                  <input
+                    className="field-control tier-stop"
+                    type="password"
+                    data-credential
+                    aria-label="OpenRouter credential"
+                    autoComplete="off"
+                    value={credentialDraft}
+                    onChange={(event) => {
+                      setCredentialDraft(event.target.value)
+                    }}
+                  />
+                </label>
+                {credentialPresent === false ? (
+                  <p className="tier-credential-missing" aria-live="assertive">
+                    OpenRouter credential is missing. Local Tiers are still running.
+                  </p>
+                ) : null}
+              </>
             ) : null}
           </div>
         ) : null}
@@ -967,6 +1206,42 @@ export function Canvas({ client }: { client: GraphClient }) {
       </aside>
     </div>
   )
+}
+
+function blankTierDrafts(): Record<TierName, TierDraft> {
+  return {
+    text: { mode: '', target: '', concurrency: '' },
+    image: { mode: '', target: '', concurrency: '' },
+    vision: { mode: '', target: '', concurrency: '' },
+  }
+}
+
+function draftsFromRoutes(routes: readonly TierRoute[]): Record<TierName, TierDraft> {
+  const drafts = blankTierDrafts()
+  for (const route of routes) {
+    drafts[route.tier] = {
+      mode: route.mode,
+      target: route.target,
+      concurrency: route.concurrency === null ? '' : String(route.concurrency),
+    }
+  }
+  return drafts
+}
+
+function isTierName(value: string | null | undefined): value is TierName {
+  return value === 'text' || value === 'image' || value === 'vision'
+}
+
+function routeWord(mode: TierDraft['mode']): string {
+  if (mode === 'local') return 'local'
+  if (mode === 'openrouter') return 'OpenRouter'
+  return 'unset'
+}
+
+function routeWordClass(mode: TierDraft['mode']): string {
+  if (mode === 'local') return 'tier-mode-local'
+  if (mode === 'openrouter') return 'tier-mode-hosted'
+  return 'tier-mode-unset'
 }
 
 function noticeFrom(error: unknown): Notice {

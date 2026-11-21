@@ -4,3 +4,6 @@
 - source_spec: `d:\orchestrator\_bmad-output\implementation-artifacts\spec-1-4-connect-a-legal-edge-and-aim-a-critic.md`
   summary: A touch drag may store an edge and then show a refusal when a later synthetic mouseup repeats the connect.
   evidence: `storeEdge` treats a repeat as a second edge once the microtask clears the dedupe key. Unverified, and it would be medium if true. A touch or pointer sequence that fires `onConnect` and the flow `mouseup` as separate tasks would settle it.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-6-route-each-tier-outside-the-graph.md`
+  summary: A page on another origin can clear or replace the OpenRouter credential and rewrite a tier route, because a simple POST is handled even when CORS withholds the allow-origin header.
+  evidence: The new handlers parse JSON without checking Origin, and clear is a body-less POST. The runner already does this for graph save: the origin test only asserts that a foreign Origin does not get Access-Control-Allow-Origin. This story keeps CORS to GET and POST, so the gate belongs on the shared middleware, with a status this spec does not name.

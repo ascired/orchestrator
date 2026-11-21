@@ -9,16 +9,23 @@ import {
   errorBody,
   errorCodes,
   exemplarRefSchema,
+  credentialPresenceSchema,
   graphCommands,
   graphSaveSchema,
+  openRouterCredentialSchema,
   refusedCriticTarget,
   refusedDataEdge,
+  tierRouteListSchema,
+  tierRouteSetSchema,
+  type TierRoute,
+  type TierRouteSet,
 } from '@orchestrator/contracts'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import Database from 'better-sqlite3'
 import { BlobStoreError, createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore, type GraphStore } from './graphs.ts'
+import { createTierRouteStore, type TierRouteStore } from './tier-routes.ts'
 
 export type RunnerConfig = {
   bind: string
@@ -49,6 +56,7 @@ export function createApp(options: {
   origin: string
   registry: Registry
   blobs?: BlobStore
+  tierRoutes?: TierRouteStore
 }): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
@@ -199,6 +207,71 @@ export function createApp(options: {
     }
   })
 
+  app.on(graphCommands.listTierRoutes.method, graphCommands.listTierRoutes.path, (c) => {
+    const tierRoutes = options.tierRoutes
+    if (!tierRoutes) return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    try {
+      return c.json(
+        tierRouteListSchema.parse({
+          routes: tierRoutes.list(),
+          credentialPresent: tierRoutes.credentialPresent(),
+        }),
+      )
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
+  app.on(graphCommands.setTierRoute.method, graphCommands.setTierRoute.path, async (c) => {
+    const tierRoutes = options.tierRoutes
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+    }
+    const parsed = tierRouteSetSchema.safeParse(body)
+    const route = parsed.success ? storedRoute(parsed.data) : null
+    if (!route || !tierRoutes) return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+    try {
+      return c.json(tierRoutes.set(route))
+    } catch {
+      return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+    }
+  })
+
+  app.on(graphCommands.setOpenRouterCredential.method, graphCommands.setOpenRouterCredential.path, async (c) => {
+    const tierRoutes = options.tierRoutes
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidCredential, 'That credential cannot be stored.'), 400)
+    }
+    const parsed = openRouterCredentialSchema.safeParse(body)
+    const secret = parsed.success ? parsed.data.secret.trim() : ''
+    if (!parsed.success || secret === '' || !tierRoutes) {
+      return c.json(errorBody(errorCodes.invalidCredential, 'That credential cannot be stored.'), 400)
+    }
+    try {
+      tierRoutes.setCredential(secret)
+      return c.json(credentialPresenceSchema.parse({ credentialPresent: true }))
+    } catch {
+      return c.json(errorBody(errorCodes.invalidCredential, 'That credential cannot be stored.'), 400)
+    }
+  })
+
+  app.on(graphCommands.clearOpenRouterCredential.method, graphCommands.clearOpenRouterCredential.path, (c) => {
+    const tierRoutes = options.tierRoutes
+    if (!tierRoutes) return c.json(credentialPresenceSchema.parse({ credentialPresent: false }))
+    try {
+      tierRoutes.clearCredential()
+      return c.json(credentialPresenceSchema.parse({ credentialPresent: false }))
+    } catch {
+      return c.json(errorBody(errorCodes.invalidCredential, 'That credential cannot be stored.'), 400)
+    }
+  })
+
   app.notFound((c) => c.json(errorBody(errorCodes.notFound, 'Not found.'), 404))
 
   return app
@@ -228,6 +301,7 @@ export async function start(
       origin: config.origin,
       registry,
       blobs: createBlobStore(db, config.dataDir),
+      tierRoutes: createTierRouteStore(db),
     })
     server = serve({
       fetch: app.fetch,
@@ -253,6 +327,35 @@ export async function start(
     if (server) await closeServer(server).catch(() => undefined)
     throw error
   }
+}
+
+function storedRoute(input: TierRouteSet): TierRoute | null {
+  if (input.mode === 'openrouter') {
+    const target = input.target.trim()
+    if (target === '') return null
+    return { tier: input.tier, mode: 'openrouter', target, concurrency: null }
+  }
+  if (!localTarget(input.target)) return null
+  if (input.concurrency === undefined) {
+    return { tier: input.tier, mode: 'local', target: input.target, concurrency: 1 }
+  }
+  if (input.concurrency === null || !Number.isInteger(input.concurrency) || input.concurrency < 1) return null
+  return { tier: input.tier, mode: 'local', target: input.target, concurrency: input.concurrency }
+}
+
+function localTarget(value: string): boolean {
+  if (!/^https?:\/\//i.test(value)) return false
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  if (url.username !== '' || url.password !== '') return false
+  if (url.host === '') return false
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(value)?.[1] ?? ''
+  return !authority.includes('@')
 }
 
 function configSatisfies(schema: Record<string, unknown>, config: Record<string, unknown>): boolean {

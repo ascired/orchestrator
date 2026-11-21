@@ -102,7 +102,16 @@ const enumOnlyType: NodeTypeEntry = {
 
 type CanvasClient = Omit<
   GraphClient,
-  'nodeTypes' | 'listBibleVersions' | 'storeBibleVersion' | 'listExemplars' | 'storeExemplar' | 'readBlob'
+  | 'nodeTypes'
+  | 'listBibleVersions'
+  | 'storeBibleVersion'
+  | 'listExemplars'
+  | 'storeExemplar'
+  | 'readBlob'
+  | 'listTierRoutes'
+  | 'setTierRoute'
+  | 'setOpenRouterCredential'
+  | 'clearOpenRouterCredential'
 > & {
   nodeTypes?: GraphClient['nodeTypes']
   listBibleVersions?: GraphClient['listBibleVersions']
@@ -110,6 +119,10 @@ type CanvasClient = Omit<
   listExemplars?: GraphClient['listExemplars']
   storeExemplar?: GraphClient['storeExemplar']
   readBlob?: GraphClient['readBlob']
+  listTierRoutes?: GraphClient['listTierRoutes']
+  setTierRoute?: GraphClient['setTierRoute']
+  setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
+  clearOpenRouterCredential?: GraphClient['clearOpenRouterCredential']
 }
 
 async function render(client: CanvasClient) {
@@ -134,6 +147,24 @@ async function render(client: CanvasClient) {
       client.readBlob ??
       (async () => {
         throw new Error('read should not run')
+      }),
+    listTierRoutes:
+      client.listTierRoutes ??
+      (async () => ({ routes: [], credentialPresent: false })),
+    setTierRoute:
+      client.setTierRoute ??
+      (async () => {
+        throw new Error('set tier should not run')
+      }),
+    setOpenRouterCredential:
+      client.setOpenRouterCredential ??
+      (async () => {
+        throw new Error('set credential should not run')
+      }),
+    clearOpenRouterCredential:
+      client.clearOpenRouterCredential ??
+      (async () => {
+        throw new Error('clear credential should not run')
       }),
   }
   const { createElement } = await import('react')
@@ -1670,5 +1701,432 @@ test('a refused exemplar upload keeps the rows already listed', async () => {
   assert.equal(document.querySelectorAll('.exemplar-choose').length, 1)
   assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', /text\/plain/)
   assert.equal(document.querySelector('.exemplar-list')?.textContent?.includes(pngMediaType), false)
+  await view.cleanup()
+})
+
+const localRoute = {
+  tier: 'text' as const,
+  mode: 'local' as const,
+  target: 'http://127.0.0.1:11434/v1',
+  concurrency: 1,
+}
+
+function tierTarget(tier: string): HTMLInputElement {
+  const field = document.querySelector(`[data-tier="${tier}"]`)
+  if (!(field instanceof HTMLInputElement)) throw new Error(`Missing ${tier} target`)
+  return field
+}
+
+function tierMode(tier: string): HTMLSelectElement {
+  const field = document.querySelector(`[aria-label="${tier} mode"]`)
+  if (!(field instanceof HTMLSelectElement)) throw new Error(`Missing ${tier} mode`)
+  return field
+}
+
+function pressKey(key: string, shiftKey = false) {
+  const element = document.activeElement
+  if (!(element instanceof HTMLElement)) throw new Error('nothing focused')
+  element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey }))
+}
+
+test('tier routes stay hidden until the read finishes, then list every tier', async () => {
+  let resolveRoutes: (body: { routes: typeof localRoute[]; credentialPresent: boolean }) => void = () => {}
+  const view = await render({
+    ...quietClient(),
+    listTierRoutes: () =>
+      new Promise((resolve) => {
+        resolveRoutes = resolve
+      }),
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const panel = document.querySelector('.tier-routes-panel')
+  assert.equal(panel?.getAttribute('data-routes-phase'), 'loading')
+  assert.equal(panel?.textContent?.includes('unset'), false)
+  assert.equal(panel?.textContent?.includes('OpenRouter credential is missing. Local Tiers are still running.'), false)
+  assert.equal(document.querySelector('[data-tier-row]'), null)
+  await act(async () => {
+    resolveRoutes({ routes: [localRoute], credentialPresent: false })
+  })
+  assert.deepEqual(
+    [...document.querySelectorAll('[data-tier-row]')].map((row) => row.getAttribute('data-tier-row')),
+    ['text', 'image', 'vision'],
+  )
+  assert.equal(document.querySelector('[data-tier-row="text"] .field-label')?.textContent, 'text')
+  assert.equal(document.querySelector('[data-tier-row="text"] .tier-mode-local')?.textContent, 'local')
+  assert.equal(document.querySelector('[data-tier-row="image"] .tier-mode-unset')?.textContent, 'unset')
+  assert.equal(document.querySelector('[data-tier-row="vision"] .tier-mode-unset')?.textContent, 'unset')
+  const sentence = document.querySelector('.tier-credential-missing')
+  assert.equal(sentence?.textContent, 'OpenRouter credential is missing. Local Tiers are still running.')
+  assert.equal(sentence?.getAttribute('aria-live'), 'assertive')
+  assert.equal(document.activeElement, tierTarget('text'))
+  assert.notEqual(document.activeElement, sentence)
+  assert.equal(document.querySelector<HTMLInputElement>('[data-credential]')?.value, '')
+  await view.cleanup()
+})
+
+test('a failed tier read says the list could not be read and is not unset', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      throw new Error('disk')
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const panel = document.querySelector('.tier-routes-panel')
+  assert.equal(panel?.textContent?.includes("Couldn't read the list."), true)
+  assert.equal(panel?.textContent?.includes('unset'), false)
+  assert.equal(panel?.textContent?.includes('OpenRouter credential is missing. Local Tiers are still running.'), false)
+  assert.equal(document.querySelector('[data-tier-row]'), null)
+  await view.cleanup()
+})
+
+test('Tab moves through the tiers, Clear credential, and the credential field', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.activeElement, tierTarget('text'))
+  await act(async () => {
+    pressKey('Tab')
+  })
+  assert.equal(document.activeElement, tierTarget('image'))
+  await act(async () => {
+    pressKey('Tab')
+  })
+  assert.equal(document.activeElement, tierTarget('vision'))
+  await act(async () => {
+    pressKey('Tab')
+  })
+  assert.equal(document.activeElement, button('Clear credential'))
+  await act(async () => {
+    pressKey('Tab')
+  })
+  const credential = document.querySelector('[data-credential]')
+  assert.ok(credential instanceof HTMLInputElement)
+  assert.equal(credential.type, 'password')
+  assert.equal(credential.getAttribute('aria-label'), 'OpenRouter credential')
+  assert.equal(document.activeElement, credential)
+  assert.equal(document.querySelector('.tier-credential-missing'), null)
+  await view.cleanup()
+})
+
+test('Enter stores a tier, Esc returns to Tier routes, and the secret is not refilled', async () => {
+  const sent: { tier: string; mode: string; target: string; concurrency?: number }[] = []
+  let secret = ''
+  let cleared = 0
+  let present = false
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: present }
+    },
+    async setTierRoute(input) {
+      sent.push(input)
+      if (input.tier === 'vision') {
+        return { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null }
+      }
+      if (input.tier === 'image') {
+        return { tier: 'image', mode: 'local', target: input.target, concurrency: input.concurrency ?? 1 }
+      }
+      return { tier: 'text', mode: 'local', target: input.target, concurrency: input.concurrency ?? 1 }
+    },
+    async setOpenRouterCredential(value) {
+      secret = value
+      present = true
+      return { credentialPresent: true }
+    },
+    async clearOpenRouterCredential() {
+      cleared += 1
+      secret = ''
+      present = false
+      return { credentialPresent: false }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  const concurrency = document.querySelector('[aria-label="text concurrency"]')
+  assert.ok(concurrency instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:11434/v1')
+    setInputValue(concurrency, '2')
+  })
+  await act(async () => {
+    tierTarget('text').focus()
+    pressKey('Enter')
+  })
+  assert.deepEqual(sent, [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 2 }])
+
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+  })
+  await act(async () => {
+    setInputValue(tierTarget('image'), 'http://127.0.0.1:9/v1')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.tier, 'image')
+  assert.equal(sent.at(-1)?.mode, 'local')
+  assert.equal(sent.at(-1)?.target, 'http://127.0.0.1:9/v1')
+  assert.equal(Object.hasOwn(sent.at(-1) ?? {}, 'concurrency'), false)
+  assert.equal(tierTarget('image').value, 'http://127.0.0.1:9/v1')
+  const imageConcurrency = document.querySelector('[aria-label="image concurrency"]')
+  assert.ok(imageConcurrency instanceof HTMLInputElement)
+  assert.equal(imageConcurrency.value, '1')
+
+  await act(async () => {
+    setControlValue(tierMode('vision'), 'openrouter')
+    setInputValue(tierTarget('vision'), '  author/model  ')
+  })
+  await act(async () => {
+    tierTarget('vision').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.tier, 'vision')
+  assert.equal(sent.at(-1)?.mode, 'openrouter')
+  assert.equal(sent.at(-1)?.target, '  author/model  ')
+  assert.equal(Object.hasOwn(sent.at(-1) ?? {}, 'concurrency'), false)
+  assert.equal(tierTarget('vision').value, 'author/model')
+
+  const beforeClear = tierTarget('text').value
+  button('Clear credential').focus()
+  await act(async () => {
+    pressKey('Enter')
+  })
+  assert.equal(cleared, 1)
+  assert.equal(sent.length, 3)
+  assert.equal(tierTarget('text').value, beforeClear)
+  assert.equal(document.querySelector('[data-tier-row="text"] .tier-mode-local')?.textContent, 'local')
+  const sentence = document.querySelector('.tier-credential-missing')
+  assert.equal(sentence?.getAttribute('aria-live'), 'assertive')
+  assert.equal(document.activeElement, button('Clear credential'))
+  assert.notEqual(document.activeElement, sentence)
+
+  const credential = document.querySelector('[data-credential]')
+  assert.ok(credential instanceof HTMLInputElement)
+  assert.equal(credential.value, '')
+  await act(async () => {
+    credential.focus()
+    setInputValue(credential, 'sk-unsent')
+  })
+  await act(async () => {
+    pressKey('Escape')
+  })
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  assert.equal(secret, '')
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const reopenedBlank = document.querySelector('[data-credential]')
+  assert.ok(reopenedBlank instanceof HTMLInputElement)
+  assert.equal(reopenedBlank.value, '')
+  await act(async () => {
+    reopenedBlank.focus()
+    setInputValue(reopenedBlank, 'sk-route-secret')
+  })
+  await act(async () => {
+    pressKey('Enter')
+  })
+  assert.equal(secret, 'sk-route-secret')
+  assert.equal(reopenedBlank.value, '')
+  assert.equal(text().includes('sk-route-secret'), false)
+  assert.equal(document.querySelector('.tier-credential-missing'), null)
+  await act(async () => {
+    pressKey('Escape')
+  })
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  assert.equal(document.activeElement, button('Tier routes'))
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const reopened = document.querySelector('[data-credential]')
+  assert.ok(reopened instanceof HTMLInputElement)
+  assert.equal(reopened.value, '')
+  assert.equal(reopened.value.includes('sk-route-secret'), false)
+  await view.cleanup()
+})
+
+test('Enter on the mode select does not store the tier', async () => {
+  let called = false
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoute() {
+      called = true
+      throw new Error('set tier should not run')
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const mode = tierMode('text')
+  mode.focus()
+  await act(async () => {
+    mode.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(called, false)
+  await view.cleanup()
+})
+
+test('a bad local concurrency is not stored', async () => {
+  let called = false
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoute() {
+      called = true
+      throw new Error('set tier should not run')
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  const concurrency = document.querySelector('[aria-label="text concurrency"]')
+  assert.ok(concurrency instanceof HTMLInputElement)
+  for (const value of ['2abc', 'Infinity']) {
+    await act(async () => {
+      setInputValue(concurrency, value)
+    })
+    await act(async () => {
+      concurrency.focus()
+      pressKey('Enter')
+    })
+    assert.equal(called, false, value)
+    assert.match(text(), /That route cannot be stored\./)
+  }
+  await view.cleanup()
+})
+
+test('a rejected tier or credential shows the notice', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: false }
+    },
+    async setTierRoute() {
+      throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
+    },
+    async setOpenRouterCredential() {
+      throw new GraphRequestError('invalid-credential', 'That credential cannot be stored.')
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:11434/v1')
+  })
+  await act(async () => {
+    tierTarget('text').focus()
+    pressKey('Enter')
+  })
+  assert.match(text(), /invalid-route/)
+  assert.match(text(), /That route cannot be stored\./)
+  const credential = document.querySelector('[data-credential]')
+  assert.ok(credential instanceof HTMLInputElement)
+  await act(async () => {
+    credential.focus()
+    setInputValue(credential, 'sk-secret')
+  })
+  await act(async () => {
+    pressKey('Enter')
+  })
+  assert.match(text(), /invalid-credential/)
+  assert.match(text(), /That credential cannot be stored\./)
+  await view.cleanup()
+})
+
+test('route colors stay off the node and save omits the route', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /--local:\s*#1E4D78/)
+  assert.match(css, /--hosted:\s*#5C3D7A/)
+  assert.match(css, /\.tier-mode-local\s*\{[^}]*color:\s*var\(--local\)/s)
+  assert.match(css, /\.tier-mode-hosted\s*\{[^}]*color:\s*var\(--hosted\)/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*padding:\s*16px/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*background:\s*var\(--raised\)/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*border:\s*1px solid var\(--line\)/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*border-radius:\s*4px/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*font-family:\s*"IBM Plex Sans"/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*font-size:\s*14px/s)
+  assert.match(css, /\.tier-routes-panel\s*\{[^}]*font-weight:\s*400/s)
+  const nodeRule = css.match(/\.react-flow__node\s*\{[^}]*\}/s)?.[0] ?? ''
+  assert.equal(nodeRule.includes('#1E4D78'), false)
+  assert.equal(nodeRule.includes('#5C3D7A'), false)
+  assert.equal(nodeRule.includes('var(--local)'), false)
+  assert.equal(nodeRule.includes('var(--hosted)'), false)
+  assert.equal(/\.style-exemplar\s*\{[^}]*#1E4D78/.test(css), false)
+  assert.equal(/\.style-exemplar\s*\{[^}]*#5C3D7A/.test(css), false)
+  const saves: { schemaVersion: number; id?: string; name?: string; nodes: unknown[]; edges: unknown[] }[] = []
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [listedType]
+    },
+    async save(body) {
+      saves.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async listTierRoutes() {
+      return {
+        routes: [
+          localRoute,
+          { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null },
+        ],
+        credentialPresent: true,
+      }
+    },
+  })
+  await place('fixture.sample')
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.querySelector('[data-tier-row="text"] .tier-mode-local')?.textContent, 'local')
+  assert.equal(document.querySelector('[data-tier-row="vision"] .tier-mode-hosted')?.textContent, 'OpenRouter')
+  for (const element of document.querySelectorAll('.tier-mode-local, .tier-mode-hosted')) {
+    assert.ok(element.closest('.tier-routes-panel'))
+  }
+  const node = graphNodes()[0]
+  assert.ok(node)
+  assert.equal(node.innerHTML.includes('#1E4D78'), false)
+  assert.equal(node.innerHTML.includes('#5C3D7A'), false)
+  assert.equal(node.querySelector('.tier-mode-local, .tier-mode-hosted'), null)
+  await act(async () => {
+    button('Save').click()
+  })
+  const body = saves.at(-1)
+  assert.ok(body)
+  for (const key of Object.keys(body)) {
+    assert.ok(['schemaVersion', 'id', 'name', 'nodes', 'edges'].includes(key), key)
+  }
+  const raw = JSON.stringify(body)
+  assert.equal(raw.includes('11434'), false)
+  assert.equal(raw.includes('author/model'), false)
+  assert.equal(raw.includes('credential'), false)
+  assert.equal(raw.includes('tier'), false)
+  assert.equal(document.querySelector('.tier-routes-panel')?.textContent?.includes('budget'), false)
   await view.cleanup()
 })

@@ -1,0 +1,65 @@
+import {
+  tierNames,
+  tierRouteSchema,
+  type TierRoute,
+} from '@orchestrator/contracts'
+import Database from 'better-sqlite3'
+
+type SqliteDatabase = InstanceType<typeof Database>
+
+export type TierRouteStore = {
+  set(route: TierRoute): TierRoute
+  list(): TierRoute[]
+  credentialPresent(): boolean
+  setCredential(secret: string): void
+  clearCredential(): void
+}
+
+export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
+  db.exec(`CREATE TABLE IF NOT EXISTS tier_routes (
+    tier TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    target TEXT NOT NULL,
+    concurrency INTEGER
+  )`)
+  db.exec(`CREATE TABLE IF NOT EXISTS openrouter_credential (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    secret TEXT NOT NULL
+  )`)
+
+  const writeRoute = db.prepare(`INSERT INTO tier_routes (tier, mode, target, concurrency)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(tier) DO UPDATE SET
+      mode = excluded.mode,
+      target = excluded.target,
+      concurrency = excluded.concurrency`)
+  const readRoutes = db.prepare('SELECT tier, mode, target, concurrency FROM tier_routes')
+  const readCredential = db.prepare('SELECT id FROM openrouter_credential WHERE id = 1')
+  const writeCredential = db.prepare(`INSERT INTO openrouter_credential (id, secret)
+    VALUES (1, ?)
+    ON CONFLICT(id) DO UPDATE SET secret = excluded.secret`)
+  const removeCredential = db.prepare('DELETE FROM openrouter_credential WHERE id = 1')
+
+  return {
+    set(route) {
+      writeRoute.run(route.tier, route.mode, route.target, route.concurrency)
+      return route
+    },
+    list() {
+      const rows = readRoutes.all() as TierRoute[]
+      return rows
+        .map((row) => tierRouteSchema.parse(row))
+        .sort((left, right) => tierNames.indexOf(left.tier) - tierNames.indexOf(right.tier))
+    },
+    credentialPresent() {
+      return readCredential.get() !== undefined
+    },
+    setCredential(secret) {
+      if (secret === '') return
+      writeCredential.run(secret)
+    },
+    clearCredential() {
+      removeCredential.run()
+    },
+  }
+}
