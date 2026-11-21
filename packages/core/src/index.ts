@@ -1,3 +1,7 @@
+export { createGateway, GatewayError } from './gateway.ts'
+export type { Gateway, GatewaySuccess, TextRoute } from './gateway.ts'
+export { runTextNodes } from './scheduler.ts'
+export type { TextOutcome } from './scheduler.ts'
 export {
   createRegistry,
   DuplicateTypeIdError,

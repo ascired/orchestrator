@@ -6,12 +6,15 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@orchestrator/contracts": "0.0.0"
+  },
   "devDependencies": {
     "@types/node": "26.6.6",
     "typescript": "7.0.2"
   },
   "scripts": {
-    "test": "node --test src/registry.test.ts",
+    "test": "node --test src/",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }
 }

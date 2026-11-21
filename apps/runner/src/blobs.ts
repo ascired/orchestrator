@@ -23,8 +23,11 @@ export class BlobStoreError extends Error {
 export type BlobStore = {
   storeBible(input: { label: string; text: string }): BibleVersion
   listBible(): BibleVersion[]
+  bible(id: string): BibleVersion | null
   storeExemplar(bytes: Uint8Array): ExemplarRef
   listExemplars(): ExemplarRef[]
+  exemplar(sha256: string): ExemplarRef | null
+  writeText(text: string): { sha256: string; byteLength: number }
   read(sha256: string): { bytes: Buffer; mediaType: string }
 }
 
@@ -49,7 +52,7 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
   const listExemplarRows = db.prepare(
     'SELECT sha256, media_type AS mediaType, byte_length AS byteLength FROM exemplars ORDER BY rowid ASC',
   )
-  const bibleHas = db.prepare('SELECT sha256 FROM bible_versions WHERE sha256 = ?')
+  const bibleHas = db.prepare('SELECT id, label, sha256 FROM bible_versions WHERE id = ?')
 
   return {
     storeBible(input) {
@@ -63,6 +66,9 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     },
     listBible() {
       return listBibleRows.all() as BibleVersion[]
+    },
+    bible(id) {
+      return (bibleHas.get(id) as BibleVersion | undefined) ?? null
     },
     storeExemplar(bytes) {
       const body = Buffer.from(bytes)
@@ -78,15 +84,22 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     listExemplars() {
       return listExemplarRows.all() as ExemplarRef[]
     },
+    exemplar(sha256) {
+      return (readExemplar.get(sha256) as ExemplarRef | undefined) ?? null
+    },
+    writeText(text) {
+      const bytes = Buffer.from(text, 'utf8')
+      const sha256 = digestOf(bytes)
+      writeOnce(dataDir, sha256, bytes)
+      return { sha256, byteLength: bytes.length }
+    },
     read(sha256) {
       if (!/^[0-9a-f]{64}$/.test(sha256)) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
-      const exemplar = readExemplar.get(sha256) as ExemplarRef | undefined
-      const bible = bibleHas.get(sha256) as { sha256: string } | undefined
-      if (!exemplar && !bible) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
       const file = join(dataDir, 'blobs', sha256)
       if (!existsSync(file)) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
       const bytes = readFileSync(file)
       if (digestOf(bytes) !== sha256) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
+      const exemplar = readExemplar.get(sha256) as ExemplarRef | undefined
       return { bytes, mediaType: exemplar?.mediaType ?? textMediaType }
     },
   }

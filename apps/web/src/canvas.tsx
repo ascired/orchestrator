@@ -6,11 +6,14 @@ import {
   refusedDataEdge,
   textMediaType,
   tierNames,
+  type ArtifactRef,
   type BibleVersion,
   type ExemplarRef,
+  type ExecutionStatus,
   type GraphSave,
   type GraphSummary,
   type NodeTypeEntry,
+  type StatusEvent,
   type TierName,
   type TierRoute,
 } from '@orchestrator/contracts'
@@ -26,13 +29,31 @@ type TypePhase = 'unread' | 'ready' | 'failed'
 type BiblePhase = 'unread' | 'ready' | 'failed'
 type StylePreview = { sha256: string; text: string }
 type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
-type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string }
+type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string; model: string }
 type PortView = { id: string; direction: 'in' | 'out' }
+type NodeRun = {
+  status: ExecutionStatus
+  tokenIn: number | null
+  tokenOut: number | null
+  artifact: ArtifactRef | null
+}
+type OpenArtifact = {
+  nodeId: string
+  text: string
+  refused: boolean
+  canonChecked: 'yes' | 'no'
+}
+type FieldError = { nodeId: string; field: 'checklist' | 'bound'; message: string }
 type CardData = {
   instruction: string
   ports: PortView[]
+  status: ExecutionStatus
+  tokenIn: number | null
+  tokenOut: number | null
+  artifact: ArtifactRef | null
   onSourceClick: (nodeId: string, portId: string) => void
   onTargetClick: (nodeId: string, portId: string) => void
+  onOpenArtifact: (nodeId: string) => void
 }
 type CardNode = FlowNode<CardData, 'card'>
 type SchemaField =
@@ -62,7 +83,26 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
           />
         ))}
       <p className="node-instruction">{data.instruction}</p>
-      <p className="node-status">idle</p>
+      <div className="node-live" aria-live={data.status === 'failed' ? 'assertive' : 'polite'}>
+        <p className="node-status" data-status={data.status}>
+          {data.status}
+        </p>
+        {tokenText(data.tokenIn, data.tokenOut) ? (
+          <p className="node-tokens">{tokenText(data.tokenIn, data.tokenOut)}</p>
+        ) : null}
+      </div>
+      {data.artifact ? (
+        <button
+          type="button"
+          className="node-artifact"
+          onClick={(event) => {
+            event.stopPropagation()
+            data.onOpenArtifact(id)
+          }}
+        >
+          {data.artifact.sha256}
+        </button>
+      ) : null}
       {data.ports
         .filter((port) => port.direction === 'out')
         .map((port) => (
@@ -111,6 +151,10 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [tierDrafts, setTierDrafts] = useState<Record<TierName, TierDraft>>(blankTierDrafts())
   const [credentialPresent, setCredentialPresent] = useState<boolean | null>(null)
   const [credentialDraft, setCredentialDraft] = useState('')
+  const [nodeRuns, setNodeRuns] = useState<Record<string, NodeRun>>({})
+  const [opened, setOpened] = useState<OpenArtifact | null>(null)
+  const [fieldError, setFieldError] = useState<FieldError | null>(null)
+  const [startNotice, setStartNotice] = useState<string | null>(null)
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
@@ -118,6 +162,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const routesPanelRef = useRef<HTMLDivElement>(null)
   const routesWasOpen = useRef(false)
   const saving = useRef(false)
+  const starting = useRef(false)
+  const stopRun = useRef<(() => void) | null>(null)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
   const flowRef = useRef<HTMLDivElement>(null)
@@ -161,6 +207,12 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (routesWasOpen.current && !routesOpen) tierRoutesButtonRef.current?.focus()
     routesWasOpen.current = routesOpen
   }, [routesOpen])
+
+  useEffect(() => {
+    return () => {
+      stopRun.current?.()
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -251,6 +303,77 @@ export function Canvas({ client }: { client: GraphClient }) {
     globalThis.document.querySelector<HTMLElement>('.inspector .field-control')?.focus()
   }, [selectedId])
 
+  async function startGraph() {
+    if (starting.current) return
+    starting.current = true
+    try {
+      const current = documentRef.current
+      if (!current.id) {
+        setStartNotice('The graph is not saved.')
+        return
+      }
+      setStartNotice(null)
+      setFieldError(null)
+      try {
+        const started = await client.startRun({
+          graphId: current.id,
+          bibleVersionId: pinnedId === '' ? null : pinnedId,
+          exemplarSha256s: [...chosen],
+        })
+        stopRun.current?.()
+        stopRun.current = client.subscribeRun(started.runId, (event) => {
+          applyStatus(event)
+        })
+      } catch (error) {
+        if (error instanceof GraphRequestError && error.nodeId) {
+          if (error.nodeId !== selectedId) armed.current = null
+          setSelectedId(error.nodeId)
+          setFieldError({
+            nodeId: error.nodeId,
+            field: error.code === errorCodes.boundMissing ? 'bound' : 'checklist',
+            message: error.message,
+          })
+          return
+        }
+        setNotice(noticeFrom(error))
+      }
+    } finally {
+      starting.current = false
+    }
+  }
+
+  function applyStatus(event: StatusEvent) {
+    setNodeRuns((current) => ({
+      ...current,
+      [event.graphNodeId]: {
+        status: event.status,
+        tokenIn: event.tokenIn,
+        tokenOut: event.tokenOut,
+        artifact: event.artifacts.length === 1 ? event.artifacts[0] : null,
+      },
+    }))
+  }
+
+  async function openArtifact(nodeId: string) {
+    const run = nodeRuns[nodeId]
+    const artifact = run?.artifact
+    if (!artifact) return
+    if (nodeId !== selectedId) armed.current = null
+    setSelectedId(nodeId)
+    try {
+      const bytes = await client.readBlob(artifact.sha256)
+      const hash = await digestHex(bytes)
+      if (hash !== artifact.sha256) {
+        setOpened({ nodeId, text: '', refused: true, canonChecked: artifact.meta.canonChecked })
+        return
+      }
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      setOpened({ nodeId, text, refused: false, canonChecked: artifact.meta.canonChecked })
+    } catch {
+      setOpened({ nodeId, text: '', refused: true, canonChecked: artifact.meta.canonChecked })
+    }
+  }
+
   async function save() {
     if (saving.current) return
     saving.current = true
@@ -258,6 +381,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       const saved = await client.save(saveBody(document))
       setDocument(saved)
       setNotice(null)
+      setStartNotice(null)
       remember({ id: saved.id, name: saved.name })
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -342,11 +466,12 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   async function sendTier(tier: TierName) {
     const draft = tierDrafts[tier]
-    const input: { tier: TierName; mode: string; target: string; concurrency?: number } = {
+    const input: { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } = {
       tier,
       mode: draft.mode,
       target: draft.target,
     }
+    if (draft.mode === 'local' && draft.model.trim() !== '') input.model = draft.model
     if (draft.mode === 'local' && draft.concurrency.trim() !== '') {
       const concurrency = Number(draft.concurrency)
       if (!Number.isInteger(concurrency) || concurrency < 1) {
@@ -363,6 +488,7 @@ export function Canvas({ client }: { client: GraphClient }) {
           mode: saved.mode,
           target: saved.target,
           concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
+          model: saved.model ?? '',
         },
       }))
       setNotice(null)
@@ -696,8 +822,15 @@ export function Canvas({ client }: { client: GraphClient }) {
         id: port.id,
         direction: port.direction,
       })),
+      status: nodeRuns[node.id]?.status ?? 'idle',
+      tokenIn: nodeRuns[node.id]?.tokenIn ?? null,
+      tokenOut: nodeRuns[node.id]?.tokenOut ?? null,
+      artifact: nodeRuns[node.id]?.artifact ?? null,
       onSourceClick,
       onTargetClick,
+      onOpenArtifact: (nodeId) => {
+        void openArtifact(nodeId)
+      },
     },
   }))
   const flowEdges: FlowEdge[] = document.edges.map((edge) => ({
@@ -836,6 +969,18 @@ export function Canvas({ client }: { client: GraphClient }) {
           </div>
           <button
             type="button"
+            className="start"
+            onClick={() => void startGraph()}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              void startGraph()
+            }}
+          >
+            Start
+          </button>
+          <button
+            type="button"
             className="save"
             onClick={() => void save()}
             onKeyDown={(event) => {
@@ -896,6 +1041,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         {typeRefusal ? (
           <p className="notice" role="alert" data-type-refusal>That Node type is not registered.</p>
         ) : null}
+        {startNotice ? <p className="notice">{startNotice}</p> : null}
         {notice ? (
           <p className="notice" role="alert">
             {notice.code} {notice.message}
@@ -1013,6 +1159,16 @@ export function Canvas({ client }: { client: GraphClient }) {
                       {draft.mode === 'local' ? (
                         <input
                           className="field-control"
+                          aria-label={`${tier} model`}
+                          value={draft.model}
+                          onChange={(event) => {
+                            changeTierDraft(tier, { model: event.target.value })
+                          }}
+                        />
+                      ) : null}
+                      {draft.mode === 'local' ? (
+                        <input
+                          className="field-control"
                           aria-label={`${tier} concurrency`}
                           tabIndex={-1}
                           value={draft.concurrency}
@@ -1114,6 +1270,9 @@ export function Canvas({ client }: { client: GraphClient }) {
                 return (
                   <div className="field-label" key={field.key}>
                     {field.title}
+                    {fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'checklist' ? (
+                      <p className="field-error">{fieldError.message}</p>
+                    ) : null}
                     {items.map((item) => (
                       <div className="checklist-row" key={item.itemId}>
                         <textarea
@@ -1153,6 +1312,9 @@ export function Canvas({ client }: { client: GraphClient }) {
                 return (
                   <label className="field-label" key={field.key}>
                     {field.title}
+                    {field.key === 'bound' && fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'bound' ? (
+                      <p className="field-error">{fieldError.message}</p>
+                    ) : null}
                     <input
                       className="field-control"
                       value={boundValue}
@@ -1196,6 +1358,16 @@ export function Canvas({ client }: { client: GraphClient }) {
               )
             })
           : null}
+        {opened && selected && opened.nodeId === selected.id ? (
+          <>
+            {opened.refused ? (
+              <p className="artifact-read">Checksum did not match.</p>
+            ) : (
+              <p className="artifact-text">{opened.text}</p>
+            )}
+            {opened.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
+          </>
+        ) : null}
         {selected?.typeId === 'game.text'
           ? previews.map((preview) => (
               <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
@@ -1210,9 +1382,9 @@ export function Canvas({ client }: { client: GraphClient }) {
 
 function blankTierDrafts(): Record<TierName, TierDraft> {
   return {
-    text: { mode: '', target: '', concurrency: '' },
-    image: { mode: '', target: '', concurrency: '' },
-    vision: { mode: '', target: '', concurrency: '' },
+    text: { mode: '', target: '', concurrency: '', model: '' },
+    image: { mode: '', target: '', concurrency: '', model: '' },
+    vision: { mode: '', target: '', concurrency: '', model: '' },
   }
 }
 
@@ -1223,6 +1395,7 @@ function draftsFromRoutes(routes: readonly TierRoute[]): Record<TierName, TierDr
       mode: route.mode,
       target: route.target,
       concurrency: route.concurrency === null ? '' : String(route.concurrency),
+      model: route.model ?? '',
     }
   }
   return drafts
@@ -1313,6 +1486,20 @@ function nextPosition(nodes: { position: { x: number; y: number } }[]): { x: num
     y += 32
   }
   return { x, y }
+}
+
+function tokenText(tokenIn: number | null, tokenOut: number | null): string {
+  const parts: string[] = []
+  if (typeof tokenIn === 'number' && Number.isInteger(tokenIn)) parts.push(`in ${tokenIn}`)
+  if (typeof tokenOut === 'number' && Number.isInteger(tokenOut)) parts.push(`out ${tokenOut}`)
+  return parts.join(' ')
+}
+
+async function digestHex(bytes: Uint8Array): Promise<string> {
+  const copy = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(copy).set(bytes)
+  const hashed = await crypto.subtle.digest('SHA-256', copy)
+  return [...new Uint8Array(hashed)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

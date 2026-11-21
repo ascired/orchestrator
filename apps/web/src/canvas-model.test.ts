@@ -48,7 +48,7 @@ test('the first save omits id and name, and a rename keeps the same id', () => {
 
 test('the stylesheet carries the tokens, the type, and the outside focus ring', () => {
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
-  for (const token of ['#F3F4F6', '#FFFFFF', '#1B1E23', '#5E6772', '#767C88', '#0E6B56', '#1E4D78', '#5C3D7A']) {
+  for (const token of ['#F3F4F6', '#FFFFFF', '#1B1E23', '#5E6772', '#767C88', '#0E6B56', '#8E2A2A', '#1E4D78', '#5C3D7A']) {
     assert.equal(css.includes(token), true, token)
   }
   assert.match(css, /IBM Plex Sans/)
@@ -72,6 +72,8 @@ test('the stylesheet carries the tokens, the type, and the outside focus ring', 
   assert.equal(nodeRule.includes('#5C3D7A'), false)
   assert.equal(nodeRule.includes('var(--local)'), false)
   assert.equal(nodeRule.includes('var(--hosted)'), false)
+  assert.equal(nodeRule.includes('#8E2A2A'), false)
+  assert.equal(nodeRule.includes('var(--danger)'), false)
   assert.match(css, /\.inspector\s*\{[^}]*padding:\s*16px/s)
   assert.match(css, /\.field-label\s*\{[^}]*font-size:\s*12px/s)
   assert.match(css, /\.field-label\s*\{[^}]*font-weight:\s*600/s)

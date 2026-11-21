@@ -11,6 +11,7 @@ export type TierRouteStore = {
   set(route: TierRoute): TierRoute
   list(): TierRoute[]
   credentialPresent(): boolean
+  readCredential(): string | null
   setCredential(secret: string): void
   clearCredential(): void
 }
@@ -20,21 +21,30 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
     tier TEXT PRIMARY KEY,
     mode TEXT NOT NULL,
     target TEXT NOT NULL,
-    concurrency INTEGER
+    concurrency INTEGER,
+    model TEXT
   )`)
+  const columns = db.prepare('PRAGMA table_info(tier_routes)').all() as { name: string }[]
+  if (!columns.some((column) => column.name === 'model')) {
+    db.exec('ALTER TABLE tier_routes ADD COLUMN model TEXT')
+  }
+  db.exec(`UPDATE tier_routes SET model = 'local' WHERE mode = 'local' AND (model IS NULL OR trim(model) = '')`)
+  db.exec(`UPDATE tier_routes SET model = NULL WHERE mode = 'openrouter'`)
   db.exec(`CREATE TABLE IF NOT EXISTS openrouter_credential (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     secret TEXT NOT NULL
   )`)
 
-  const writeRoute = db.prepare(`INSERT INTO tier_routes (tier, mode, target, concurrency)
-    VALUES (?, ?, ?, ?)
+  const writeRoute = db.prepare(`INSERT INTO tier_routes (tier, mode, target, concurrency, model)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(tier) DO UPDATE SET
       mode = excluded.mode,
       target = excluded.target,
-      concurrency = excluded.concurrency`)
-  const readRoutes = db.prepare('SELECT tier, mode, target, concurrency FROM tier_routes')
+      concurrency = excluded.concurrency,
+      model = excluded.model`)
+  const readRoutes = db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes')
   const readCredential = db.prepare('SELECT id FROM openrouter_credential WHERE id = 1')
+  const readSecret = db.prepare('SELECT secret FROM openrouter_credential WHERE id = 1')
   const writeCredential = db.prepare(`INSERT INTO openrouter_credential (id, secret)
     VALUES (1, ?)
     ON CONFLICT(id) DO UPDATE SET secret = excluded.secret`)
@@ -42,7 +52,7 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
 
   return {
     set(route) {
-      writeRoute.run(route.tier, route.mode, route.target, route.concurrency)
+      writeRoute.run(route.tier, route.mode, route.target, route.concurrency, route.model)
       return route
     },
     list() {
@@ -53,6 +63,10 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
     },
     credentialPresent() {
       return readCredential.get() !== undefined
+    },
+    readCredential() {
+      const row = readSecret.get() as { secret: string } | undefined
+      return row?.secret ?? null
     },
     setCredential(secret) {
       if (secret === '') return

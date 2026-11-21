@@ -25,6 +25,7 @@ import {
 import Database from 'better-sqlite3'
 import { createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore } from './graphs.ts'
+import { createRunStore } from './runs.ts'
 import { createTierRouteStore } from './tier-routes.ts'
 import { createApp, loadPacks, resolveConfig, start, type RunningRunner } from './server.ts'
 
@@ -1401,6 +1402,15 @@ test('a failed bible or exemplar list is not an empty list', async () => {
     read() {
       throw new Error('no')
     },
+    bible() {
+      throw new Error('no')
+    },
+    exemplar() {
+      throw new Error('no')
+    },
+    writeText() {
+      throw new Error('no')
+    },
   }
   const app = createApp({
     store: createGraphStore(new Database(':memory:')),
@@ -1500,12 +1510,19 @@ function postCommand(app: ReturnType<typeof createApp>, path: string, body?: unk
   })
 }
 
-function routeRows(db: Database.Database): { tier: string; mode: string; target: string; concurrency: number | null }[] {
-  return db.prepare('SELECT tier, mode, target, concurrency FROM tier_routes ORDER BY tier').all() as {
+function routeRows(db: Database.Database): {
+  tier: string
+  mode: string
+  target: string
+  concurrency: number | null
+  model: string | null
+}[] {
+  return db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes ORDER BY tier').all() as {
     tier: string
     mode: string
     target: string
     concurrency: number | null
+    model: string | null
   }[]
 }
 
@@ -1529,6 +1546,7 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     mode: 'local',
     target: 'http://127.0.0.1:11434/v1',
     concurrency: 1,
+    model: 'local',
   })
   const replaced = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'text',
@@ -1542,6 +1560,7 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     mode: 'local',
     target: 'HTTP://LocalHost:11434/v1',
     concurrency: 2,
+    model: 'local',
   })
   const bareHost = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'image',
@@ -1560,11 +1579,12 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     mode: 'local',
     target: 'https://127.0.0.1:11434/v1',
     concurrency: 1,
+    model: 'local',
   })
   assert.deepEqual(routeRows(db), [
-    { tier: 'image', mode: 'local', target: 'http://127.0.0.1', concurrency: 1 },
-    { tier: 'text', mode: 'local', target: 'HTTP://LocalHost:11434/v1', concurrency: 2 },
-    { tier: 'vision', mode: 'local', target: 'https://127.0.0.1:11434/v1', concurrency: 1 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1', concurrency: 1, model: 'local' },
+    { tier: 'text', mode: 'local', target: 'HTTP://LocalHost:11434/v1', concurrency: 2, model: 'local' },
+    { tier: 'vision', mode: 'local', target: 'https://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
   ])
 })
 
@@ -1581,6 +1601,7 @@ test('an openrouter route stores no concurrency', async () => {
     mode: 'openrouter',
     target: 'author/model',
     concurrency: null,
+    model: null,
   })
   const present = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'vision',
@@ -1594,6 +1615,7 @@ test('an openrouter route stores no concurrency', async () => {
     mode: 'openrouter',
     target: 'author/model',
     concurrency: null,
+    model: null,
   })
   assert.equal(
     (
@@ -1617,10 +1639,11 @@ test('an openrouter route stores no concurrency', async () => {
     mode: 'openrouter',
     target: 'author/model',
     concurrency: null,
+    model: null,
   })
   assert.deepEqual(routeRows(db), [
-    { tier: 'text', mode: 'openrouter', target: 'author/model', concurrency: null },
-    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null },
+    { tier: 'text', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
   ])
 })
 
@@ -1689,7 +1712,7 @@ test('a route read never returns the secret, and clear leaves the routes', async
     assert.equal(listedText.includes('sk-route-secret'), false)
     assert.equal(listedText.includes('"secret"'), false)
     assert.deepEqual(JSON.parse(listedText), {
-      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
       credentialPresent: true,
     })
     const cleared = await postCommand(app, graphCommands.clearOpenRouterCredential.path)
@@ -1700,7 +1723,7 @@ test('a route read never returns the secret, and clear leaves the routes', async
     assert.equal(again.status, 200)
     const after = await (await app.request(graphCommands.listTierRoutes.path)).json()
     assert.deepEqual(after, {
-      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
       credentialPresent: false,
     })
     assert.equal(lines.some((line) => line.includes('sk-route-secret')), false)
@@ -1814,7 +1837,7 @@ test('a fresh directory keeps the route and secret in runner.sqlite', async () =
     const db = new Database(join(dataDir, 'runner.sqlite'), { readonly: true })
     try {
       assert.deepEqual(routeRows(db), [
-        { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 },
+        { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
       ])
       assert.equal(storedSecret(db), 'sk-route-secret')
     } finally {
@@ -1825,4 +1848,723 @@ test('a fresh directory keeps the route and secret in runner.sqlite', async () =
     if (!closed) await running.close()
     rmSync(dataDir, { recursive: true, force: true })
   }
+})
+
+const runNodeA = '00000000-0000-4000-8000-0000000000a1'
+const runNodeB = '00000000-0000-4000-8000-0000000000a2'
+const runNodeC = '00000000-0000-4000-8000-0000000000a3'
+const runCritic = '00000000-0000-4000-8000-0000000000c1'
+const runItem = '00000000-0000-4000-8000-0000000000c2'
+
+function runFixture(fetchImpl: typeof fetch) {
+  const db = new Database(':memory:')
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-run-'))
+  const runs = createRunStore(db)
+  const app = createApp({
+    store: createGraphStore(db),
+    origin,
+    registry: loadPacks(),
+    blobs: createBlobStore(db, dataDir),
+    tierRoutes: createTierRouteStore(db),
+    runs,
+    fetchImpl,
+  })
+  return {
+    db,
+    app,
+    dataDir,
+    runs,
+    close() {
+      rmSync(dataDir, { recursive: true, force: true })
+    },
+  }
+}
+
+function runNode(id: string, instruction: string, kind = 'lore') {
+  return {
+    id,
+    typeId: 'game.text',
+    position: { x: 0, y: 0 },
+    config: { kind, instruction },
+  }
+}
+
+function chatResponse(content: unknown, usage: Record<string, unknown> = {}) {
+  return new Response(JSON.stringify({ choices: [{ message: { content } }], usage }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+type StatusFrame = {
+  runId: string
+  executionId: string
+  graphNodeId: string
+  status: string
+  delta: null
+  artifacts: {
+    sha256: string
+    mediaType: string
+    byteLength: number
+    meta: { kind: string; canonChecked: string }
+  }[]
+  tokenIn: number | null
+  tokenOut: number | null
+}
+
+function eventsFrom(text: string): StatusFrame[] {
+  return text
+    .split('\n\n')
+    .map((block) => block.trim())
+    .filter((block) => block.length > 0)
+    .map((block) => {
+      const lines = block.split('\n')
+      const eventAt = lines.findIndex((line) => line.startsWith('event:'))
+      const dataAt = lines.findIndex((line) => line.startsWith('data:'))
+      assert.ok(eventAt >= 0, block)
+      assert.ok(dataAt > eventAt, block)
+      assert.equal(lines[eventAt], 'event: status')
+      return JSON.parse((lines[dataAt] ?? '').slice('data:'.length).trim()) as StatusFrame
+    })
+}
+
+async function readEvents(response: Response) {
+  return eventsFrom(await response.text())
+}
+
+async function waitUntil(check: () => boolean) {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  assert.equal(check(), true)
+}
+
+test('a missing run store refuses start and creates no run table', async () => {
+  const { db, app } = runnerApp()
+  const response = await postCommand(app, graphCommands.startRun.path, {
+    graphId: '00000000-0000-4000-8000-0000000000aa',
+    bibleVersionId: null,
+    exemplarSha256s: [],
+  })
+  assert.equal(response.status, 404)
+  assert.deepEqual(await response.json(), { error: { code: 'not-found', message: 'Not found.' } })
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all() as { name: string }[]
+  assert.equal(
+    tables.some((table) => table.name === 'runs' || table.name === 'executions' || table.name === 'record_entries'),
+    false,
+  )
+})
+
+test('unknown pins and a critic gate mint no run', async () => {
+  const calls: string[] = []
+  const fixture = runFixture(async (input) => {
+    calls.push(String(input))
+    return chatResponse('no')
+  })
+  try {
+    const missing = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: '00000000-0000-4000-8000-000000000099',
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    assert.equal(missing.status, 404)
+    assert.equal(((await missing.json()) as { error: { code: string } }).error.code, 'not-found')
+    const saved = (await (await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write')], edges: [] })).json()) as GraphDocument
+    const bible = (await (await postBible(fixture.app, { label: 'Lore', text: 'BIBLE-DO-NOT-STORE' })).json()) as BibleVersion
+    const badBible = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: '00000000-0000-4000-8000-000000000098',
+      exemplarSha256s: [],
+    })
+    assert.equal(badBible.status, 404)
+    const badExemplar = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: bible.id,
+      exemplarSha256s: ['ab'.repeat(32)],
+    })
+    assert.equal(badExemplar.status, 404)
+    const emptyCritic = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: runCritic,
+            typeId: 'core.critic-text',
+            position: { x: 0, y: 0 },
+            config: { checklist: [], targetNodeId: '', bound: 0 },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const checklist = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: emptyCritic.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    assert.equal(checklist.status, 400)
+    assert.deepEqual(await checklist.json(), {
+      error: { code: 'checklist-missing', message: 'Checklist needs an item.', nodeId: runCritic },
+    })
+    const missingBound = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: runCritic,
+            typeId: 'core.critic-text',
+            position: { x: 0, y: 0 },
+            config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: '' },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const bound = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: missingBound.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    assert.equal(bound.status, 400)
+    assert.deepEqual(await bound.json(), {
+      error: { code: 'bound-missing', message: 'Retry bound is missing.', nodeId: runCritic },
+    })
+    assert.equal(fixture.runs.count(), 0)
+    assert.deepEqual(calls, [])
+    const both = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: runNodeA,
+            typeId: 'core.critic-text',
+            position: { x: 0, y: 0 },
+            config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: '', bound: 1 },
+          },
+          {
+            id: runCritic,
+            typeId: 'core.critic-text',
+            position: { x: 1, y: 0 },
+            config: { checklist: [], targetNodeId: '' },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const firstOffender = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: both.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    assert.deepEqual(await firstOffender.json(), {
+      error: { code: 'checklist-missing', message: 'Checklist needs an item.', nodeId: runCritic },
+    })
+    assert.equal(fixture.runs.count(), 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a saved text node runs locally, keeps the snapshot, and omits secrets from the record', async () => {
+  const calls: { url: string; body: string; headers: string }[] = []
+  const lines: string[] = []
+  const methods = ['log', 'info', 'debug', 'warn', 'error'] as const
+  const originals = methods.map((method) => console[method])
+  for (const method of methods) {
+    console[method] = ((...args: unknown[]) => {
+      lines.push(args.map((item) => String(item)).join(' '))
+    }) as typeof console.log
+  }
+  const fixture = runFixture(async (input, init) => {
+    calls.push({ url: String(input), body: String(init?.body), headers: JSON.stringify(init?.headers) })
+    return chatResponse('Dear board', { prompt_tokens: 3, completion_tokens: 5, cost: 4 })
+  })
+  try {
+    const bible = (await (await postBible(fixture.app, { label: 'Lore', text: 'BIBLE-DO-NOT-STORE' })).json()) as BibleVersion
+    const png = (await (await postExemplar(fixture.app, pngBytes('shot'))).json()) as ExemplarRef
+    const alpha = (await (await postExemplar(fixture.app, Buffer.from('alpha exemplar', 'utf8'))).json()) as ExemplarRef
+    const hashes = [png.sha256, alpha.sha256]
+    const sorted = [...hashes].sort()
+    const order = hashes[0] === sorted[0] ? [hashes[1] ?? '', hashes[0] ?? ''] : hashes
+    assert.notDeepEqual(order, sorted)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          model: '  llama  ',
+          concurrency: 2,
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    assert.equal((await postCommand(fixture.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-DO-NOT-LOG' })).status, 200)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          runNode(runNodeA, 'PROMPT-DO-NOT-STORE', 'corporate-letter'),
+          {
+            id: runCritic,
+            typeId: 'core.critic-text',
+            position: { x: 4, y: 4 },
+            config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: '', bound: 0 },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: bible.id,
+      exemplarSha256s: order,
+    })
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    assert.match(runId, uuid)
+    await waitUntil(() => fixture.runs.settled(runId))
+    const events = await readEvents(await fixture.app.request(`/runs/${runId}/events`))
+    assert.deepEqual(events.map((event) => event.status), ['queued', 'running', 'completed'])
+    assert.equal(events[0]?.delta, null)
+    assert.deepEqual(events[0]?.artifacts, [])
+    assert.equal(events[1]?.tokenIn, null)
+    assert.equal(events[1]?.tokenOut, null)
+    assert.equal(events[2]?.tokenIn, 3)
+    assert.equal(events[2]?.tokenOut, 5)
+    const artifact = events[2]?.artifacts[0]
+    assert.ok(artifact)
+    assert.equal(artifact.mediaType, textMediaType)
+    assert.equal(artifact.meta.kind, 'corporate-letter')
+    assert.equal(artifact.meta.canonChecked, 'yes')
+    assert.equal(await (await fixture.app.request(`/blobs/${artifact.sha256}`)).text(), 'Dear board')
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.equal(listed.exemplars.some((item) => item.sha256 === artifact.sha256), false)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]?.url, 'http://127.0.0.1:11434/v1/chat/completions')
+    assert.equal(calls[0]?.url.includes('openrouter.ai'), false)
+    assert.equal(calls[0]?.headers.includes('Authorization'), false)
+    assert.equal(calls[0]?.headers.includes('sk-DO-NOT-LOG'), false)
+    const payload = JSON.parse(calls[0]?.body ?? '{}') as { model: string; messages: { content: string }[] }
+    assert.equal(payload.model, 'llama')
+    assert.equal(payload.messages[0]?.content, 'PROMPT-DO-NOT-STORE\n\nBIBLE-DO-NOT-STORE\n\nalpha exemplar')
+    assert.equal(payload.messages[0]?.content.includes('shot'), false)
+    assert.equal(payload.messages[0]?.content.includes(png.sha256), false)
+    const records = fixture.runs.records(runId)
+    assert.deepEqual(records.map((entry) => entry.kind), ['pin', 'node-started', 'model-call', 'node-finished'])
+    assert.deepEqual(records.map((entry) => entry.seq), [1, 2, 3, 4])
+    assert.equal(records[0]?.bibleVersionId, bible.id)
+    assert.deepEqual(records[0]?.exemplarSha256s, order)
+    assert.equal(records[0]?.executionId, null)
+    assert.deepEqual(records[1]?.sha256s, [])
+    assert.deepEqual(records[2]?.sha256s, [artifact.sha256])
+    assert.equal(records[2]?.amount, '0')
+    assert.equal(records[2]?.currency, null)
+    assert.equal(records[2]?.mode, 'local')
+    assert.equal(records[2]?.tier, 'text')
+    assert.deepEqual(records[3]?.sha256s, [artifact.sha256])
+    for (const entry of records) assert.match(entry.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+    assert.deepEqual(fixture.runs.records(runId), records)
+    const rawRecords = JSON.stringify(records)
+    for (const secret of ['PROMPT-DO-NOT-STORE', 'BIBLE-DO-NOT-STORE', 'alpha exemplar', 'sk-DO-NOT-LOG']) {
+      assert.equal(rawRecords.includes(secret), false, secret)
+      assert.equal(lines.some((line) => line.includes(secret)), false, secret)
+    }
+    const storedSnapshot = fixture.runs.snapshot(runId) as {
+      routes: { tier: string; model: string | null; concurrency: number | null }[]
+      criticBounds: { nodeId: string; bound: number }[]
+    }
+    const textRoute = storedSnapshot.routes.find((route) => route.tier === 'text')
+    assert.equal(textRoute?.model, 'llama')
+    assert.equal(textRoute?.concurrency, 2)
+    assert.deepEqual(storedSnapshot.criticBounds, [{ nodeId: runCritic, bound: 0 }])
+    const snapshot = JSON.stringify(storedSnapshot)
+    assert.equal(snapshot.includes('PROMPT-DO-NOT-STORE'), true)
+    assert.equal(snapshot.includes('BIBLE-DO-NOT-STORE'), false)
+    assert.equal(snapshot.includes('sk-DO-NOT-LOG'), false)
+    assert.ok(snapshot.indexOf(order[0] ?? '') < snapshot.indexOf(order[1] ?? ''))
+    const executions = fixture.runs.executions(runId)
+    assert.equal(executions.length, 2)
+    assert.equal(executions.find((item) => item.graphNodeId === runCritic)?.status, 'idle')
+    assert.equal(executions.every((item) => uuid.test(item.id)), true)
+    const changed = await post(fixture.app, {
+      ...saved,
+      nodes: [runNode(runNodeA, 'LATER-INSTRUCTION', 'corporate-letter'), saved.nodes[1]],
+    })
+    assert.equal(changed.status, 200)
+    assert.equal(JSON.stringify(fixture.runs.snapshot(runId)), snapshot)
+  } finally {
+    methods.forEach((method, index) => {
+      console[method] = originals[index] as typeof console.log
+    })
+    fixture.close()
+  }
+})
+
+test('local text waits on its own limit, and a connected node waits on the upstream ref', async () => {
+  const pending: (() => void)[] = []
+  const bodies: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    bodies.push(String(init?.body))
+    await new Promise<void>((resolve) => pending.push(resolve))
+    const index = bodies.length - 1
+    return chatResponse(index === 0 ? 'UPSTREAM' : 'NEXT', { prompt_tokens: 1, completion_tokens: 1 })
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1/',
+          model: '   ',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'one'), runNode(runNodeB, 'two')],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000000e1',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: runNodeB,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => bodies.length === 1)
+    assert.equal(JSON.parse(bodies[0] ?? '{}').model, 'local')
+    assert.equal(bodies[0]?.includes('UPSTREAM'), false)
+    const response = await fixture.app.request(`/runs/${runId}/events`)
+    const reading = response.text()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(
+      fixture.runs.events(runId).some((event) => event.status === 'completed'),
+      false,
+    )
+    pending[0]?.()
+    await waitUntil(() => bodies.length === 2)
+    assert.equal(JSON.parse(bodies[1] ?? '{}').messages[0].content.includes('UPSTREAM'), true)
+    pending[1]?.()
+    await waitUntil(() => fixture.runs.settled(runId))
+    const events = eventsFrom(await reading)
+    assert.ok(events.some((event) => event.status === 'completed'))
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runNodeB).map((event) => event.status),
+      ['queued', 'running', 'completed'],
+    )
+    assert.equal(
+      events.find((event) => event.graphNodeId === runNodeA && event.status === 'completed')?.artifacts[0]?.meta.canonChecked,
+      'no',
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a failed upstream leaves the downstream queued and the sibling completed', async () => {
+  const calls: string[] = []
+  const live = runFixture(async (input) => {
+    calls.push(String(input))
+    if (calls.length === 1) return new Response(JSON.stringify({ choices: [{ message: { content: { bad: true } } }] }), { status: 200 })
+    return chatResponse('kept')
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(live.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 2,
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(live.app, graphCommands.setTierRoute.path, {
+          tier: 'vision',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(live.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'bad'), runNode(runNodeB, 'sibling'), runNode(runNodeC, 'down')],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000000e2',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: runNodeC,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await postCommand(live.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => live.runs.settled(runId))
+    assert.equal(calls.length, 2)
+    const events = await readEvents(await live.app.request(`/runs/${runId}/events`))
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runNodeA).map((event) => event.status),
+      ['queued', 'running', 'failed'],
+    )
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runNodeB).map((event) => event.status),
+      ['queued', 'running', 'completed'],
+    )
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runNodeC).map((event) => event.status),
+      ['queued'],
+    )
+    assert.equal(events.find((event) => event.graphNodeId === runNodeA && event.status === 'failed')?.artifacts.length, 0)
+    assert.equal(live.runs.executions(runId).find((item) => item.graphNodeId === runNodeC)?.status, 'queued')
+    assert.equal(live.runs.executions(runId).find((item) => item.graphNodeId === runNodeB)?.status, 'completed')
+  } finally {
+    live.close()
+  }
+})
+
+test('an unset route and a missing credential open no socket', async () => {
+  const calls: string[] = []
+  const fixture = runFixture(async (input) => {
+    calls.push(String(input))
+    return chatResponse('no')
+  })
+  try {
+    const unsetGraph = (await (await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write')], edges: [] })).json()) as GraphDocument
+    const unset = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: unsetGraph.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const unsetId = ((await unset.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(unsetId))
+    const unsetEvents = await readEvents(await fixture.app.request(`/runs/${unsetId}/events`))
+    assert.deepEqual(unsetEvents.map((event) => event.status), ['queued', 'running', 'failed'])
+    assert.equal(unsetEvents.at(-1)?.artifacts.length, 0)
+    assert.equal(fixture.runs.records(unsetId).some((entry) => entry.kind === 'model-call'), false)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'openrouter',
+          target: 'author/model',
+        })
+      ).status,
+      200,
+    )
+    const hostedGraph = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'PROMPT-DO-NOT-STORE')], edges: [] })
+    ).json()) as GraphDocument
+    const hosted = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: hostedGraph.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const hostedId = ((await hosted.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(hostedId))
+    const hostedEvents = await readEvents(await fixture.app.request(`/runs/${hostedId}/events`))
+    assert.equal(hostedEvents.at(-1)?.status, 'failed')
+    assert.equal(hostedEvents.at(-1)?.artifacts.length, 0)
+    assert.deepEqual(calls, [])
+    assert.equal(JSON.stringify(fixture.runs.records(hostedId)).includes('PROMPT-DO-NOT-STORE'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('OpenRouter does not take a local permit and records the hosted amount', async () => {
+  const pending: (() => void)[] = []
+  const seen: { url: string; authorization: string; model: string }[] = []
+  const fixture = runFixture(async (input, init) => {
+    const headers = init?.headers as Record<string, string>
+    const body = JSON.parse(String(init?.body)) as { model: string }
+    seen.push({ url: String(input), authorization: headers.Authorization ?? '', model: body.model })
+    await new Promise<void>((resolve) => pending.push(resolve))
+    return chatResponse('Noted', { prompt_tokens: 8, completion_tokens: 2, cost: 0.5 })
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'openrouter',
+          target: 'author/model',
+          model: 'ignored',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'vision',
+          mode: 'local',
+          target: 'http://127.0.0.1:8/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    assert.equal((await postCommand(fixture.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-hosted' })).status, 200)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'one'), runNode(runNodeB, 'two')], edges: [] })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => seen.length === 2)
+    assert.equal(seen.every((call) => call.url === 'https://openrouter.ai/api/v1/chat/completions'), true)
+    assert.equal(seen.every((call) => call.authorization === 'Bearer sk-hosted'), true)
+    assert.equal(seen.every((call) => call.model === 'author/model'), true)
+    pending[0]?.()
+    pending[1]?.()
+    await waitUntil(() => fixture.runs.settled(runId))
+    const call = fixture.runs.records(runId).find((entry) => entry.kind === 'model-call')
+    assert.equal(call?.amount, '0.5')
+    assert.equal(call?.currency, null)
+    assert.equal(call?.mode, 'openrouter')
+    assert.equal(call?.tier, 'text')
+    assert.equal(call?.tokenIn, 8)
+    assert.equal(call?.tokenOut, 2)
+    assert.equal(JSON.stringify(fixture.runs.records(runId)).includes('sk-hosted'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('two local text calls start together when the text limit is 2 and the image limit is 1', async () => {
+  const pending: (() => void)[] = []
+  const fixture = runFixture(async () => {
+    await new Promise<void>((resolve) => pending.push(resolve))
+    return chatResponse('ok')
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 2,
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          concurrency: 1,
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'one'), runNode(runNodeB, 'two')], edges: [] })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => pending.length === 2)
+    pending[0]?.()
+    pending[1]?.()
+    await waitUntil(() => fixture.runs.settled(runId))
+  } finally {
+    fixture.close()
+  }
+})
+
+test('existing tier rows gain local or null in the model column', () => {
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE tier_routes (
+    tier TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    target TEXT NOT NULL,
+    concurrency INTEGER
+  )`)
+  db.prepare('INSERT INTO tier_routes (tier, mode, target, concurrency) VALUES (?, ?, ?, ?)').run(
+    'text',
+    'local',
+    'http://127.0.0.1:9/v1',
+    1,
+  )
+  db.prepare('INSERT INTO tier_routes (tier, mode, target, concurrency) VALUES (?, ?, ?, ?)').run(
+    'vision',
+    'openrouter',
+    'author/model',
+    null,
+  )
+  createTierRouteStore(db)
+  assert.deepEqual(routeRows(db), [
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1, model: 'local' },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
+  ])
 })

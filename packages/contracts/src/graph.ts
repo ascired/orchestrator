@@ -14,6 +14,9 @@ export const errorCodes = {
   checksumMismatch: 'checksum-mismatch',
   invalidRoute: 'invalid-route',
   invalidCredential: 'invalid-credential',
+  checklistMissing: 'checklist-missing',
+  boundMissing: 'bound-missing',
+  credentialMissing: 'credential-missing',
 } as const
 
 export const textMediaType = 'text/plain; charset=utf-8'
@@ -107,6 +110,7 @@ export const errorBodySchema = z
       .object({
         code: z.string().min(1),
         message: z.string().min(1),
+        nodeId: lowercaseUuid.optional(),
       })
       .strict(),
   })
@@ -159,6 +163,7 @@ export const tierRouteSetSchema = z
     mode: z.enum(['local', 'openrouter']),
     target: z.string(),
     concurrency: z.number().nullable().optional(),
+    model: z.string().optional(),
   })
   .strict()
 
@@ -168,6 +173,7 @@ export const tierRouteSchema = z
     mode: z.enum(['local', 'openrouter']),
     target: z.string().min(1),
     concurrency: z.number().int().min(1).nullable(),
+    model: z.string().nullable(),
   })
   .strict()
 
@@ -190,6 +196,80 @@ export const credentialPresenceSchema = z
   })
   .strict()
 
+export const executionStatuses = [
+  'idle',
+  'queued',
+  'running',
+  'validating',
+  'retrying',
+  'cached',
+  'waiting for approval',
+  'needs decision',
+  'completed',
+  'failed',
+] as const
+
+export const executionStatusSchema = z.enum(executionStatuses)
+
+export const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
+
+export const artifactMetaSchema = z
+  .object({
+    kind: z.enum(textKinds),
+    canonChecked: z.enum(['yes', 'no']),
+  })
+  .strict()
+
+export const artifactRefSchema = z
+  .object({
+    sha256: sha256Hex,
+    mediaType: z.literal(textMediaType),
+    byteLength: z.number().int().nonnegative(),
+    meta: artifactMetaSchema,
+  })
+  .strict()
+
+export const gatewayPartSchema = z.union([
+  z.object({ text: z.string() }).strict(),
+  z.object({ sha256: sha256Hex }).strict(),
+])
+
+export const gatewayRequestSchema = z
+  .object({
+    tier: z.literal('text'),
+    bibleSha256: sha256Hex.nullable(),
+    exemplarSha256s: z.array(sha256Hex),
+    parts: z.array(gatewayPartSchema),
+  })
+  .strict()
+
+export const startRunBodySchema = z
+  .object({
+    graphId: lowercaseUuid,
+    bibleVersionId: lowercaseUuid.nullable(),
+    exemplarSha256s: z.array(sha256Hex),
+  })
+  .strict()
+
+export const startRunResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+  })
+  .strict()
+
+export const statusEventSchema = z
+  .object({
+    runId: lowercaseUuid,
+    executionId: lowercaseUuid,
+    graphNodeId: lowercaseUuid,
+    status: executionStatusSchema,
+    delta: z.null(),
+    artifacts: z.array(artifactRefSchema),
+    tokenIn: z.number().int().nullable(),
+    tokenOut: z.number().int().nullable(),
+  })
+  .strict()
+
 export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
@@ -204,18 +284,25 @@ export const graphCommands = {
   listTierRoutes: { method: 'GET', path: '/tier-routes' },
   setOpenRouterCredential: { method: 'POST', path: '/openrouter-credential' },
   clearOpenRouterCredential: { method: 'POST', path: '/openrouter-credential/clear' },
+  startRun: { method: 'POST', path: '/runs' },
+  subscribeRun: { method: 'GET', path: '/runs/:runId/events' },
 } as const
 
 export function openGraphPath(id: string): string {
   return graphCommands.openGraph.path.replace(':id', encodeURIComponent(id))
 }
 
+export function runEventsPath(runId: string): string {
+  return graphCommands.subscribeRun.path.replace(':runId', encodeURIComponent(runId))
+}
+
 export function blobPath(sha256: string): string {
   return graphCommands.readBlob.path.replace(':sha256', encodeURIComponent(sha256))
 }
 
-export function errorBody(code: string, message: string): ErrorBody {
-  return errorBodySchema.parse({ error: { code, message } })
+export function errorBody(code: string, message: string, nodeId?: string): ErrorBody {
+  const error = nodeId === undefined ? { code, message } : { code, message, nodeId }
+  return errorBodySchema.parse({ error })
 }
 
 export type GraphNode = z.infer<typeof graphNodeSchema>
@@ -238,6 +325,29 @@ export type TierRoute = z.infer<typeof tierRouteSchema>
 export type TierRouteList = z.infer<typeof tierRouteListSchema>
 export type OpenRouterCredential = z.infer<typeof openRouterCredentialSchema>
 export type CredentialPresence = z.infer<typeof credentialPresenceSchema>
+export type ExecutionStatus = z.infer<typeof executionStatusSchema>
+export type ArtifactRef = z.infer<typeof artifactRefSchema>
+export type GatewayPart = z.infer<typeof gatewayPartSchema>
+export type GatewayRequest = z.infer<typeof gatewayRequestSchema>
+export type StartRunBody = z.infer<typeof startRunBodySchema>
+export type StartRunResult = z.infer<typeof startRunResultSchema>
+export type StatusEvent = z.infer<typeof statusEventSchema>
+
+export type GatewayText = {
+  text: string
+  sha256: string
+  byteLength: number
+}
+
+export type ExecutionContext = {
+  config: Record<string, unknown>
+  inputs: ArtifactRef[]
+  bible: { sha256: string } | null
+  exemplars: { sha256: string }[]
+  misses: readonly []
+  readBlob: (sha256: string) => Uint8Array | Promise<Uint8Array>
+  callGateway: (request: GatewayRequest) => Promise<GatewayText>
+}
 
 const dataEdgeMessage = 'That output does not match the next input.'
 const criticTargetMessage = 'That critic cannot target that node.'

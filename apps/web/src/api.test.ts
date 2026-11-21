@@ -159,12 +159,12 @@ test('tier routes and the credential use the command table and hide the secret',
     const url = String(input)
     if (init?.method === 'GET' && url.endsWith(graphCommands.listTierRoutes.path)) {
       return jsonResponse(200, {
-        routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1 }],
+        routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
         credentialPresent: false,
       })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.setTierRoute.path)) {
-      return jsonResponse(200, { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null })
+      return jsonResponse(200, { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.setOpenRouterCredential.path)) {
       return jsonResponse(200, { credentialPresent: true })
@@ -195,6 +195,72 @@ test('tier routes and the credential use the command table and hide the secret',
   assert.deepEqual(await client.clearOpenRouterCredential(), { credentialPresent: false })
   assert.equal(calls[4]?.url, `http://127.0.0.1:8787${graphCommands.clearOpenRouterCredential.path}`)
   assert.equal(calls[4]?.method, graphCommands.clearOpenRouterCredential.method)
+})
+
+test('start and subscribe use the command table and carry nodeId', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const graphId = '00000000-0000-4000-8000-0000000000aa'
+  const nodeId = '00000000-0000-4000-8000-0000000000c1'
+  const sha = 'ab'.repeat(32)
+  const event = {
+    runId,
+    executionId: '00000000-0000-4000-8000-0000000000f2',
+    graphNodeId: nodeId,
+    status: 'completed',
+    delta: null,
+    artifacts: [
+      {
+        sha256: 'cd'.repeat(32),
+        mediaType: textMediaType,
+        byteLength: 4,
+        meta: { kind: 'lore', canonChecked: 'no' },
+      },
+    ],
+    tokenIn: 2,
+    tokenOut: null,
+  }
+  const calls: { url: string; method: string | undefined; body: unknown }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: init?.body })
+    if (init?.method === 'POST') return jsonResponse(200, { runId })
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: status\ndata: ${JSON.stringify(event)}\n\n`))
+        controller.close()
+      },
+    })
+    return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const order = ['ff'.repeat(32), sha]
+  const started = await client.startRun({ graphId, bibleVersionId: null, exemplarSha256s: order })
+  assert.equal(started.runId, runId)
+  assert.equal(calls[0]?.method, graphCommands.startRun.method)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${graphCommands.startRun.path}`)
+  assert.deepEqual(JSON.parse(String(calls[0]?.body)).exemplarSha256s, order)
+  const seen: { current: { status: string; tokenOut: number | null } | null } = { current: null }
+  client.subscribeRun(runId, (item) => {
+    seen.current = item
+  })
+  for (let attempt = 0; attempt < 20 && seen.current === null; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  assert.equal(seen.current?.status, 'completed')
+  assert.equal(seen.current?.tokenOut, null)
+  assert.equal(calls[1]?.method, graphCommands.subscribeRun.method)
+  assert.equal(calls[1]?.url, `http://127.0.0.1:8787/runs/${runId}/events`)
+  const refused = createRunnerClient(async () =>
+    jsonResponse(400, { error: { code: 'bound-missing', message: 'Retry bound is missing.', nodeId } }),
+  )
+  await assert.rejects(
+    refused.startRun({ graphId, bibleVersionId: null, exemplarSha256s: [] }),
+    (error: unknown) => {
+      assert.ok(error instanceof GraphRequestError)
+      assert.equal(error.code, 'bound-missing')
+      assert.equal(error.message, 'Retry bound is missing.')
+      assert.equal(error.nodeId, nodeId)
+      return true
+    },
+  )
 })
 
 test('a failed list rejects', async () => {

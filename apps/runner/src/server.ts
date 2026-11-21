@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
-import { createRegistry, registerKernel, type Registry } from '@orchestrator/core'
-import { register as registerGamePack } from '@orchestrator/pack-game'
+import { createGateway, registerKernel, runTextNodes, createRegistry, type Registry, type TextRoute } from '@orchestrator/core'
+import { register as registerGamePack, runGameText } from '@orchestrator/pack-game'
 import {
   bibleVersionStoreSchema,
   errorBody,
@@ -15,8 +16,16 @@ import {
   openRouterCredentialSchema,
   refusedCriticTarget,
   refusedDataEdge,
+  startRunBodySchema,
+  startRunResultSchema,
+  statusEventSchema,
+  textMediaType,
   tierRouteListSchema,
   tierRouteSetSchema,
+  type ArtifactRef,
+  type GraphDocument,
+  type GraphNode,
+  type StatusEvent,
   type TierRoute,
   type TierRouteSet,
 } from '@orchestrator/contracts'
@@ -25,6 +34,7 @@ import { cors } from 'hono/cors'
 import Database from 'better-sqlite3'
 import { BlobStoreError, createBlobStore, type BlobStore } from './blobs.ts'
 import { createGraphStore, type GraphStore } from './graphs.ts'
+import { createRunStore, type RunStore } from './runs.ts'
 import { createTierRouteStore, type TierRouteStore } from './tier-routes.ts'
 
 export type RunnerConfig = {
@@ -57,6 +67,8 @@ export function createApp(options: {
   registry: Registry
   blobs?: BlobStore
   tierRoutes?: TierRouteStore
+  runs?: RunStore
+  fetchImpl?: typeof fetch
 }): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
@@ -272,6 +284,93 @@ export function createApp(options: {
     }
   })
 
+  app.on(graphCommands.startRun.method, graphCommands.startRun.path, async (c) => {
+    const runs = options.runs
+    const blobs = options.blobs
+    const tierRoutes = options.tierRoutes
+    if (!runs || !blobs || !tierRoutes) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = startRunBodySchema.safeParse(body)
+    if (!parsed.success) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const document = options.store.open(parsed.data.graphId)
+    if (!document) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    let bibleSha256: string | null = null
+    if (parsed.data.bibleVersionId !== null) {
+      const version = blobs.bible(parsed.data.bibleVersionId)
+      if (!version) return c.json(errorBody(errorCodes.notFound, 'No bible with that id.'), 404)
+      bibleSha256 = version.sha256
+    }
+    const pinned: { sha256: string; mediaType: string }[] = []
+    for (const hash of parsed.data.exemplarSha256s) {
+      const exemplar = blobs.exemplar(hash)
+      if (!exemplar) return c.json(errorBody(errorCodes.notFound, 'No exemplar with that id.'), 404)
+      pinned.push(exemplar)
+    }
+    const refusal = criticRefusal(document.nodes, options.registry)
+    if (refusal) return c.json(errorBody(refusal.code, refusal.message, refusal.nodeId), 400)
+    const routes = tierRoutes.list()
+    const runId = randomUUID().toLowerCase()
+    const executions = document.nodes.map((node) => ({
+      id: randomUUID().toLowerCase(),
+      graphNodeId: node.id,
+      status: node.typeId === 'game.text' ? 'queued' : 'idle',
+    }))
+    const exemplarSha256s = [...parsed.data.exemplarSha256s]
+    try {
+      runs.create({
+        id: runId,
+        graphId: document.id,
+        snapshot: {
+          document,
+          bibleVersionId: parsed.data.bibleVersionId,
+          exemplarSha256s,
+          routes,
+          criticBounds: criticBounds(document.nodes, options.registry),
+        },
+        executions,
+        bibleVersionId: parsed.data.bibleVersionId,
+        exemplarSha256s,
+        at: new Date().toISOString(),
+      })
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    for (const execution of executions) {
+      if (execution.status !== 'queued') continue
+      runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, 'queued', null, null, null))
+    }
+    const textRoute = routes.find((route) => route.tier === 'text') ?? null
+    void launchTextRun({
+      runId,
+      document,
+      executions,
+      bibleSha256,
+      textExemplars: pinned.filter((item) => item.mediaType === textMediaType).map((item) => item.sha256),
+      textRoute,
+      runs,
+      blobs,
+      tierRoutes,
+      registry: options.registry,
+      fetchImpl: options.fetchImpl ?? fetch,
+    }).catch(() => {
+      runs.settle(runId)
+    })
+    return c.json(startRunResultSchema.parse({ runId }))
+  })
+
+  app.on(graphCommands.subscribeRun.method, graphCommands.subscribeRun.path, (c) => {
+    const runs = options.runs
+    if (!runs) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    const runId = c.req.param('runId') ?? ''
+    if (!runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    return eventStream(runs, runId)
+  })
+
   app.notFound((c) => c.json(errorBody(errorCodes.notFound, 'Not found.'), 404))
 
   return app
@@ -302,6 +401,7 @@ export async function start(
       registry,
       blobs: createBlobStore(db, config.dataDir),
       tierRoutes: createTierRouteStore(db),
+      runs: createRunStore(db),
     })
     server = serve({
       fetch: app.fetch,
@@ -333,14 +433,21 @@ function storedRoute(input: TierRouteSet): TierRoute | null {
   if (input.mode === 'openrouter') {
     const target = input.target.trim()
     if (target === '') return null
-    return { tier: input.tier, mode: 'openrouter', target, concurrency: null }
+    return { tier: input.tier, mode: 'openrouter', target, concurrency: null, model: null }
   }
   if (!localTarget(input.target)) return null
+  const model = localModel(input.model)
   if (input.concurrency === undefined) {
-    return { tier: input.tier, mode: 'local', target: input.target, concurrency: 1 }
+    return { tier: input.tier, mode: 'local', target: input.target, concurrency: 1, model }
   }
   if (input.concurrency === null || !Number.isInteger(input.concurrency) || input.concurrency < 1) return null
-  return { tier: input.tier, mode: 'local', target: input.target, concurrency: input.concurrency }
+  return { tier: input.tier, mode: 'local', target: input.target, concurrency: input.concurrency, model }
+}
+
+function localModel(value: string | undefined): string {
+  if (value === undefined) return 'local'
+  const trimmed = value.trim()
+  return trimmed === '' ? 'local' : trimmed
 }
 
 function localTarget(value: string): boolean {
@@ -426,6 +533,252 @@ function waitUntilListening(server: ServerType): Promise<void> {
     server.once('listening', () => resolve())
     server.once('error', (error: unknown) => reject(error))
   })
+}
+
+function criticRefusal(
+  nodes: readonly GraphNode[],
+  registry: Registry,
+): { code: string; message: string; nodeId: string } | null {
+  const types = new Map(registry.list().map((entry) => [entry.typeId, entry]))
+  for (const node of nodes) {
+    const type = types.get(node.typeId)
+    if (!type || type.targetMediaType === null) continue
+    const checklist = node.config.checklist
+    if (!Array.isArray(checklist) || checklist.length === 0) {
+      return { code: errorCodes.checklistMissing, message: 'Checklist needs an item.', nodeId: node.id }
+    }
+    if (!Object.hasOwn(node.config, 'bound') || typeof node.config.bound !== 'number') {
+      return { code: errorCodes.boundMissing, message: 'Retry bound is missing.', nodeId: node.id }
+    }
+  }
+  return null
+}
+
+function criticBounds(nodes: readonly GraphNode[], registry: Registry): { nodeId: string; bound: number }[] {
+  const types = new Map(registry.list().map((entry) => [entry.typeId, entry]))
+  const bounds: { nodeId: string; bound: number }[] = []
+  for (const node of nodes) {
+    const type = types.get(node.typeId)
+    if (!type || type.targetMediaType === null) continue
+    if (typeof node.config.bound === 'number') bounds.push({ nodeId: node.id, bound: node.config.bound })
+  }
+  return bounds
+}
+
+function statusEvent(
+  runId: string,
+  executionId: string,
+  graphNodeId: string,
+  status: StatusEvent['status'],
+  artifact: ArtifactRef | null,
+  tokenIn: number | null,
+  tokenOut: number | null,
+): StatusEvent {
+  return statusEventSchema.parse({
+    runId,
+    executionId,
+    graphNodeId,
+    status,
+    delta: null,
+    artifacts: artifact ? [artifact] : [],
+    tokenIn,
+    tokenOut,
+  })
+}
+
+function eventStream(runs: RunStore, runId: string): Response {
+  const encoder = new TextEncoder()
+  let unsubscribe = () => {}
+  let unlisten = () => {}
+  let closed = false
+  const stream = new ReadableStream({
+    start(controller) {
+      const close = () => {
+        if (closed) return
+        closed = true
+        unsubscribe()
+        unlisten()
+        try {
+          controller.close()
+        } catch {
+          closed = true
+        }
+      }
+      const send = (event: StatusEvent) => {
+        if (closed) return
+        controller.enqueue(encoder.encode(`event: status\ndata: ${JSON.stringify(event)}\n\n`))
+      }
+      for (const event of runs.events(runId)) send(event)
+      if (runs.settled(runId)) {
+        close()
+        return
+      }
+      unsubscribe = runs.subscribe(runId, send)
+      unlisten = runs.onSettled(runId, close)
+    },
+    cancel() {
+      closed = true
+      unsubscribe()
+      unlisten()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+  })
+}
+
+function launchTextRun(input: {
+  runId: string
+  document: GraphDocument
+  executions: { id: string; graphNodeId: string; status: string }[]
+  bibleSha256: string | null
+  textExemplars: string[]
+  textRoute: TierRoute | null
+  runs: RunStore
+  blobs: BlobStore
+  tierRoutes: TierRouteStore
+  registry: Registry
+  fetchImpl: typeof fetch
+}): Promise<void> {
+  const executionByNode = new Map(input.executions.map((execution) => [execution.graphNodeId, execution.id]))
+  const route = gatewayRoute(input.textRoute)
+  const local = input.textRoute?.mode === 'local'
+  const run = async () => {
+    await runTextNodes({
+      nodes: input.document.nodes,
+      edges: input.document.edges,
+      inputPorts(typeId) {
+        const type = input.registry.list().find((entry) => entry.typeId === typeId)
+        return (type?.ports ?? [])
+          .filter((port) => port.direction === 'in')
+          .map((port) => ({ id: port.id, required: port.required }))
+      },
+      isText: (typeId) => typeId === 'game.text',
+      localLimit: local ? (input.textRoute?.concurrency ?? 1) : 1,
+      needsPermit: () => local,
+      onRunning(nodeId) {
+        const executionId = executionByNode.get(nodeId)
+        if (!executionId) return
+        input.runs.setStatus(executionId, 'running')
+        input.runs.append(input.runId, {
+          kind: 'node-started',
+          at: new Date().toISOString(),
+          executionId,
+          sha256s: [],
+        })
+        input.runs.pushEvent(input.runId, statusEvent(input.runId, executionId, nodeId, 'running', null, null, null))
+      },
+      async execute(nodeId, inputs) {
+        const node = input.document.nodes.find((item) => item.id === nodeId)
+        if (!node || !route) throw new Error('The text route is unset.')
+        const executionId = executionByNode.get(nodeId) ?? ''
+        let tokenIn: number | null = null
+        let tokenOut: number | null = null
+        const gateway = createGateway({
+          fetch: input.fetchImpl,
+          readBlob(hash) {
+            try {
+              return input.blobs.read(hash).bytes
+            } catch {
+              return null
+            }
+          },
+          writeBlob(bytes) {
+            const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+            return input.blobs.writeText(text)
+          },
+          bibleSha256: input.bibleSha256,
+          exemplarSha256s: input.textExemplars,
+          route,
+          credential: input.tierRoutes.readCredential(),
+        })
+        const ref = await runGameText({
+          config: node.config,
+          inputs,
+          bible: input.bibleSha256 === null ? null : { sha256: input.bibleSha256 },
+          exemplars: input.textExemplars.map((sha256) => ({ sha256 })),
+          misses: [],
+          readBlob(hash) {
+            return input.blobs.read(hash).bytes
+          },
+          async callGateway(request) {
+            const result = await gateway.call(request)
+            tokenIn = result.tokenIn
+            tokenOut = result.tokenOut
+            input.runs.append(input.runId, {
+              kind: 'model-call',
+              at: new Date().toISOString(),
+              executionId,
+              sha256s: [result.sha256],
+              tier: 'text',
+              mode: result.mode,
+              amount: result.amount,
+              currency: result.currency,
+              tokenIn: result.tokenIn,
+              tokenOut: result.tokenOut,
+            })
+            return { text: result.text, sha256: result.sha256, byteLength: result.byteLength }
+          },
+        })
+        const published: ArtifactRef = {
+          sha256: ref.sha256,
+          mediaType: textMediaType,
+          byteLength: ref.byteLength,
+          meta: {
+            kind: ref.meta.kind,
+            canonChecked: input.bibleSha256 === null ? 'no' : 'yes',
+          },
+        }
+        return { ref: published, tokenIn, tokenOut }
+      },
+      onCompleted(nodeId, outcome) {
+        const executionId = executionByNode.get(nodeId)
+        if (!executionId) return
+        input.runs.setStatus(executionId, 'completed')
+        input.runs.append(input.runId, {
+          kind: 'node-finished',
+          at: new Date().toISOString(),
+          executionId,
+          sha256s: [outcome.ref.sha256],
+        })
+        input.runs.pushEvent(
+          input.runId,
+          statusEvent(
+            input.runId,
+            executionId,
+            nodeId,
+            'completed',
+            outcome.ref,
+            outcome.tokenIn,
+            outcome.tokenOut,
+          ),
+        )
+      },
+      onFailed(nodeId) {
+        const executionId = executionByNode.get(nodeId)
+        if (!executionId) return
+        input.runs.setStatus(executionId, 'failed')
+        input.runs.append(input.runId, {
+          kind: 'node-finished',
+          at: new Date().toISOString(),
+          executionId,
+          sha256s: [],
+        })
+        input.runs.pushEvent(input.runId, statusEvent(input.runId, executionId, nodeId, 'failed', null, null, null))
+      },
+    })
+  }
+  return run().finally(() => {
+    input.runs.settle(input.runId)
+  })
+}
+
+function gatewayRoute(route: TierRoute | null): TextRoute {
+  if (!route) return null
+  if (route.mode === 'openrouter') return { mode: 'openrouter', model: route.target }
+  const model = route.model?.trim() ? route.model.trim() : 'local'
+  return { mode: 'local', baseUrl: route.target, model }
 }
 
 const entry = process.argv[1]

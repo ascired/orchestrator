@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry } from '@orchestrator/contracts'
+import { pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry, type StatusEvent } from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 
 GlobalRegistrator.register({ url: 'http://127.0.0.1:5173/' })
@@ -112,6 +113,8 @@ type CanvasClient = Omit<
   | 'setTierRoute'
   | 'setOpenRouterCredential'
   | 'clearOpenRouterCredential'
+  | 'startRun'
+  | 'subscribeRun'
 > & {
   nodeTypes?: GraphClient['nodeTypes']
   listBibleVersions?: GraphClient['listBibleVersions']
@@ -123,6 +126,8 @@ type CanvasClient = Omit<
   setTierRoute?: GraphClient['setTierRoute']
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
   clearOpenRouterCredential?: GraphClient['clearOpenRouterCredential']
+  startRun?: GraphClient['startRun']
+  subscribeRun?: GraphClient['subscribeRun']
 }
 
 async function render(client: CanvasClient) {
@@ -165,6 +170,16 @@ async function render(client: CanvasClient) {
       client.clearOpenRouterCredential ??
       (async () => {
         throw new Error('clear credential should not run')
+      }),
+    startRun:
+      client.startRun ??
+      (async () => {
+        throw new Error('start should not run')
+      }),
+    subscribeRun:
+      client.subscribeRun ??
+      (() => {
+        throw new Error('subscribe should not run')
       }),
   }
   const { createElement } = await import('react')
@@ -1458,12 +1473,15 @@ test('the bible control is the first tab stop and the exemplar list is before Sa
   const view = await render(quietClient())
   const stops = tabStops()
   const version = bibleSelect()
+  const start = button('Start')
   const save = button('Save')
   const file = document.querySelector('.exemplar-file')
   assert.ok(file instanceof HTMLInputElement)
   assert.equal(stops[0], version)
   assert.ok(stops.indexOf(version) < stops.indexOf(file))
-  assert.ok(stops.indexOf(file) < stops.indexOf(save))
+  assert.ok(stops.indexOf(file) < stops.indexOf(start))
+  assert.equal(stops.indexOf(save) - stops.indexOf(start), 1)
+  assert.equal(start.nextElementSibling, save)
   const list = document.querySelector('.exemplar-list')
   assert.ok(list)
   const bible = document.querySelector('.bible-control')
@@ -1709,6 +1727,7 @@ const localRoute = {
   mode: 'local' as const,
   target: 'http://127.0.0.1:11434/v1',
   concurrency: 1,
+  model: 'local',
 }
 
 function tierTarget(tier: string): HTMLInputElement {
@@ -1820,7 +1839,7 @@ test('Tab moves through the tiers, Clear credential, and the credential field', 
 })
 
 test('Enter stores a tier, Esc returns to Tier routes, and the secret is not refilled', async () => {
-  const sent: { tier: string; mode: string; target: string; concurrency?: number }[] = []
+  const sent: { tier: string; mode: string; target: string; concurrency?: number; model?: string }[] = []
   let secret = ''
   let cleared = 0
   let present = false
@@ -1832,12 +1851,12 @@ test('Enter stores a tier, Esc returns to Tier routes, and the secret is not ref
     async setTierRoute(input) {
       sent.push(input)
       if (input.tier === 'vision') {
-        return { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null }
+        return { tier: 'vision', mode: 'openrouter' as const, target: 'author/model', concurrency: null, model: null }
       }
       if (input.tier === 'image') {
-        return { tier: 'image', mode: 'local', target: input.target, concurrency: input.concurrency ?? 1 }
+        return { tier: 'image' as const, mode: 'local' as const, target: input.target, concurrency: input.concurrency ?? 1, model: 'local' }
       }
-      return { tier: 'text', mode: 'local', target: input.target, concurrency: input.concurrency ?? 1 }
+      return { tier: 'text' as const, mode: 'local' as const, target: input.target, concurrency: input.concurrency ?? 1, model: input.model ?? 'local' }
     },
     async setOpenRouterCredential(value) {
       secret = value
@@ -1858,16 +1877,19 @@ test('Enter stores a tier, Esc returns to Tier routes, and the secret is not ref
     setControlValue(tierMode('text'), 'local')
   })
   const concurrency = document.querySelector('[aria-label="text concurrency"]')
+  const model = document.querySelector('[aria-label="text model"]')
   assert.ok(concurrency instanceof HTMLInputElement)
+  assert.ok(model instanceof HTMLInputElement)
   await act(async () => {
     setInputValue(tierTarget('text'), 'http://127.0.0.1:11434/v1')
     setInputValue(concurrency, '2')
+    setInputValue(model, 'llama')
   })
   await act(async () => {
     tierTarget('text').focus()
     pressKey('Enter')
   })
-  assert.deepEqual(sent, [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 2 }])
+  assert.deepEqual(sent, [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 2, model: 'llama' }])
 
   await act(async () => {
     setControlValue(tierMode('image'), 'local')
@@ -2094,7 +2116,7 @@ test('route colors stay off the node and save omits the route', async () => {
       return {
         routes: [
           localRoute,
-          { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null },
+          { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
         ],
         credentialPresent: true,
       }
@@ -2128,5 +2150,310 @@ test('route colors stay off the node and save omits the route', async () => {
   assert.equal(raw.includes('credential'), false)
   assert.equal(raw.includes('tier'), false)
   assert.equal(document.querySelector('.tier-routes-panel')?.textContent?.includes('budget'), false)
+  await view.cleanup()
+})
+
+function statusEvent(graphNodeId: string, status: StatusEvent['status'], patch: Partial<StatusEvent> = {}): StatusEvent {
+  return {
+    runId: '00000000-0000-4000-8000-0000000000f1',
+    executionId: '00000000-0000-4000-8000-0000000000f2',
+    graphNodeId,
+    status,
+    delta: null,
+    artifacts: [],
+    tokenIn: null,
+    tokenOut: null,
+    ...patch,
+  }
+}
+
+test('Start sits before Save, refuses an unsaved graph, and shows a critic sentence without moving focus', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.start\s*\{[^}]*background:\s*var\(--accent\)/s)
+  assert.match(css, /\.start\s*\{[^}]*color:\s*var\(--accent-foreground\)/s)
+  assert.match(css, /\.start\s*\{[^}]*min-width:\s*24px/s)
+  assert.match(css, /\.start\s*\{[^}]*min-height:\s*24px/s)
+  assert.match(css, /\.node-status\[data-status="queued"\]\s*\{[^}]*color:\s*#5E6772/s)
+  assert.match(css, /\.node-status\[data-status="running"\]\s*\{[^}]*color:\s*#0E6B56/s)
+  assert.match(css, /\.node-status\[data-status="running"\]\s*\{[^}]*background:\s*#FFFFFF/s)
+  const runningRule = css.match(/\.node-status\[data-status="running"\]\s*\{[^}]*\}/s)?.[0] ?? ''
+  assert.equal(runningRule.includes('var(--accent)'), false)
+  assert.match(css, /\.node-status\[data-status="completed"\]\s*\{[^}]*color:\s*#1B1E23/s)
+  assert.match(css, /\.node-status\[data-status="failed"\]\s*\{[^}]*color:\s*var\(--danger\)/s)
+  assert.match(css, /\.node-tokens,\s*\.node-artifact\s*\{[^}]*IBM Plex Mono/s)
+  assert.match(css, /\.node-tokens,\s*\.node-artifact\s*\{[^}]*font-size:\s*13px/s)
+  assert.match(css, /\.node-tokens,\s*\.node-artifact\s*\{[^}]*#5E6772/s)
+  assert.match(css, /IBMPlexMono-Regular\.woff2/)
+  assert.equal(css.includes('Queued. The GPU is on another image.'), false)
+  let started = 0
+  const unsaved = await render({
+    ...quietClient(),
+    async startRun() {
+      started += 1
+      throw new Error('start should not run')
+    },
+  })
+  const start = button('Start')
+  start.focus()
+  await act(async () => {
+    start.click()
+  })
+  assert.equal(started, 0)
+  assert.equal(document.body.textContent?.includes('The graph is not saved.'), true)
+  assert.equal(document.activeElement, start)
+  await act(async () => {
+    start.focus()
+    pressKey('Enter')
+  })
+  assert.equal(started, 0)
+  await unsaved.cleanup()
+
+  const refusal: { current: { code: string; nodeId: string } | null } = { current: null }
+  const saved = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      const nodeId = document.querySelector('.react-flow__node')?.getAttribute('data-id') ?? ''
+      refusal.current = { code: 'checklist-missing', nodeId }
+      throw new GraphRequestError('checklist-missing', 'Checklist needs an item.', nodeId)
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  button('Start').focus()
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.equal(document.querySelector('.field-error')?.textContent, 'Checklist needs an item.')
+  assert.equal(document.activeElement, button('Start'))
+  assert.equal(refusal.current?.code, 'checklist-missing')
+  await saved.cleanup()
+
+  let runs = 0
+  const bound = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      runs += 1
+      const nodeId = document.querySelector('.react-flow__node')?.getAttribute('data-id') ?? ''
+      throw new GraphRequestError('bound-missing', 'Retry bound is missing.', nodeId)
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  button('Start').focus()
+  await act(async () => {
+    pressKey('Enter')
+  })
+  assert.equal(runs, 1)
+  assert.equal(document.querySelector('.field-error')?.textContent, 'Retry bound is missing.')
+  assert.equal(document.activeElement, button('Start'))
+  await bound.cleanup()
+})
+
+test('a completed text node shows the token line and the artifact beside its exemplars', async () => {
+  const letter = 'Dear board'
+  const letterSha = createHash('sha256').update(letter).digest('hex')
+  const dialogue = 'Hello there'
+  const dialogueSha = createHash('sha256').update(dialogue).digest('hex')
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async listBibleVersions() {
+      return [{ id: bibleId, label: 'Lore', sha256: textSha }]
+    },
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 6 }]
+    },
+    async readBlob(sha256) {
+      if (sha256 === letterSha) return new TextEncoder().encode(letter)
+      if (sha256 === dialogueSha) return new TextEncoder().encode('not-the-dialogue')
+      if (sha256 === textSha) return new TextEncoder().encode('Warmly')
+      throw new GraphRequestError('checksum-mismatch', 'Checksum did not match. stored-file-body')
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun(input) {
+      assert.deepEqual(input.exemplarSha256s, [textSha])
+      assert.equal(input.bibleVersionId, bibleId)
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    setControlValue(bibleSelect(), bibleId)
+  })
+  const kind = document.querySelector('.inspector select')
+  assert.ok(kind instanceof HTMLSelectElement)
+  await act(async () => {
+    setControlValue(kind, 'corporate-letter')
+  })
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  const nodeId = node.getAttribute('data-id') ?? ''
+  node.focus()
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.ok(onStatus)
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'queued'))
+    onStatus?.(statusEvent(nodeId, 'running'))
+  })
+  assert.equal(node.querySelector('.node-status')?.textContent, 'running')
+  assert.equal(node.querySelector('.node-tokens'), null)
+  assert.equal(node.querySelector('.node-live')?.getAttribute('aria-live'), 'polite')
+  assert.equal(document.activeElement, node)
+  const artifact = {
+    sha256: letterSha,
+    mediaType: textMediaType as 'text/plain; charset=utf-8',
+    byteLength: new TextEncoder().encode(letter).byteLength,
+    meta: { kind: 'corporate-letter' as const, canonChecked: 'no' as const },
+  }
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'completed', { artifacts: [artifact], tokenIn: 3, tokenOut: 5 }))
+  })
+  assert.equal(node.querySelector('.node-status')?.textContent, 'completed')
+  assert.equal(node.querySelector('.node-tokens')?.textContent, 'in 3 out 5')
+  assert.equal(document.activeElement, node)
+  assert.equal(document.body.textContent?.includes('Queued. The GPU is on another image.'), false)
+  await act(async () => {
+    node.querySelector('.node-artifact')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    for (let attempt = 0; document.querySelector('.artifact-text') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const inspector = document.querySelector('.inspector')
+  assert.equal(inspector?.querySelector('.artifact-text')?.textContent, letter)
+  assert.equal(inspector?.textContent?.includes('Not canon-checked.'), true)
+  assert.equal(inspector?.querySelector('[aria-label="style exemplar"]')?.textContent, 'Warmly')
+  assert.equal(document.body.textContent?.includes('Send'), false)
+  await act(async () => {
+    onStatus?.(
+      statusEvent(nodeId, 'failed', {
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      }),
+    )
+  })
+  assert.equal(node.querySelector('.node-live')?.getAttribute('aria-live'), 'assertive')
+  assert.equal(document.activeElement, node)
+  await view.cleanup()
+
+  const mismatch = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async readBlob() {
+      return new TextEncoder().encode('not-the-dialogue')
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const dialogueNode = graphNodes()[0]
+  const dialogueId = dialogueNode?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(
+      statusEvent(dialogueId, 'completed', {
+        artifacts: [
+          {
+            sha256: dialogueSha,
+            mediaType: textMediaType,
+            byteLength: 4,
+            meta: { kind: 'dialogue', canonChecked: 'yes' },
+          },
+        ],
+        tokenIn: 1,
+        tokenOut: null,
+      }),
+    )
+  })
+  assert.equal(dialogueNode?.querySelector('.node-tokens')?.textContent, 'in 1')
+  const link = document.querySelector('.node-artifact')
+  assert.ok(link instanceof HTMLButtonElement)
+  await act(async () => {
+    link.click()
+    for (let attempt = 0; document.querySelector('.artifact-read') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const dialogueInspector = document.querySelector('.inspector')
+  assert.equal(dialogueInspector?.querySelector('.artifact-read')?.textContent, 'Checksum did not match.')
+  assert.equal(dialogueInspector?.textContent?.includes('not-the-dialogue'), false)
+  assert.equal(dialogueInspector?.textContent?.includes('tone'), false)
+  assert.equal(dialogueInspector?.textContent?.includes('era'), false)
+  assert.equal(dialogueInspector?.textContent?.includes('Not canon-checked.'), false)
+  await mismatch.cleanup()
+})
+
+test('a local tier row shows a model field', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [{ ...localRoute, model: 'llama' }], credentialPresent: true }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const model = document.querySelector('[aria-label="text model"]')
+  assert.ok(model instanceof HTMLInputElement)
+  assert.equal(model.value, 'llama')
+  assert.equal(document.querySelector('[aria-label="image model"]'), null)
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+    setControlValue(tierMode('vision'), 'local')
+  })
+  assert.ok(document.querySelector('[aria-label="image model"]') instanceof HTMLInputElement)
+  assert.ok(document.querySelector('[aria-label="vision model"]') instanceof HTMLInputElement)
+  await act(async () => {
+    setControlValue(tierMode('text'), 'openrouter')
+  })
+  assert.equal(document.querySelector('[aria-label="text model"]'), null)
   await view.cleanup()
 })

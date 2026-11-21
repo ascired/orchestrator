@@ -14,6 +14,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/IBMPlexMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --surface: #F3F4F6;
   --raised: #FFFFFF;
@@ -22,6 +30,7 @@
   --line: #767C88;
   --accent: #0E6B56;
   --accent-foreground: #FFFFFF;
+  --danger: #8E2A2A;
   --local: #1E4D78;
   --hosted: #5C3D7A;
   color-scheme: light;
@@ -104,6 +113,7 @@ select:focus,
   list-style: none;
 }
 
+.start,
 .save,
 .place,
 .graphs-open,
@@ -120,6 +130,7 @@ select:focus,
   box-shadow: none;
 }
 
+.start,
 .save,
 .place,
 .graphs-open,
@@ -131,6 +142,73 @@ select:focus,
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 2px;
+}
+
+.start {
+  box-sizing: border-box;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px 12px;
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+.node-status[data-status="queued"] {
+  color: #5E6772;
+}
+
+.node-status[data-status="running"] {
+  color: #0E6B56;
+  background: #FFFFFF;
+}
+
+.node-status[data-status="completed"] {
+  color: #1B1E23;
+}
+
+.node-status[data-status="failed"] {
+  color: var(--danger);
+}
+
+.node-tokens,
+.node-artifact {
+  margin: 0;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: #5E6772;
+  background: transparent;
+}
+
+.node-artifact {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+
+.artifact-text,
+.artifact-read,
+.canon-note {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.field-error {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 400;
 }
 
 .notice {

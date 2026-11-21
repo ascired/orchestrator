@@ -11,6 +11,9 @@ import {
   graphListSchema,
   nodeTypeListSchema,
   openGraphPath,
+  runEventsPath,
+  startRunResultSchema,
+  statusEventSchema,
   tierRouteListSchema,
   tierRouteSchema,
   type BibleVersion,
@@ -20,6 +23,8 @@ import {
   type GraphSave,
   type GraphSummary,
   type NodeTypeEntry,
+  type StartRunBody,
+  type StatusEvent,
   type TierRoute,
   type TierRouteList,
 } from '@orchestrator/contracts'
@@ -28,11 +33,13 @@ export const runnerBaseUrl = 'http://127.0.0.1:8787'
 
 export class GraphRequestError extends Error {
   readonly code: string
+  readonly nodeId?: string
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, nodeId?: string) {
     super(message)
     this.name = 'GraphRequestError'
     this.code = code
+    if (nodeId !== undefined) this.nodeId = nodeId
   }
 }
 
@@ -47,9 +54,17 @@ export type GraphClient = {
   storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
   readBlob(sha256: string): Promise<Uint8Array>
   listTierRoutes(): Promise<TierRouteList>
-  setTierRoute(input: { tier: string; mode: string; target: string; concurrency?: number }): Promise<TierRoute>
+  setTierRoute(input: {
+    tier: string
+    mode: string
+    target: string
+    concurrency?: number
+    model?: string
+  }): Promise<TierRoute>
   setOpenRouterCredential(secret: string): Promise<CredentialPresence>
   clearOpenRouterCredential(): Promise<CredentialPresence>
+  startRun(input: StartRunBody): Promise<{ runId: string }>
+  subscribeRun(runId: string, onStatus: (event: StatusEvent) => void): () => void
 }
 
 export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = runnerBaseUrl): GraphClient {
@@ -153,12 +168,13 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       return parsed.data
     },
     async setTierRoute(input) {
-      const payload: { tier: string; mode: string; target: string; concurrency?: number } = {
+      const payload: { tier: string; mode: string; target: string; concurrency?: number; model?: string } = {
         tier: input.tier,
         mode: input.mode,
         target: input.target,
       }
       if (input.concurrency !== undefined) payload.concurrency = input.concurrency
+      if (input.model !== undefined) payload.model = input.model
       const response = await fetchImpl(`${baseUrl}${graphCommands.setTierRoute.path}`, {
         method: graphCommands.setTierRoute.method,
         headers: { 'Content-Type': 'application/json' },
@@ -192,6 +208,29 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       if (!parsed.success) throw new GraphRequestError('invalid-credential', 'That credential cannot be stored.')
       return parsed.data
     },
+    async startRun(input) {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.startRun.path}`, {
+        method: graphCommands.startRun.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          graphId: input.graphId,
+          bibleVersionId: input.bibleVersionId,
+          exemplarSha256s: input.exemplarSha256s,
+        }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = startRunResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    subscribeRun(runId, onStatus) {
+      const controller = new AbortController()
+      void readStatus(fetchImpl, `${baseUrl}${runEventsPath(runId)}`, controller.signal, onStatus)
+      return () => {
+        controller.abort()
+      }
+    },
   }
 }
 
@@ -221,12 +260,61 @@ function bytesBody(bytes: Uint8Array): ArrayBuffer {
   return copy
 }
 
+async function readStatus(
+  fetchImpl: typeof fetch,
+  url: string,
+  signal: AbortSignal,
+  onStatus: (event: StatusEvent) => void,
+): Promise<void> {
+  let response: Response
+  try {
+    response = await fetchImpl(url, { method: graphCommands.subscribeRun.method, signal })
+  } catch {
+    return
+  }
+  if (!response.ok || !response.body) return
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      buffer += decoder.decode(chunk.value, { stream: true }).replaceAll('\r\n', '\n')
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() ?? ''
+      for (const part of parts) {
+        const event = statusFrom(part)
+        if (event) onStatus(event)
+      }
+    }
+  } catch {
+    return
+  }
+}
+
+function statusFrom(part: string): StatusEvent | null {
+  let name = ''
+  const data: string[] = []
+  for (const line of part.split('\n')) {
+    if (line.startsWith('event:')) name = line.slice(6).trim()
+    if (line.startsWith('data:')) data.push(line.slice(5).trim())
+  }
+  if (name !== 'status' || data.length === 0) return null
+  try {
+    const parsed = statusEventSchema.safeParse(JSON.parse(data.join('\n')))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
 function errorFrom(body: unknown): GraphRequestError {
   const parsed = errorBodySchema.safeParse(body)
   if (!parsed.success) {
     return new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
   }
-  return new GraphRequestError(parsed.data.error.code, parsed.data.error.message)
+  return new GraphRequestError(parsed.data.error.code, parsed.data.error.message, parsed.data.error.nodeId)
 }
 
 export const runnerClient = createRunnerClient()
