@@ -160,3 +160,14 @@ test('a bad schema or port is rejected and names the type id', () => {
   )
   assert.deepEqual(registry.list(), [])
 })
+
+
+test('an optional split is preserved without changing kernel registrations', () => {
+  const registry = createRegistry()
+  registerKernel(registry)
+  const split = (config: Record<string, unknown>) => [{ config, meta: { emotion: 'calm' } }]
+  registry.register({ ...entry('fixture.split', null), split })
+  const registered = registry.list().find((item) => item.typeId === 'fixture.split')
+  assert.equal(registered?.split, split)
+  assert.equal(registry.list().filter((item) => item.typeId.startsWith('core.')).every((item) => item.split === undefined), true)
+})

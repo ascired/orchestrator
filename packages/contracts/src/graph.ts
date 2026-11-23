@@ -211,6 +211,28 @@ export const executionStatuses = [
 
 export const executionStatusSchema = z.enum(executionStatuses)
 
+export const executionIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:0|[1-9]\d*)$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+
+const statusPrecedence: readonly ExecutionStatus[] = [
+  'failed',
+  'needs decision',
+  'waiting for approval',
+  'retrying',
+  'validating',
+  'running',
+  'queued',
+  'cached',
+  'completed',
+  'idle',
+]
+
+export function aggregateExecutionStatus(statuses: readonly ExecutionStatus[]): ExecutionStatus {
+  const present = new Set(statuses)
+  return statusPrecedence.find((status) => present.has(status)) ?? 'idle'
+}
+
 export const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
 
 export const artifactMetaSchema = z
@@ -218,7 +240,7 @@ export const artifactMetaSchema = z
     kind: z.enum(textKinds),
     canonChecked: z.enum(['yes', 'no']),
   })
-  .strict()
+  .catchall(z.string())
 
 export const artifactRefSchema = z
   .object({
@@ -260,13 +282,48 @@ export const startRunResultSchema = z
 export const statusEventSchema = z
   .object({
     runId: lowercaseUuid,
-    executionId: lowercaseUuid,
+    executionId: executionIdSchema,
     graphNodeId: lowercaseUuid,
     status: executionStatusSchema,
     delta: z.null(),
     artifacts: z.array(artifactRefSchema),
     tokenIn: z.number().int().nullable(),
     tokenOut: z.number().int().nullable(),
+  })
+  .strict()
+
+export const openRunExecutionSchema = z
+  .object({
+    id: executionIdSchema,
+    graphNodeId: lowercaseUuid,
+    status: executionStatusSchema,
+  })
+  .strict()
+
+export const openRunRecordSchema = z
+  .object({
+    seq: z.number().int().positive(),
+    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call']),
+    at: z.string(),
+    executionId: executionIdSchema.nullable(),
+    sha256s: z.array(sha256Hex),
+    bibleVersionId: lowercaseUuid.nullable().optional(),
+    exemplarSha256s: z.array(sha256Hex).optional(),
+    tier: z.string().optional(),
+    mode: z.string().optional(),
+    amount: z.string().optional(),
+    currency: z.string().nullable().optional(),
+    tokenIn: z.number().int().nullable().optional(),
+    tokenOut: z.number().int().nullable().optional(),
+  })
+  .strict()
+
+export const openRunResultSchema = z
+  .object({
+    snapshot: z.unknown(),
+    graphNodeStatuses: z.record(lowercaseUuid, executionStatusSchema),
+    executions: z.array(openRunExecutionSchema),
+    records: z.array(openRunRecordSchema),
   })
   .strict()
 
@@ -285,11 +342,16 @@ export const graphCommands = {
   setOpenRouterCredential: { method: 'POST', path: '/openrouter-credential' },
   clearOpenRouterCredential: { method: 'POST', path: '/openrouter-credential/clear' },
   startRun: { method: 'POST', path: '/runs' },
+  openRun: { method: 'GET', path: '/runs/:runId' },
   subscribeRun: { method: 'GET', path: '/runs/:runId/events' },
 } as const
 
 export function openGraphPath(id: string): string {
   return graphCommands.openGraph.path.replace(':id', encodeURIComponent(id))
+}
+
+export function openRunPath(runId: string): string {
+  return graphCommands.openRun.path.replace(':runId', encodeURIComponent(runId))
 }
 
 export function runEventsPath(runId: string): string {
@@ -326,6 +388,9 @@ export type TierRouteList = z.infer<typeof tierRouteListSchema>
 export type OpenRouterCredential = z.infer<typeof openRouterCredentialSchema>
 export type CredentialPresence = z.infer<typeof credentialPresenceSchema>
 export type ExecutionStatus = z.infer<typeof executionStatusSchema>
+export type OpenRunExecution = z.infer<typeof openRunExecutionSchema>
+export type OpenRunRecord = z.infer<typeof openRunRecordSchema>
+export type OpenRunResult = z.infer<typeof openRunResultSchema>
 export type ArtifactRef = z.infer<typeof artifactRefSchema>
 export type GatewayPart = z.infer<typeof gatewayPartSchema>
 export type GatewayRequest = z.infer<typeof gatewayRequestSchema>

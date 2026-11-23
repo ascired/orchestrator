@@ -11,6 +11,8 @@ import {
   graphListSchema,
   nodeTypeListSchema,
   openGraphPath,
+  openRunPath,
+  openRunResultSchema,
   runEventsPath,
   startRunResultSchema,
   statusEventSchema,
@@ -23,6 +25,7 @@ import {
   type GraphSave,
   type GraphSummary,
   type NodeTypeEntry,
+  type OpenRunResult,
   type StartRunBody,
   type StatusEvent,
   type TierRoute,
@@ -64,6 +67,7 @@ export type GraphClient = {
   setOpenRouterCredential(secret: string): Promise<CredentialPresence>
   clearOpenRouterCredential(): Promise<CredentialPresence>
   startRun(input: StartRunBody): Promise<{ runId: string }>
+  openRun(runId: string): Promise<OpenRunResult>
   subscribeRun(runId: string, onStatus: (event: StatusEvent) => void): () => void
 }
 
@@ -221,6 +225,16 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)
       const parsed = startRunResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async openRun(runId) {
+      const response = await fetchImpl(`${baseUrl}${openRunPath(runId)}`, {
+        method: graphCommands.openRun.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = openRunResultSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
       return parsed.data
     },

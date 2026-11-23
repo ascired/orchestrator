@@ -13,12 +13,14 @@ import {
   type BibleVersion,
   type ExemplarRef,
   type GraphDocument,
+  type OpenRunResult,
 } from '@orchestrator/contracts'
 import {
   createRegistry,
   DuplicateTypeIdError,
   InvalidNodeTypeError,
   ReservedPackIdError,
+  type ExecutionPlan,
   type NodeTypeDefinition,
   type Registry,
 } from '@orchestrator/core'
@@ -1856,14 +1858,14 @@ const runNodeC = '00000000-0000-4000-8000-0000000000a3'
 const runCritic = '00000000-0000-4000-8000-0000000000c1'
 const runItem = '00000000-0000-4000-8000-0000000000c2'
 
-function runFixture(fetchImpl: typeof fetch) {
+function runFixture(fetchImpl: typeof fetch, extraPack?: (registry: Registry) => void) {
   const db = new Database(':memory:')
   const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-run-'))
   const runs = createRunStore(db)
   const app = createApp({
     store: createGraphStore(db),
     origin,
-    registry: loadPacks(),
+    registry: loadPacks(extraPack),
     blobs: createBlobStore(db, dataDir),
     tierRoutes: createTierRouteStore(db),
     runs,
@@ -2567,4 +2569,881 @@ test('existing tier rows gain local or null in the model column', () => {
     { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1, model: 'local' },
     { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
   ])
+})
+
+
+const splitTypeId = 'fixture.split'
+const splitNodeId = '00000000-0000-4000-8000-0000000000b8'
+
+function twoWaySplit(config: Record<string, unknown>) {
+  return [0, 1].map((index) => ({
+    config: { ...config, instruction: `${String(config.instruction)}:${index}` },
+    meta: { emotion: index === 0 ? 'calm' : 'sharp', position: String(index) },
+  }))
+}
+
+function splitDefinition(split: NodeTypeDefinition['split'] = twoWaySplit): NodeTypeDefinition {
+  return {
+    typeId: splitTypeId,
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'instruction', 'score', 'tags', 'mood'],
+      properties: {
+        kind: { $ref: '#/$defs/kind' },
+        instruction: { type: 'string', minLength: 3 },
+        score: { type: 'integer', maximum: 2 },
+        tags: { type: 'array', minItems: 1, items: { type: 'string' } },
+        extras: { type: 'array' },
+        mood: { type: ['string', 'number'] },
+      },
+      $defs: { kind: { type: 'string', enum: ['lore', 'dialogue', 'corporate-letter'] } },
+    },
+    ports: [
+      { id: 'text', direction: 'in', mediaType: 'text', required: false },
+      { id: 'text', direction: 'out', mediaType: 'text', required: true },
+    ],
+    targetMediaType: null,
+    split,
+  }
+}
+
+function splitNode(id = splitNodeId, instruction = 'base') {
+  return {
+    id,
+    typeId: splitTypeId,
+    position: { x: 40, y: 0 },
+    config: { kind: 'lore', instruction, score: 1, tags: ['kept'], mood: 'calm' },
+  }
+}
+
+function withSplit(split?: NodeTypeDefinition['split']) {
+  return (registry: Registry) => registry.register(splitDefinition(split))
+}
+
+async function localTextRoute(app: ReturnType<typeof createApp>, concurrency = 2) {
+  const response = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+    concurrency,
+  })
+  assert.equal(response.status, 200)
+}
+
+async function startSaved(app: ReturnType<typeof createApp>, graphId: string) {
+  return postCommand(app, graphCommands.startRun.path, {
+    graphId,
+    bibleVersionId: null,
+    exemplarSha256s: [],
+  })
+}
+
+function requestContent(init: Parameters<typeof fetch>[1]): string {
+  const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] }
+  return body.messages[0]?.content ?? ''
+}
+
+function requestInstruction(init: Parameters<typeof fetch>[1]): string {
+  return requestContent(init).split('\n\n')[0] ?? ''
+}
+
+test('a split fans out through indexed children with idle critic clones and a repeatable open run', async () => {
+  const prompts: string[] = []
+  const contents: string[] = []
+  let splitCalls = 0
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    prompts.push(instruction)
+    contents.push(requestContent(init))
+    return chatResponse(`OUT:${instruction}`, { prompt_tokens: 2, completion_tokens: 3 })
+  }, withSplit((config) => {
+    splitCalls += 1
+    return twoWaySplit(config)
+  }))
+  const downstreamId = '00000000-0000-4000-8000-0000000000a4'
+  try {
+    await localTextRoute(fixture.app)
+    const nodes = [
+      runNode(runNodeA, 'upstream'),
+      splitNode(),
+      runNode(downstreamId, 'next'),
+      {
+        id: runCritic,
+        typeId: 'core.critic-text',
+        position: { x: 80, y: 0 },
+        config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: splitNodeId, bound: 2 },
+      },
+    ]
+    const edges = [
+      {
+        id: '00000000-0000-4000-8000-0000000000e1',
+        source: runNodeA,
+        sourcePort: 'text',
+        target: splitNodeId,
+        targetPort: 'text',
+      },
+      {
+        id: '00000000-0000-4000-8000-0000000000e2',
+        source: splitNodeId,
+        sourcePort: 'text',
+        target: downstreamId,
+        targetPort: 'text',
+      },
+    ]
+    const saved = (await (await post(fixture.app, { schemaVersion: 1, nodes, edges })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+
+    const openedGraph = (await (await fixture.app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(openedGraph, saved)
+    assert.equal(openedGraph.nodes.some((node) => node.id.includes('.')), false)
+    assert.deepEqual(openedGraph.edges, edges)
+    const events = fixture.runs.events(runId)
+    const executions = fixture.runs.executions(runId)
+    assert.deepEqual(
+      executions.map((execution) => execution.id),
+      [
+        executions[0]?.id,
+        `${splitNodeId}.0`,
+        `${splitNodeId}.1`,
+        `${downstreamId}.0`,
+        `${downstreamId}.1`,
+        `${runCritic}.0`,
+        `${runCritic}.1`,
+      ],
+    )
+    assert.match(executions[0]?.id ?? '', uuid)
+    assert.equal(executions.some((execution) => execution.id === splitNodeId || execution.id === runCritic), false)
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runCritic).map((event) => [event.executionId, event.status]),
+      [
+        [`${runCritic}.0`, 'idle'],
+        [`${runCritic}.1`, 'idle'],
+      ],
+    )
+    assert.equal(events.filter((event) => event.graphNodeId === splitNodeId && event.status === 'completed').length, 2)
+    assert.equal(events.filter((event) => event.graphNodeId === downstreamId && event.status === 'completed').length, 2)
+    assert.deepEqual(prompts.filter((prompt) => prompt.startsWith('base:')).sort(), ['base:0', 'base:1'])
+    assert.equal(prompts.filter((prompt) => prompt === 'next').length, 2)
+    assert.equal(contents.filter((content) => content.startsWith('base:') && content.includes('OUT:upstream')).length, 2)
+    for (const index of [0, 1]) {
+      const counterpart = contents.find((content) => content.startsWith('next\n') && content.includes(`OUT:base:${index}`))
+      assert.ok(counterpart)
+      assert.equal(counterpart.includes(`OUT:base:${1 - index}`), false)
+    }
+
+    const rawCalls = fixture.runs.records(runId)
+    assert.deepEqual(rawCalls.map((entry) => entry.seq), rawCalls.map((_, index) => index + 1))
+    for (const executionId of [
+      `${splitNodeId}.0`,
+      `${splitNodeId}.1`,
+      `${downstreamId}.0`,
+      `${downstreamId}.1`,
+    ]) {
+      assert.deepEqual(
+        rawCalls.filter((entry) => entry.executionId === executionId).map((entry) => entry.kind),
+        ['node-started', 'model-call', 'node-finished'],
+      )
+    }
+    assert.equal(rawCalls.filter((entry) => entry.executionId?.startsWith(runCritic)).length, 0)
+    const artifacts = events.flatMap((event) =>
+      event.graphNodeId === splitNodeId && event.status === 'completed'
+        ? [{ executionId: event.executionId, artifact: event.artifacts[0] }]
+        : [],
+    )
+    assert.deepEqual(
+      artifacts.map((item) => [item.executionId, item.artifact?.meta]),
+      [
+        [`${splitNodeId}.0`, { emotion: 'calm', position: '0', kind: 'lore', canonChecked: 'no' }],
+        [`${splitNodeId}.1`, { emotion: 'sharp', position: '1', kind: 'lore', canonChecked: 'no' }],
+      ],
+    )
+
+    const openedResponse = await fixture.app.request(`/runs/${runId}`)
+    assert.equal(openedResponse.status, 200)
+    const opened = (await openedResponse.json()) as OpenRunResult
+    const snapshot = opened.snapshot as { document: GraphDocument; plan: ExecutionPlan }
+    assert.deepEqual(snapshot.document, saved)
+    assert.deepEqual(snapshot.plan.edges.filter((edge) => edge.source.startsWith(splitNodeId)).map((edge) => [edge.source, edge.target]), [
+      [`${splitNodeId}.0`, `${downstreamId}.0`],
+      [`${splitNodeId}.1`, `${downstreamId}.1`],
+    ])
+    assert.deepEqual(snapshot.plan.executions.filter((execution) => execution.graphNodeId === runCritic).map((execution) => execution.config), [
+      { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: `${splitNodeId}.0`, bound: 2 },
+      { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: `${splitNodeId}.1`, bound: 2 },
+    ])
+    assert.equal(opened.graphNodeStatuses[splitNodeId], 'completed')
+    assert.equal(opened.graphNodeStatuses[downstreamId], 'completed')
+    assert.equal(opened.graphNodeStatuses[runCritic], 'idle')
+    assert.deepEqual(opened.records, rawCalls)
+    assert.equal((await fixture.app.request('/runs/00000000-0000-4000-8000-000000000099')).status, 404)
+    assert.equal(splitCalls, 1)
+
+    const changed = await post(fixture.app, {
+      ...saved,
+      nodes: nodes.map((node) => (node.id === splitNodeId ? splitNode(splitNodeId, 'changed') : node)),
+    })
+    assert.equal(changed.status, 200)
+    assert.deepEqual((fixture.runs.snapshot(runId) as { document: GraphDocument }).document, saved)
+    const repeated = await startSaved(fixture.app, saved.id)
+    assert.equal(repeated.status, 200)
+    const repeatedId = ((await repeated.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(repeatedId))
+    assert.deepEqual(
+      fixture.runs.executions(repeatedId).map((execution) => execution.id).slice(1),
+      executions.map((execution) => execution.id).slice(1),
+    )
+    assert.equal(fixture.runs.count(), 2)
+    assert.equal(splitCalls, 2)
+  } finally {
+    fixture.close()
+  }
+})
+
+
+test('a mutating split cannot change the original graph or snapshot and still executes child configs', async () => {
+  const prompts: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    prompts.push(instruction)
+    return chatResponse(`OUT:${instruction}`)
+  }, withSplit((config) => {
+    config.instruction = 'derived'
+    if (Array.isArray(config.tags)) config.tags[0] = 'mutated-tag'
+    return [0, 1].map((index) => ({
+      config: { ...config, instruction: `derived:${index}` },
+      meta: {},
+    }))
+  }))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [splitNode()],
+      edges: [],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+
+    assert.deepEqual(prompts.sort(), ['derived:0', 'derived:1'])
+    const openedGraph = (await (await fixture.app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
+    assert.deepEqual(openedGraph, saved)
+    const snapshot = fixture.runs.snapshot(runId) as { document: GraphDocument; plan: ExecutionPlan }
+    assert.deepEqual(snapshot.document, saved)
+    const children = snapshot.plan.executions.filter((execution) => execution.graphNodeId === splitNodeId)
+    assert.deepEqual(children.map((execution) => execution.config.instruction), ['derived:0', 'derived:1'])
+    assert.deepEqual(children.map((execution) => execution.config.tags), [['mutated-tag'], ['mutated-tag']])
+  } finally {
+    fixture.close()
+  }
+})
+
+test('one failed split child blocks only its counterpart and open run aggregates both parents', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'base:0') return chatResponse({ invalid: true })
+    return chatResponse(`OUT:${instruction}`)
+  }, withSplit())
+  const downstreamId = '00000000-0000-4000-8000-0000000000a4'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [splitNode(), runNode(downstreamId, 'next')],
+      edges: [{
+        id: '00000000-0000-4000-8000-0000000000e2',
+        source: splitNodeId,
+        sourcePort: 'text',
+        target: downstreamId,
+        targetPort: 'text',
+      }],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const executions = fixture.runs.executions(runId)
+    assert.deepEqual(
+      Object.fromEntries(executions.map((execution) => [execution.id, execution.status])),
+      {
+        [`${splitNodeId}.0`]: 'failed',
+        [`${splitNodeId}.1`]: 'completed',
+        [`${downstreamId}.0`]: 'queued',
+        [`${downstreamId}.1`]: 'completed',
+      },
+    )
+    const opened = (await (await fixture.app.request(`/runs/${runId}`)).json()) as OpenRunResult
+    assert.equal(opened.graphNodeStatuses[splitNodeId], 'failed')
+    assert.equal(opened.graphNodeStatuses[downstreamId], 'queued')
+    assert.deepEqual(opened.executions, executions)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('empty, malformed, non-JSON, and throwing split results mint no run', async () => {
+  let result: unknown = []
+  let calls = 0
+  const fixture = runFixture(async () => {
+    calls += 1
+    return chatResponse('should not run')
+  }, withSplit(() => {
+    if (result === 'throw') throw new Error('split failed')
+    return result as ReturnType<NonNullable<NodeTypeDefinition['split']>>
+  }))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [splitNode()],
+      edges: [],
+    })).json()) as GraphDocument
+    const validChild = { config: splitNode().config, meta: { emotion: 'calm' } }
+    const cycle = { config: splitNode().config, meta: {} } as { config: Record<string, unknown>; meta: Record<string, unknown>; self?: unknown }
+    cycle.self = cycle
+    class ClassResult {
+      config = splitNode().config
+      meta = {}
+    }
+    const cases: unknown[] = [
+      [],
+      null,
+      {},
+      [null],
+      [{ config: splitNode().config }],
+      [{ ...validChild, extra: true }],
+      [{ config: splitNode().config, meta: { emotion: 1 } }],
+      [new Date()],
+      [new ClassResult()],
+      [{ config: new Date(), meta: {} }],
+      [{ config: { ...splitNode().config, instruction: undefined }, meta: {} }],
+      [{ config: { ...splitNode().config, score: Number.NaN }, meta: {} }],
+      [{ config: { ...splitNode().config, score: 1n }, meta: {} }],
+      [{ config: { ...splitNode().config, extras: Array(1) }, meta: {} }],
+      [cycle],
+      'throw',
+    ]
+    for (const value of cases) {
+      result = value
+      const response = await startSaved(fixture.app, saved.id)
+      assert.equal(response.status, 400)
+      assert.deepEqual(await response.json(), {
+        error: { code: 'invalid-graph', message: 'The graph document is invalid.' },
+      })
+      assert.equal(fixture.runs.count(), 0)
+    }
+    assert.equal(calls, 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('critic Start validation runs before split validation and mints no run', async () => {
+  let splitCalls = 0
+  let gatewayCalls = 0
+  const fixture = runFixture(async () => {
+    gatewayCalls += 1
+    return chatResponse('should not run')
+  }, withSplit(() => {
+    splitCalls += 1
+    return []
+  }))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [
+        splitNode(),
+        {
+          id: runCritic,
+          typeId: 'core.critic-text',
+          position: { x: 80, y: 0 },
+          config: { checklist: [], targetNodeId: splitNodeId, bound: 1 },
+        },
+      ],
+      edges: [],
+    })).json()) as GraphDocument
+    const response = await startSaved(fixture.app, saved.id)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), {
+      error: { code: 'checklist-missing', message: 'Checklist needs an item.', nodeId: runCritic },
+    })
+    assert.equal(splitCalls, 0)
+    assert.equal(gatewayCalls, 0)
+    assert.equal(fixture.runs.count(), 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('split configs must satisfy the complete published draft 2020-12 schema', async () => {
+  let patch: Record<string, unknown> = {}
+  const fixture = runFixture(async () => chatResponse('ok'), withSplit((config) => [
+    { config: { ...config, ...patch }, meta: {} },
+    { config: { ...config, ...patch }, meta: {} },
+  ]))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [splitNode()],
+      edges: [],
+    })).json()) as GraphDocument
+    for (const invalid of [
+      { instruction: 'x' },
+      { score: 3 },
+      { tags: [] },
+      { mood: true },
+      { kind: 'outside' },
+    ]) {
+      patch = invalid
+      const response = await startSaved(fixture.app, saved.id)
+      assert.equal(response.status, 400, JSON.stringify(invalid))
+      assert.equal(((await response.json()) as { error: { code: string } }).error.code, 'invalid-graph')
+      assert.equal(fixture.runs.count(), 0)
+    }
+    patch = {}
+    const valid = await startSaved(fixture.app, saved.id)
+    assert.equal(valid.status, 200)
+    const { runId } = (await valid.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(fixture.runs.count(), 1)
+  } finally {
+    fixture.close()
+  }
+})
+
+
+test('indexed fan-out propagates through multiple downstream hops without mixing siblings', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    const instruction = requestInstruction(init)
+    if (instruction.startsWith('base:')) return chatResponse(`OUT:${instruction}`)
+    if (instruction === 'next') return chatResponse(`OUT:next:${content.includes('OUT:base:0') ? '0' : '1'}`)
+    return chatResponse(`OUT:last:${content.includes('OUT:next:0') ? '0' : '1'}`)
+  }, withSplit())
+  const nextId = '00000000-0000-4000-8000-0000000000a4'
+  const lastId = '00000000-0000-4000-8000-0000000000a5'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [splitNode(), runNode(nextId, 'next'), runNode(lastId, 'last')],
+      edges: [
+        { id: '00000000-0000-4000-8000-0000000000e1', source: splitNodeId, sourcePort: 'text', target: nextId, targetPort: 'text' },
+        { id: '00000000-0000-4000-8000-0000000000e2', source: nextId, sourcePort: 'text', target: lastId, targetPort: 'text' },
+      ],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    for (const index of [0, 1]) {
+      const last = contents.find((content) => content.startsWith('last\n') && content.includes(`OUT:next:${index}`))
+      assert.ok(last)
+      assert.equal(last.includes(`OUT:next:${1 - index}`), false)
+      assert.equal(last.includes(`OUT:base:${1 - index}`), false)
+    }
+    const plan = (fixture.runs.snapshot(runId) as { plan: ExecutionPlan }).plan
+    assert.deepEqual(plan.edges.map((edge) => [edge.source, edge.target]), [
+      [`${splitNodeId}.0`, `${nextId}.0`],
+      [`${splitNodeId}.1`, `${nextId}.1`],
+      [`${nextId}.0`, `${lastId}.0`],
+      [`${nextId}.1`, `${lastId}.1`],
+    ])
+    assert.equal(fixture.runs.executions(runId).every((execution) => execution.status === 'completed'), true)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('equal expanded inputs zip by index and unequal cardinalities refuse before creation', async () => {
+  let gatewayCalls = 0
+  const mergeType: NodeTypeDefinition = {
+    typeId: 'fixture.merge',
+    configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+    ports: [
+      { id: 'left', direction: 'in', mediaType: 'text', required: true },
+      { id: 'right', direction: 'in', mediaType: 'text', required: true },
+      { id: 'text', direction: 'out', mediaType: 'text', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const dynamicSplit: NodeTypeDefinition['split'] = (config) => {
+    const count = config.instruction === 'three' ? 3 : 2
+    return Array.from({ length: count }, (_, index) => ({
+      config: { ...config, instruction: `${String(config.instruction)}:${index}` },
+      meta: {},
+    }))
+  }
+  const fixture = runFixture(async () => {
+    gatewayCalls += 1
+    return chatResponse('ok')
+  }, (registry) => {
+    registry.register(splitDefinition(dynamicSplit))
+    registry.register(mergeType)
+  })
+  const otherSplitId = '00000000-0000-4000-8000-0000000000b9'
+  const mergeId = '00000000-0000-4000-8000-0000000000ba'
+  try {
+    await localTextRoute(fixture.app)
+    const nodes = [splitNode(splitNodeId, 'two'), splitNode(otherSplitId, 'two'), {
+      id: mergeId,
+      typeId: 'fixture.merge',
+      position: { x: 80, y: 0 },
+      config: {},
+    }]
+    const edges = [
+      { id: '00000000-0000-4000-8000-0000000000e1', source: splitNodeId, sourcePort: 'text', target: mergeId, targetPort: 'left' },
+      { id: '00000000-0000-4000-8000-0000000000e2', source: otherSplitId, sourcePort: 'text', target: mergeId, targetPort: 'right' },
+    ]
+    const saved = (await (await post(fixture.app, { schemaVersion: 1, nodes, edges })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const plan = (fixture.runs.snapshot(runId) as { plan: ExecutionPlan }).plan
+    assert.deepEqual(plan.edges.map((edge) => [edge.source, edge.target, edge.targetPort]), [
+      [`${splitNodeId}.0`, `${mergeId}.0`, 'left'],
+      [`${splitNodeId}.1`, `${mergeId}.1`, 'left'],
+      [`${otherSplitId}.0`, `${mergeId}.0`, 'right'],
+      [`${otherSplitId}.1`, `${mergeId}.1`, 'right'],
+    ])
+    assert.equal(gatewayCalls, 4)
+
+    const incompatibleGraph = (await (await post(fixture.app, {
+      ...saved,
+      nodes: nodes.map((node) => (node.id === otherSplitId ? splitNode(otherSplitId, 'three') : node)),
+    })).json()) as GraphDocument
+    const refused = await startSaved(fixture.app, incompatibleGraph.id)
+    assert.equal(refused.status, 400)
+    assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-graph')
+    assert.equal(fixture.runs.count(), 1)
+    assert.equal(gatewayCalls, 4)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('split-to-split edges zip by index and incompatible second splits refuse Start', async () => {
+  let gatewayCalls = 0
+  const secondTypeId = 'fixture.split-second'
+  const secondSplit: NodeTypeDefinition['split'] = (config) => {
+    const count = config.instruction === 'three' ? 3 : 2
+    return Array.from({ length: count }, (_, index) => ({
+      config: { ...config, instruction: `second:${index}` },
+      meta: {},
+    }))
+  }
+  const fixture = runFixture(async () => {
+    gatewayCalls += 1
+    return chatResponse('ok')
+  }, (registry) => {
+    registry.register(splitDefinition())
+    registry.register({ ...splitDefinition(secondSplit), typeId: secondTypeId })
+  })
+  const secondNodeId = '00000000-0000-4000-8000-0000000000b9'
+  try {
+    await localTextRoute(fixture.app)
+    const nodes = [
+      splitNode(),
+      { ...splitNode(secondNodeId), typeId: secondTypeId },
+    ]
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes,
+      edges: [{
+        id: '00000000-0000-4000-8000-0000000000e1',
+        source: splitNodeId,
+        sourcePort: 'text',
+        target: secondNodeId,
+        targetPort: 'text',
+      }],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const plan = (fixture.runs.snapshot(runId) as { plan: ExecutionPlan }).plan
+    assert.deepEqual(plan.edges.map((edge) => [edge.source, edge.target]), [
+      [`${splitNodeId}.0`, `${secondNodeId}.0`],
+      [`${splitNodeId}.1`, `${secondNodeId}.1`],
+    ])
+    assert.equal(fixture.runs.executions(runId).every((execution) => execution.status === 'completed'), true)
+    assert.equal(gatewayCalls, 4)
+
+    const incompatible = (await (await post(fixture.app, {
+      ...saved,
+      nodes: nodes.map((node) => node.id === secondNodeId
+        ? { ...node, config: { ...node.config, instruction: 'three' } }
+        : node),
+    })).json()) as GraphDocument
+    const refused = await startSaved(fixture.app, incompatible.id)
+    assert.equal(refused.status, 400)
+    assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-graph')
+    assert.equal(fixture.runs.count(), 1)
+    assert.equal(gatewayCalls, 4)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a mixed diamond broadcasts the singleton and zips the expanded branch', async () => {
+  const mergeType: NodeTypeDefinition = {
+    typeId: 'fixture.merge',
+    configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+    ports: [
+      { id: 'left', direction: 'in', mediaType: 'text', required: true },
+      { id: 'right', direction: 'in', mediaType: 'text', required: true },
+      { id: 'text', direction: 'out', mediaType: 'text', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const fixture = runFixture(async (_input, init) => chatResponse(`OUT:${requestInstruction(init)}`), (registry) => {
+    registry.register(splitDefinition())
+    registry.register(mergeType)
+  })
+  const mergeId = '00000000-0000-4000-8000-0000000000ba'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [
+        runNode(runNodeA, 'upstream'),
+        splitNode(),
+        { id: mergeId, typeId: 'fixture.merge', position: { x: 80, y: 0 }, config: {} },
+      ],
+      edges: [
+        { id: '00000000-0000-4000-8000-0000000000e1', source: runNodeA, sourcePort: 'text', target: splitNodeId, targetPort: 'text' },
+        { id: '00000000-0000-4000-8000-0000000000e2', source: splitNodeId, sourcePort: 'text', target: mergeId, targetPort: 'left' },
+        { id: '00000000-0000-4000-8000-0000000000e3', source: runNodeA, sourcePort: 'text', target: mergeId, targetPort: 'right' },
+      ],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const plan = (fixture.runs.snapshot(runId) as { plan: ExecutionPlan }).plan
+    const upstreamId = plan.executions.find((execution) => execution.graphNodeId === runNodeA)?.id ?? ''
+    assert.match(upstreamId, uuid)
+    assert.deepEqual(plan.edges.map((edge) => [edge.source, edge.target, edge.targetPort]), [
+      [upstreamId, `${splitNodeId}.0`, 'text'],
+      [upstreamId, `${splitNodeId}.1`, 'text'],
+      [`${splitNodeId}.0`, `${mergeId}.0`, 'left'],
+      [`${splitNodeId}.1`, `${mergeId}.1`, 'left'],
+      [upstreamId, `${mergeId}.0`, 'right'],
+      [upstreamId, `${mergeId}.1`, 'right'],
+    ])
+    assert.deepEqual(fixture.runs.executions(runId).map((execution) => execution.status), [
+      'completed', 'completed', 'completed', 'idle', 'idle',
+    ])
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a single split child keeps indexed downstream and critic execution ids', async () => {
+  const prompts: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    prompts.push(instruction)
+    return chatResponse(`OUT:${instruction}`)
+  }, withSplit((config) => [{
+    config: { ...config, instruction: 'only' },
+    meta: { emotion: 'calm' },
+  }]))
+  const downstreamId = '00000000-0000-4000-8000-0000000000a4'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [
+        splitNode(),
+        runNode(downstreamId, 'next'),
+        {
+          id: runCritic,
+          typeId: 'core.critic-text',
+          position: { x: 80, y: 0 },
+          config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: downstreamId, bound: 2 },
+        },
+      ],
+      edges: [{
+        id: '00000000-0000-4000-8000-0000000000e2',
+        source: splitNodeId,
+        sourcePort: 'text',
+        target: downstreamId,
+        targetPort: 'text',
+      }],
+    })).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+
+    assert.deepEqual(fixture.runs.executions(runId).map((execution) => [execution.id, execution.status]), [
+      [`${splitNodeId}.0`, 'completed'],
+      [`${downstreamId}.0`, 'completed'],
+      [`${runCritic}.0`, 'idle'],
+    ])
+    assert.deepEqual(prompts.sort(), ['next', 'only'])
+    const snapshot = fixture.runs.snapshot(runId) as { plan: ExecutionPlan }
+    assert.equal(snapshot.plan.executions[2]?.config.targetNodeId, `${downstreamId}.0`)
+    const opened = (await (await fixture.app.request(`/runs/${runId}`)).json()) as OpenRunResult
+    assert.equal(opened.graphNodeStatuses[downstreamId], 'completed')
+    assert.equal(opened.graphNodeStatuses[runCritic], 'idle')
+  } finally {
+    fixture.close()
+  }
+})
+
+test('old execution rows migrate atomically to run-scoped ids and updates stay in their run', () => {
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, graph_id TEXT NOT NULL, snapshot TEXT NOT NULL);
+    CREATE TABLE executions (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      graph_node_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      UNIQUE (run_id, graph_node_id)
+    )`)
+  db.prepare('INSERT INTO runs (id, graph_id, snapshot) VALUES (?, ?, ?)').run('run-one', 'graph-one', '{}')
+  db.prepare('INSERT INTO executions (id, run_id, graph_node_id, status) VALUES (?, ?, ?, ?)').run(
+    'child.0',
+    'run-one',
+    'parent',
+    'queued',
+  )
+  const runs = createRunStore(db)
+  const columns = db.prepare('PRAGMA table_info(executions)').all() as { name: string; pk: number }[]
+  assert.equal(columns.find((column) => column.name === 'run_id')?.pk, 1)
+  assert.equal(columns.find((column) => column.name === 'id')?.pk, 2)
+  assert.deepEqual(runs.executions('run-one'), [{ id: 'child.0', graphNodeId: 'parent', status: 'queued' }])
+  runs.create({
+    id: 'run-two',
+    graphId: 'graph-one',
+    snapshot: {},
+    executions: [{ id: 'child.0', graphNodeId: 'parent', status: 'queued' }],
+    bibleVersionId: null,
+    exemplarSha256s: [],
+    at: new Date().toISOString(),
+  })
+  runs.setStatus('run-two', 'child.0', 'completed')
+  assert.equal(runs.executions('run-one')[0]?.status, 'queued')
+  assert.equal(runs.executions('run-two')[0]?.status, 'completed')
+  db.close()
+
+  const interrupted = new Database(':memory:')
+  interrupted.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, graph_id TEXT NOT NULL, snapshot TEXT NOT NULL);
+    CREATE TABLE executions (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      graph_node_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      UNIQUE (run_id, graph_node_id)
+    )`)
+  interrupted.prepare('INSERT INTO executions (id, run_id, graph_node_id, status) VALUES (?, ?, ?, ?)').run(
+    'kept-id',
+    'run-one',
+    'parent',
+    'completed',
+  )
+  const exec = interrupted.exec.bind(interrupted)
+  interrupted.exec = (sql: string) => {
+    if (sql === 'DROP TABLE executions') throw new Error('interrupted after copy')
+    return exec(sql)
+  }
+  assert.throws(() => createRunStore(interrupted), /interrupted after copy/)
+  assert.deepEqual(
+    interrupted.prepare('SELECT id, run_id AS runId, graph_node_id AS graphNodeId, status FROM executions').all(),
+    [{ id: 'kept-id', runId: 'run-one', graphNodeId: 'parent', status: 'completed' }],
+  )
+  const oldColumns = interrupted.prepare('PRAGMA table_info(executions)').all() as { name: string; pk: number }[]
+  assert.equal(oldColumns.find((column) => column.name === 'id')?.pk, 1)
+  assert.equal(
+    interrupted.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'executions_migrated'").get(),
+    undefined,
+  )
+  interrupted.close()
+})
+
+
+test('file-backed migration preserves multi-run row order and permits repeated child ids after reopen', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-migration-'))
+  const filename = join(dataDir, 'runner.sqlite')
+  let db: Database.Database | null = new Database(filename)
+  const close = () => {
+    db?.close()
+    db = null
+  }
+  try {
+    db.exec(`CREATE TABLE runs (id TEXT PRIMARY KEY, graph_id TEXT NOT NULL, snapshot TEXT NOT NULL);
+      CREATE TABLE executions (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        graph_node_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        UNIQUE (run_id, graph_node_id)
+      )`)
+    const insertRun = db.prepare('INSERT INTO runs (id, graph_id, snapshot) VALUES (?, ?, ?)')
+    const insertExecution = db.prepare('INSERT INTO executions (id, run_id, graph_node_id, status) VALUES (?, ?, ?, ?)')
+    insertRun.run('run-one', 'graph-one', '{}')
+    insertRun.run('run-two', 'graph-one', '{}')
+    const oldRows = [
+      ['first.0', 'run-one', 'parent-a', 'queued'],
+      ['shared.1', 'run-one', 'parent-b', 'completed'],
+      ['second.0', 'run-two', 'parent-a', 'failed'],
+      ['shared.2', 'run-two', 'parent-b', 'idle'],
+    ]
+    for (const row of oldRows) insertExecution.run(...row)
+    close()
+
+    db = new Database(filename)
+    const migrated = createRunStore(db)
+    assert.deepEqual(migrated.executions('run-one'), [
+      { id: 'first.0', graphNodeId: 'parent-a', status: 'queued' },
+      { id: 'shared.1', graphNodeId: 'parent-b', status: 'completed' },
+    ])
+    assert.deepEqual(migrated.executions('run-two'), [
+      { id: 'second.0', graphNodeId: 'parent-a', status: 'failed' },
+      { id: 'shared.2', graphNodeId: 'parent-b', status: 'idle' },
+    ])
+    migrated.create({
+      id: 'run-three',
+      graphId: 'graph-one',
+      snapshot: {},
+      executions: [
+        { id: 'first.0', graphNodeId: 'parent-a', status: 'queued' },
+        { id: 'second.0', graphNodeId: 'parent-a', status: 'queued' },
+      ],
+      bibleVersionId: null,
+      exemplarSha256s: [],
+      at: new Date().toISOString(),
+    })
+    migrated.setStatus('run-three', 'first.0', 'completed')
+    close()
+
+    db = new Database(filename)
+    const reopened = createRunStore(db)
+    assert.deepEqual(reopened.executions('run-one'), [
+      { id: 'first.0', graphNodeId: 'parent-a', status: 'queued' },
+      { id: 'shared.1', graphNodeId: 'parent-b', status: 'completed' },
+    ])
+    assert.deepEqual(reopened.executions('run-two'), [
+      { id: 'second.0', graphNodeId: 'parent-a', status: 'failed' },
+      { id: 'shared.2', graphNodeId: 'parent-b', status: 'idle' },
+    ])
+    assert.deepEqual(reopened.executions('run-three'), [
+      { id: 'first.0', graphNodeId: 'parent-a', status: 'completed' },
+      { id: 'second.0', graphNodeId: 'parent-a', status: 'queued' },
+    ])
+  } finally {
+    close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 })

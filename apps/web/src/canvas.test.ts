@@ -114,6 +114,7 @@ type CanvasClient = Omit<
   | 'setOpenRouterCredential'
   | 'clearOpenRouterCredential'
   | 'startRun'
+  | 'openRun'
   | 'subscribeRun'
 > & {
   nodeTypes?: GraphClient['nodeTypes']
@@ -127,6 +128,7 @@ type CanvasClient = Omit<
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
   clearOpenRouterCredential?: GraphClient['clearOpenRouterCredential']
   startRun?: GraphClient['startRun']
+  openRun?: GraphClient['openRun']
   subscribeRun?: GraphClient['subscribeRun']
 }
 
@@ -175,6 +177,11 @@ async function render(client: CanvasClient) {
       client.startRun ??
       (async () => {
         throw new Error('start should not run')
+      }),
+    openRun:
+      client.openRun ??
+      (async () => {
+        throw new Error('open run should not run')
       }),
     subscribeRun:
       client.subscribeRun ??
@@ -2455,5 +2462,296 @@ test('a local tier row shows a model field', async () => {
     setControlValue(tierMode('text'), 'openrouter')
   })
   assert.equal(document.querySelector('[aria-label="text model"]'), null)
+  await view.cleanup()
+})
+
+
+function artifactFor(value: string): StatusEvent['artifacts'][number] {
+  return {
+    sha256: createHash('sha256').update(value).digest('hex'),
+    mediaType: textMediaType,
+    byteLength: new TextEncoder().encode(value).byteLength,
+    meta: { kind: 'lore', canonChecked: 'no' },
+  }
+}
+
+function executionRows(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('.execution-row')]
+}
+
+test('every adjacent AD-9 pair wins independently of child order and active statuses compete', async () => {
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.ok(onStatus)
+  const precedence = [
+    'failed',
+    'needs decision',
+    'waiting for approval',
+    'retrying',
+    'validating',
+    'running',
+    'queued',
+    'cached',
+    'completed',
+    'idle',
+  ] as const
+  for (let index = 0; index < precedence.length - 1; index += 1) {
+    const higher = precedence[index]
+    const lower = precedence[index + 1]
+    assert.ok(higher && lower)
+    await act(async () => {
+      onStatus?.(statusEvent(parentId, higher, { executionId: `${parentId}.0` }))
+      onStatus?.(statusEvent(parentId, lower, { executionId: `${parentId}.1` }))
+    })
+    assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, higher)
+    await act(async () => {
+      onStatus?.(statusEvent(parentId, lower, { executionId: `${parentId}.0` }))
+      onStatus?.(statusEvent(parentId, higher, { executionId: `${parentId}.1` }))
+    })
+    assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, higher)
+  }
+  assert.equal(nodeCount(), '1')
+  assert.equal(graphNodes().length, 1)
+  assert.equal(executionRows().length, 2)
+  await view.cleanup()
+})
+
+test('child rows keep first-seen order and card artifact and tokens do not follow event recency', async () => {
+  const first = artifactFor('first child')
+  const second = artifactFor('second child')
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async readBlob(sha256) {
+      return new TextEncoder().encode(sha256 === first.sha256 ? 'first child' : 'second child')
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'running', { executionId: `${parentId}.1`, tokenIn: 9, tokenOut: 8 }))
+    onStatus?.(statusEvent(parentId, 'completed', {
+      executionId: `${parentId}.0`,
+      artifacts: [first],
+      tokenIn: 1,
+      tokenOut: 2,
+    }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'running')
+  assert.equal(graphNodes()[0]?.querySelector('.node-artifact')?.textContent, first.sha256)
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'completed', {
+      executionId: `${parentId}.1`,
+      artifacts: [second],
+      tokenIn: 9,
+      tokenOut: 8,
+    }))
+  })
+  assert.deepEqual(executionRows().map((row) => row.getAttribute('data-execution-id')), [`${parentId}.1`, `${parentId}.0`])
+  assert.deepEqual(executionRows().map((row) => row.querySelector('.execution-status')?.textContent), ['completed', 'completed'])
+  assert.equal(graphNodes()[0]?.querySelector('.node-artifact')?.textContent, first.sha256)
+  assert.equal(graphNodes()[0]?.querySelector('.node-tokens')?.textContent, 'in 1 out 2')
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'failed', { executionId: `${parentId}.1` }))
+  })
+  assert.deepEqual(executionRows().map((row) => row.getAttribute('data-execution-id')), [`${parentId}.1`, `${parentId}.0`])
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'failed')
+  assert.equal(graphNodes()[0]?.querySelector('.node-artifact')?.textContent, first.sha256)
+  assert.equal(executionRows()[0]?.querySelector('.execution-artifact'), null)
+  await view.cleanup()
+})
+
+test('a successful consecutive Start clears old executions and ignores its late events', async () => {
+  const oldArtifact = artifactFor('old artifact')
+  const newArtifact = artifactFor('new artifact')
+  const listeners = new Map<string, (event: StatusEvent) => void>()
+  let resolveOldRead: ((bytes: Uint8Array) => void) | null = null
+  let starts = 0
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async readBlob(sha256) {
+      if (sha256 === oldArtifact.sha256) {
+        return new Promise<Uint8Array>((resolve) => {
+          resolveOldRead = resolve
+        })
+      }
+      return new TextEncoder().encode('new artifact')
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      starts += 1
+      return { runId: starts === 1 ? '00000000-0000-4000-8000-0000000000f1' : '00000000-0000-4000-8000-0000000000f2' }
+    },
+    subscribeRun(runId, listener) {
+      listeners.set(runId, listener)
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  const firstRun = '00000000-0000-4000-8000-0000000000f1'
+  const secondRun = '00000000-0000-4000-8000-0000000000f2'
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    listeners.get(firstRun)?.(statusEvent(parentId, 'completed', {
+      runId: firstRun,
+      executionId: `${parentId}.0`,
+      artifacts: [oldArtifact],
+    }))
+  })
+  await act(async () => {
+    graphNodes()[0]?.querySelector('.node-artifact')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(resolveOldRead)
+
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.equal(executionRows().length, 0)
+  assert.equal(document.querySelector('.artifact-text'), null)
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'idle')
+  await act(async () => {
+    listeners.get(firstRun)?.(statusEvent(parentId, 'failed', {
+      runId: firstRun,
+      executionId: `${parentId}.0`,
+    }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'idle')
+  assert.equal(executionRows().length, 0)
+  await act(async () => {
+    resolveOldRead?.(new TextEncoder().encode('old artifact'))
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.artifact-text'), null)
+  assert.equal(document.querySelector('.artifact-read'), null)
+  await act(async () => {
+    listeners.get(secondRun)?.(statusEvent(parentId, 'completed', {
+      runId: secondRun,
+      executionId: `${parentId}.0`,
+      artifacts: [newArtifact],
+    }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'completed')
+  assert.equal(executionRows().length, 1)
+  await act(async () => {
+    graphNodes()[0]?.querySelector('.node-artifact')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    for (let attempt = 0; document.querySelector('.artifact-text') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.artifact-text')?.textContent, 'new artifact')
+  assert.equal(document.querySelector('.artifact-read'), null)
+  await view.cleanup()
+})
+
+test('only the latest child artifact selection can publish an asynchronous read', async () => {
+  const first = artifactFor('first read')
+  const second = artifactFor('second read')
+  const pending = new Map<string, (bytes: Uint8Array) => void>()
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    readBlob(sha256) {
+      return new Promise((resolve) => pending.set(sha256, resolve))
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'completed', { executionId: `${parentId}.0`, artifacts: [first] }))
+    onStatus?.(statusEvent(parentId, 'completed', { executionId: `${parentId}.1`, artifacts: [second] }))
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-execution-id="${parentId}.0"] .execution-artifact`)?.click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-execution-id="${parentId}.1"] .execution-artifact`)?.click()
+  })
+  assert.equal(pending.size, 2)
+  await act(async () => {
+    pending.get(second.sha256)?.(new TextEncoder().encode('second read'))
+    for (let attempt = 0; document.querySelector('.artifact-text') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.artifact-text')?.textContent, 'second read')
+  await act(async () => {
+    pending.get(first.sha256)?.(new TextEncoder().encode('first read'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(document.querySelector('.artifact-text')?.textContent, 'second read')
   await view.cleanup()
 })

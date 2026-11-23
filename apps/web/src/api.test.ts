@@ -204,7 +204,7 @@ test('start and subscribe use the command table and carry nodeId', async () => {
   const sha = 'ab'.repeat(32)
   const event = {
     runId,
-    executionId: '00000000-0000-4000-8000-0000000000f2',
+    executionId: `${nodeId}.0`,
     graphNodeId: nodeId,
     status: 'completed',
     delta: null,
@@ -271,6 +271,68 @@ test('a failed list rejects', async () => {
     assert.ok(error instanceof Error)
     assert.equal((error as { code?: string }).code, 'list-failed')
     assert.equal(error.message, "Couldn't read the list.")
+    return true
+  })
+})
+
+
+test('open run uses the shared command and parses aggregate and execution statuses', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const graphId = '00000000-0000-4000-8000-0000000000aa'
+  const nodeId = '00000000-0000-4000-8000-0000000000bb'
+  const result = {
+    snapshot: {
+      document: { schemaVersion: 1, id: graphId, name: 'Split', nodes: [], edges: [] },
+      plan: { executions: [], edges: [] },
+    },
+    graphNodeStatuses: { [nodeId]: 'running' },
+    executions: [
+      { id: `${nodeId}.0`, graphNodeId: nodeId, status: 'completed' },
+      { id: `${nodeId}.1`, graphNodeId: nodeId, status: 'running' },
+    ],
+    records: [
+      { seq: 1, kind: 'pin', at: '2026-11-22T00:00:00.000Z', executionId: null, sha256s: [] },
+    ],
+  }
+  const calls: { url: string; method: string | undefined }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method })
+    return jsonResponse(200, result)
+  })
+  assert.deepEqual(await client.openRun(runId), result)
+  assert.deepEqual(calls, [{ url: `http://127.0.0.1:8787/runs/${runId}`, method: 'GET' }])
+
+  const malformed = [
+    {
+      ...result,
+      executions: [{ id: `${nodeId}.invalid`, graphNodeId: nodeId, status: 'completed' }],
+    },
+    {
+      ...result,
+      records: [{
+        seq: 2,
+        kind: 'node-finished',
+        at: '2026-11-22T00:00:01.000Z',
+        executionId: `${nodeId}.0`,
+        sha256s: ['not-a-checksum'],
+      }],
+    },
+  ]
+  for (const body of malformed) {
+    const invalid = createRunnerClient(async () => jsonResponse(200, body))
+    await assert.rejects(invalid.openRun(runId), (error: unknown) => {
+      assert.ok(error instanceof GraphRequestError)
+      assert.equal(error.code, 'invalid-graph')
+      return true
+    })
+  }
+
+  const missing = createRunnerClient(async () =>
+    jsonResponse(404, { error: { code: 'not-found', message: 'No run with that id.' } }),
+  )
+  await assert.rejects(missing.openRun(runId), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, 'not-found')
     return true
   })
 })

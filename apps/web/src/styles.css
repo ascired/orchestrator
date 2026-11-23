@@ -196,6 +196,35 @@ select:focus,
   white-space: normal;
 }
 
+.execution-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.execution-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.execution-id,
+.execution-artifact {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+}
+
+.execution-artifact {
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+}
+
 .artifact-text,
 .artifact-read,
 .canon-note {

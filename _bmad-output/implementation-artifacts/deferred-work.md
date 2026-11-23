@@ -7,3 +7,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-6-route-each-tier-outside-the-graph.md`
   summary: A page on another origin can clear or replace the OpenRouter credential and rewrite a tier route, because a simple POST is handled even when CORS withholds the allow-origin header.
   evidence: The new handlers parse JSON without checking Origin, and clear is a body-less POST. The runner already does this for graph save: the origin test only asserts that a foreign Origin does not get Access-Control-Allow-Origin. This story keeps CORS to GET and POST, so the gate belongs on the shared middleware, with a status this spec does not name.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-8-expand-a-split-into-child-executions.md`
+  summary: Unsplit idle executions remain absent from the inspector because no initial idle status event is emitted for them.
+  evidence: The runner suppressed all non-queued initial events before this story and still does; the split work adds initial idle events only for the explicitly required critic clones.

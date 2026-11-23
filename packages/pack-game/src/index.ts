@@ -11,6 +11,10 @@ export type TypeRegistrar = {
       required: boolean
     }[]
     targetMediaType: 'text' | 'image' | null
+    split?: (config: Record<string, unknown>) => {
+      config: Record<string, unknown>
+      meta: Record<string, string>
+    }[]
   }): void
 }
 

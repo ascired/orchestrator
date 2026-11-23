@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-19-2026 15:01
-last_updated: 11-21-2026 21:05
+last_updated: 11-23-2026 05:34
 project: orchestrator
 project_key: NOKEY
 tracking_system: file-system
@@ -43,7 +43,7 @@ development_status:
   1-5-pin-a-world-bible-and-attach-exemplars: review
   1-6-route-each-tier-outside-the-graph: review
   1-7-run-a-text-node-and-read-its-artifact: review
-  1-8-expand-a-split-into-child-executions: backlog
+  1-8-expand-a-split-into-child-executions: review
   1-9-retry-one-failed-node: backlog
   1-10-judge-with-a-checklist-until-the-bound: backlog
   1-11-leave-needs-decision: backlog

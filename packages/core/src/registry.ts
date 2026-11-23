@@ -37,11 +37,17 @@ export type NodePort = {
   required: boolean
 }
 
+export type SplitResult = {
+  config: Record<string, unknown>
+  meta: Record<string, string>
+}
+
 export type NodeTypeDefinition = {
   typeId: string
   configSchema: Record<string, unknown>
   ports: NodePort[]
   targetMediaType: 'text' | 'image' | null
+  split?: (config: Record<string, unknown>) => SplitResult[]
 }
 
 export type Registry = {
@@ -134,6 +140,7 @@ function admit(types: Map<string, NodeTypeDefinition>, definition: NodeTypeDefin
       required: port.required,
     })),
     targetMediaType: definition.targetMediaType,
+    ...(definition.split === undefined ? {} : { split: definition.split }),
   })
 }
 
@@ -148,7 +155,12 @@ function packId(typeId: string): string {
 }
 
 function isDefinition(definition: NodeTypeDefinition): boolean {
-  return isConfigSchema(definition.configSchema) && isPorts(definition.ports) && isTarget(definition.targetMediaType)
+  return (
+    isConfigSchema(definition.configSchema) &&
+    isPorts(definition.ports) &&
+    isTarget(definition.targetMediaType) &&
+    (definition.split === undefined || typeof definition.split === 'function')
+  )
 }
 
 function isConfigSchema(value: unknown): value is Record<string, unknown> {

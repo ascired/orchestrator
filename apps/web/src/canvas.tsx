@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Handle, Position, ReactFlow, ViewportPortal, type Edge as FlowEdge, type Node as FlowNode, type NodeProps } from '@xyflow/react'
 import {
+  aggregateExecutionStatus,
   errorCodes,
   refusedCriticTarget,
   refusedDataEdge,
@@ -32,12 +33,15 @@ type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
 type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string; model: string }
 type PortView = { id: string; direction: 'in' | 'out' }
 type NodeRun = {
+  executionId: string
+  graphNodeId: string
   status: ExecutionStatus
   tokenIn: number | null
   tokenOut: number | null
   artifact: ArtifactRef | null
 }
 type OpenArtifact = {
+  executionId: string
   nodeId: string
   text: string
   refused: boolean
@@ -45,6 +49,7 @@ type OpenArtifact = {
 }
 type FieldError = { nodeId: string; field: 'checklist' | 'bound'; message: string }
 type CardData = {
+  executionId: string
   instruction: string
   ports: PortView[]
   status: ExecutionStatus
@@ -53,7 +58,7 @@ type CardData = {
   artifact: ArtifactRef | null
   onSourceClick: (nodeId: string, portId: string) => void
   onTargetClick: (nodeId: string, portId: string) => void
-  onOpenArtifact: (nodeId: string) => void
+  onOpenArtifact: (executionId: string) => void
 }
 type CardNode = FlowNode<CardData, 'card'>
 type SchemaField =
@@ -97,7 +102,7 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
           className="node-artifact"
           onClick={(event) => {
             event.stopPropagation()
-            data.onOpenArtifact(id)
+            data.onOpenArtifact(data.executionId)
           }}
         >
           {data.artifact.sha256}
@@ -164,6 +169,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const saving = useRef(false)
   const starting = useRef(false)
   const stopRun = useRef<(() => void) | null>(null)
+  const activeRunId = useRef<string | null>(null)
+  const artifactRequest = useRef(0)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
   const flowRef = useRef<HTMLDivElement>(null)
@@ -210,6 +217,8 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   useEffect(() => {
     return () => {
+      activeRunId.current = null
+      artifactRequest.current += 1
       stopRun.current?.()
     }
   }, [])
@@ -321,6 +330,10 @@ export function Canvas({ client }: { client: GraphClient }) {
           exemplarSha256s: [...chosen],
         })
         stopRun.current?.()
+        activeRunId.current = started.runId
+        artifactRequest.current += 1
+        setNodeRuns({})
+        setOpened(null)
         stopRun.current = client.subscribeRun(started.runId, (event) => {
           applyStatus(event)
         })
@@ -343,9 +356,12 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function applyStatus(event: StatusEvent) {
+    if (event.runId !== activeRunId.current) return
     setNodeRuns((current) => ({
       ...current,
-      [event.graphNodeId]: {
+      [event.executionId]: {
+        executionId: event.executionId,
+        graphNodeId: event.graphNodeId,
         status: event.status,
         tokenIn: event.tokenIn,
         tokenOut: event.tokenOut,
@@ -354,23 +370,34 @@ export function Canvas({ client }: { client: GraphClient }) {
     }))
   }
 
-  async function openArtifact(nodeId: string) {
-    const run = nodeRuns[nodeId]
+  async function openArtifact(executionId: string) {
+    const run = nodeRuns[executionId]
     const artifact = run?.artifact
-    if (!artifact) return
-    if (nodeId !== selectedId) armed.current = null
-    setSelectedId(nodeId)
+    if (!artifact || !run) return
+    const request = ++artifactRequest.current
+    if (run.graphNodeId !== selectedId) armed.current = null
+    setSelectedId(run.graphNodeId)
+    setOpened(null)
+    const publish = (text: string, refused: boolean) => {
+      if (request !== artifactRequest.current) return
+      setOpened({
+        executionId,
+        nodeId: run.graphNodeId,
+        text,
+        refused,
+        canonChecked: artifact.meta.canonChecked,
+      })
+    }
     try {
       const bytes = await client.readBlob(artifact.sha256)
       const hash = await digestHex(bytes)
       if (hash !== artifact.sha256) {
-        setOpened({ nodeId, text: '', refused: true, canonChecked: artifact.meta.canonChecked })
+        publish('', true)
         return
       }
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      setOpened({ nodeId, text, refused: false, canonChecked: artifact.meta.canonChecked })
+      publish(new TextDecoder('utf-8', { fatal: true }).decode(bytes), false)
     } catch {
-      setOpened({ nodeId, text: '', refused: true, canonChecked: artifact.meta.canonChecked })
+      publish('', true)
     }
   }
 
@@ -803,36 +830,48 @@ export function Canvas({ client }: { client: GraphClient }) {
   const message = listOpen ? listMessage(listPhase, graphs.length) : null
   const typeIds = types.map((entry) => entry.typeId)
   const selected = document.nodes.find((node) => node.id === selectedId) ?? null
+  const runsByNode = new Map<string, NodeRun[]>()
+  for (const run of Object.values(nodeRuns)) {
+    const runs = runsByNode.get(run.graphNodeId)
+    if (runs) runs.push(run)
+    else runsByNode.set(run.graphNodeId, [run])
+  }
+  const selectedRuns = selected ? runsByNode.get(selected.id) ?? [] : []
   const selectedSchema = selected ? types.find((entry) => entry.typeId === selected.typeId)?.configSchema : undefined
   const fields = schemaFields(selectedSchema)
-  const flowNodes: CardNode[] = document.nodes.map((node) => ({
-    id: node.id,
-    type: 'card',
-    position: node.position,
-    selected: node.id === selectedId,
-    focusable: true,
-    initialWidth: cardWidth,
-    initialHeight: cardHeight,
-    data: {
-      instruction: instructionText(
-        types.find((entry) => entry.typeId === node.typeId)?.configSchema,
-        node.config,
-      ),
-      ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
-        id: port.id,
-        direction: port.direction,
-      })),
-      status: nodeRuns[node.id]?.status ?? 'idle',
-      tokenIn: nodeRuns[node.id]?.tokenIn ?? null,
-      tokenOut: nodeRuns[node.id]?.tokenOut ?? null,
-      artifact: nodeRuns[node.id]?.artifact ?? null,
-      onSourceClick,
-      onTargetClick,
-      onOpenArtifact: (nodeId) => {
-        void openArtifact(nodeId)
+  const flowNodes: CardNode[] = document.nodes.map((node) => {
+    const executions = runsByNode.get(node.id) ?? []
+    const latest = executions.at(-1)
+    return {
+      id: node.id,
+      type: 'card',
+      position: node.position,
+      selected: node.id === selectedId,
+      focusable: true,
+      initialWidth: cardWidth,
+      initialHeight: cardHeight,
+      data: {
+        executionId: latest?.executionId ?? '',
+        instruction: instructionText(
+          types.find((entry) => entry.typeId === node.typeId)?.configSchema,
+          node.config,
+        ),
+        ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
+          id: port.id,
+          direction: port.direction,
+        })),
+        status: aggregateExecutionStatus(executions.map((execution) => execution.status)),
+        tokenIn: latest?.tokenIn ?? null,
+        tokenOut: latest?.tokenOut ?? null,
+        artifact: latest?.artifact ?? null,
+        onSourceClick,
+        onTargetClick,
+        onOpenArtifact: (executionId) => {
+          void openArtifact(executionId)
+        },
       },
-    },
-  }))
+    }
+  })
   const flowEdges: FlowEdge[] = document.edges.map((edge) => ({
     id: edge.id,
     source: edge.source,
@@ -1358,6 +1397,27 @@ export function Canvas({ client }: { client: GraphClient }) {
               )
             })
           : null}
+        {selectedRuns.length > 0 ? (
+          <ol className="execution-list">
+            {selectedRuns.map((run) => (
+              <li className="execution-row" data-execution-id={run.executionId} key={run.executionId}>
+                <span className="execution-id">{run.executionId}</span>
+                <span className="execution-status" data-status={run.status}>
+                  {run.status}
+                </span>
+                {run.artifact ? (
+                  <button
+                    type="button"
+                    className="execution-artifact"
+                    onClick={() => void openArtifact(run.executionId)}
+                  >
+                    {run.artifact.sha256}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        ) : null}
         {opened && selected && opened.nodeId === selected.id ? (
           <>
             {opened.refused ? (

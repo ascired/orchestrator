@@ -44,7 +44,7 @@ export type RunStore = {
   }): void
   append(runId: string, entry: NewRecord): RecordEntry
   records(runId: string): RecordEntry[]
-  setStatus(executionId: string, status: string): void
+  setStatus(runId: string, executionId: string, status: string): void
   count(): number
   has(id: string): boolean
   snapshot(id: string): unknown
@@ -80,6 +80,29 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     PRIMARY KEY (run_id, seq)
   )`)
 
+  const executionColumns = db.prepare('PRAGMA table_info(executions)').all() as {
+    name: string
+    pk: number
+  }[]
+  const runScoped =
+    executionColumns.find((column) => column.name === 'run_id')?.pk === 1 &&
+    executionColumns.find((column) => column.name === 'id')?.pk === 2
+  if (!runScoped) {
+    db.transaction(() => {
+      db.exec(`CREATE TABLE executions_migrated (
+        id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        graph_node_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        PRIMARY KEY (run_id, id)
+      )`)
+      db.exec(`INSERT INTO executions_migrated (id, run_id, graph_node_id, status)
+        SELECT id, run_id, graph_node_id, status FROM executions ORDER BY rowid ASC`)
+      db.exec('DROP TABLE executions')
+      db.exec('ALTER TABLE executions_migrated RENAME TO executions')
+    })()
+  }
+
   const live = new Map<string, LiveRun>()
   const insertRun = db.prepare('INSERT INTO runs (id, graph_id, snapshot) VALUES (?, ?, ?)')
   const insertExecution = db.prepare(
@@ -89,7 +112,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     'INSERT INTO record_entries (run_id, seq, kind, at, execution_id, body) VALUES (?, ?, ?, ?, ?, ?)',
   )
   const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM record_entries WHERE run_id = ?')
-  const updateStatus = db.prepare('UPDATE executions SET status = ? WHERE id = ?')
+  const updateStatus = db.prepare('UPDATE executions SET status = ? WHERE run_id = ? AND id = ?')
   const countRuns = db.prepare('SELECT COUNT(*) AS n FROM runs')
   const readRun = db.prepare('SELECT snapshot FROM runs WHERE id = ?')
   const readRecords = db.prepare(
@@ -183,8 +206,8 @@ export function createRunStore(db: SqliteDatabase): RunStore {
         return entry
       })
     },
-    setStatus(executionId, status) {
-      updateStatus.run(status, executionId)
+    setStatus(runId, executionId, status) {
+      updateStatus.run(status, runId, executionId)
     },
     count() {
       return (countRuns.get() as { n: number }).n

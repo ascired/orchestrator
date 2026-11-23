@@ -3,9 +3,19 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
-import { createGateway, registerKernel, runTextNodes, createRegistry, type Registry, type TextRoute } from '@orchestrator/core'
+import {
+  createExecutionPlan,
+  createGateway,
+  registerKernel,
+  runTextNodes,
+  createRegistry,
+  type ExecutionPlan,
+  type Registry,
+  type TextRoute,
+} from '@orchestrator/core'
 import { register as registerGamePack, runGameText } from '@orchestrator/pack-game'
 import {
+  aggregateExecutionStatus,
   bibleVersionStoreSchema,
   errorBody,
   errorCodes,
@@ -13,6 +23,7 @@ import {
   credentialPresenceSchema,
   graphCommands,
   graphSaveSchema,
+  openRunResultSchema,
   openRouterCredentialSchema,
   refusedCriticTarget,
   refusedDataEdge,
@@ -313,13 +324,27 @@ export function createApp(options: {
     }
     const refusal = criticRefusal(document.nodes, options.registry)
     if (refusal) return c.json(errorBody(refusal.code, refusal.message, refusal.nodeId), 400)
+    const listed = options.registry.list()
+    let plan: ExecutionPlan
+    try {
+      plan = createExecutionPlan({
+        document,
+        types: listed,
+        createId: () => randomUUID().toLowerCase(),
+      })
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const runnable = new Set(
+      listed.filter((definition) => definition.typeId === 'game.text' || definition.split).map((definition) => definition.typeId),
+    )
+    const executions = plan.executions.map((execution) => ({
+      id: execution.id,
+      graphNodeId: execution.graphNodeId,
+      status: runnable.has(execution.typeId) ? 'queued' : 'idle',
+    }))
     const routes = tierRoutes.list()
     const runId = randomUUID().toLowerCase()
-    const executions = document.nodes.map((node) => ({
-      id: randomUUID().toLowerCase(),
-      graphNodeId: node.id,
-      status: node.typeId === 'game.text' ? 'queued' : 'idle',
-    }))
     const exemplarSha256s = [...parsed.data.exemplarSha256s]
     try {
       runs.create({
@@ -327,6 +352,7 @@ export function createApp(options: {
         graphId: document.id,
         snapshot: {
           document,
+          plan,
           bibleVersionId: parsed.data.bibleVersionId,
           exemplarSha256s,
           routes,
@@ -340,15 +366,17 @@ export function createApp(options: {
     } catch {
       return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
     }
-    for (const execution of executions) {
-      if (execution.status !== 'queued') continue
-      runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, 'queued', null, null, null))
+    const statusByExecutionId = new Map(executions.map((execution) => [execution.id, execution.status]))
+    for (const execution of plan.executions) {
+      const storedStatus = statusByExecutionId.get(execution.id)
+      if (storedStatus !== 'queued' && !execution.criticClone) continue
+      const status = storedStatus === 'queued' ? 'queued' : 'idle'
+      runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, status, null, null, null))
     }
     const textRoute = routes.find((route) => route.tier === 'text') ?? null
     void launchTextRun({
       runId,
-      document,
-      executions,
+      plan,
       bibleSha256,
       textExemplars: pinned.filter((item) => item.mediaType === textMediaType).map((item) => item.sha256),
       textRoute,
@@ -361,6 +389,32 @@ export function createApp(options: {
       runs.settle(runId)
     })
     return c.json(startRunResultSchema.parse({ runId }))
+  })
+
+  app.on(graphCommands.openRun.method, graphCommands.openRun.path, (c) => {
+    const runs = options.runs
+    const runId = c.req.param('runId') ?? ''
+    if (!runs || !runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    const snapshot = runs.snapshot(runId) as { document: GraphDocument }
+    const executions = runs.executions(runId)
+    const graphNodeStatuses = Object.fromEntries(
+      snapshot.document.nodes.map((node) => [
+        node.id,
+        aggregateExecutionStatus(
+          executions
+            .filter((execution) => execution.graphNodeId === node.id)
+            .map((execution) => execution.status as StatusEvent['status']),
+        ),
+      ]),
+    )
+    return c.json(
+      openRunResultSchema.parse({
+        snapshot,
+        graphNodeStatuses,
+        executions,
+        records: runs.records(runId),
+      }),
+    )
   })
 
   app.on(graphCommands.subscribeRun.method, graphCommands.subscribeRun.path, (c) => {
@@ -630,8 +684,7 @@ function eventStream(runs: RunStore, runId: string): Response {
 
 function launchTextRun(input: {
   runId: string
-  document: GraphDocument
-  executions: { id: string; graphNodeId: string; status: string }[]
+  plan: ExecutionPlan
   bibleSha256: string | null
   textExemplars: string[]
   textRoute: TierRoute | null
@@ -641,38 +694,42 @@ function launchTextRun(input: {
   registry: Registry
   fetchImpl: typeof fetch
 }): Promise<void> {
-  const executionByNode = new Map(input.executions.map((execution) => [execution.graphNodeId, execution.id]))
+  const executionById = new Map(input.plan.executions.map((execution) => [execution.id, execution]))
   const route = gatewayRoute(input.textRoute)
   const local = input.textRoute?.mode === 'local'
   const run = async () => {
     await runTextNodes({
-      nodes: input.document.nodes,
-      edges: input.document.edges,
+      nodes: input.plan.executions.map((execution) => ({ id: execution.id, typeId: execution.typeId })),
+      edges: input.plan.edges,
       inputPorts(typeId) {
         const type = input.registry.list().find((entry) => entry.typeId === typeId)
         return (type?.ports ?? [])
           .filter((port) => port.direction === 'in')
           .map((port) => ({ id: port.id, required: port.required }))
       },
-      isText: (typeId) => typeId === 'game.text',
+      isText: (typeId) =>
+        typeId === 'game.text' || input.registry.list().some((entry) => entry.typeId === typeId && entry.split !== undefined),
       localLimit: local ? (input.textRoute?.concurrency ?? 1) : 1,
       needsPermit: () => local,
       onRunning(nodeId) {
-        const executionId = executionByNode.get(nodeId)
-        if (!executionId) return
-        input.runs.setStatus(executionId, 'running')
+        const execution = executionById.get(nodeId)
+        if (!execution) return
+        input.runs.setStatus(input.runId, execution.id, 'running')
         input.runs.append(input.runId, {
           kind: 'node-started',
           at: new Date().toISOString(),
-          executionId,
+          executionId: execution.id,
           sha256s: [],
         })
-        input.runs.pushEvent(input.runId, statusEvent(input.runId, executionId, nodeId, 'running', null, null, null))
+        input.runs.pushEvent(
+          input.runId,
+          statusEvent(input.runId, execution.id, execution.graphNodeId, 'running', null, null, null),
+        )
       },
       async execute(nodeId, inputs) {
-        const node = input.document.nodes.find((item) => item.id === nodeId)
-        if (!node || !route) throw new Error('The text route is unset.')
-        const executionId = executionByNode.get(nodeId) ?? ''
+        const execution = executionById.get(nodeId)
+        if (!execution || !route) throw new Error('The text route is unset.')
+        const executionId = execution.id
         let tokenIn: number | null = null
         let tokenOut: number | null = null
         const gateway = createGateway({
@@ -694,7 +751,7 @@ function launchTextRun(input: {
           credential: input.tierRoutes.readCredential(),
         })
         const ref = await runGameText({
-          config: node.config,
+          config: execution.config,
           inputs,
           bible: input.bibleSha256 === null ? null : { sha256: input.bibleSha256 },
           exemplars: input.textExemplars.map((sha256) => ({ sha256 })),
@@ -726,6 +783,7 @@ function launchTextRun(input: {
           mediaType: textMediaType,
           byteLength: ref.byteLength,
           meta: {
+            ...execution.meta,
             kind: ref.meta.kind,
             canonChecked: input.bibleSha256 === null ? 'no' : 'yes',
           },
@@ -733,21 +791,21 @@ function launchTextRun(input: {
         return { ref: published, tokenIn, tokenOut }
       },
       onCompleted(nodeId, outcome) {
-        const executionId = executionByNode.get(nodeId)
-        if (!executionId) return
-        input.runs.setStatus(executionId, 'completed')
+        const execution = executionById.get(nodeId)
+        if (!execution) return
+        input.runs.setStatus(input.runId, execution.id, 'completed')
         input.runs.append(input.runId, {
           kind: 'node-finished',
           at: new Date().toISOString(),
-          executionId,
+          executionId: execution.id,
           sha256s: [outcome.ref.sha256],
         })
         input.runs.pushEvent(
           input.runId,
           statusEvent(
             input.runId,
-            executionId,
-            nodeId,
+            execution.id,
+            execution.graphNodeId,
             'completed',
             outcome.ref,
             outcome.tokenIn,
@@ -756,16 +814,19 @@ function launchTextRun(input: {
         )
       },
       onFailed(nodeId) {
-        const executionId = executionByNode.get(nodeId)
-        if (!executionId) return
-        input.runs.setStatus(executionId, 'failed')
+        const execution = executionById.get(nodeId)
+        if (!execution) return
+        input.runs.setStatus(input.runId, execution.id, 'failed')
         input.runs.append(input.runId, {
           kind: 'node-finished',
           at: new Date().toISOString(),
-          executionId,
+          executionId: execution.id,
           sha256s: [],
         })
-        input.runs.pushEvent(input.runId, statusEvent(input.runId, executionId, nodeId, 'failed', null, null, null))
+        input.runs.pushEvent(
+          input.runId,
+          statusEvent(input.runId, execution.id, execution.graphNodeId, 'failed', null, null, null),
+        )
       },
     })
   }
