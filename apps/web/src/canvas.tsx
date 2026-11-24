@@ -50,6 +50,15 @@ type OpenArtifact = {
   canonChecked: 'yes' | 'no'
 }
 type FieldError = { nodeId: string; field: 'checklist' | 'bound'; message: string }
+type GateDraft = {
+  targetExecutionId: string
+  criticExecutionId: string
+  targetConfig: Record<string, unknown>
+  checklist: ChecklistItem[]
+  bound: number | undefined
+  sha256: string | null
+  targetTypeId: string
+}
 type CardData = {
   executionId: string
   instruction: string
@@ -162,6 +171,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [credentialDraft, setCredentialDraft] = useState('')
   const [nodeRuns, setNodeRuns] = useState<Record<string, NodeRun>>({})
   const [checklistRows, setChecklistRows] = useState<ChecklistRow[]>([])
+  const [gateDraft, setGateDraft] = useState<GateDraft | null>(null)
   const [opened, setOpened] = useState<OpenArtifact | null>(null)
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
   const [startNotice, setStartNotice] = useState<string | null>(null)
@@ -176,6 +186,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const stopRun = useRef<(() => void) | null>(null)
   const activeRunId = useRef<string | null>(null)
   const pendingRetries = useRef(new Set<string>())
+  const pendingGate = useRef(false)
   const artifactRequest = useRef(0)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
@@ -394,6 +405,89 @@ export function Canvas({ client }: { client: GraphClient }) {
     } catch (error) {
       pendingRetries.current.delete(executionId)
       setNotice(noticeFrom(error))
+    }
+  }
+
+  function resubscribe(runId: string) {
+    stopRun.current?.()
+    stopRun.current = client.subscribeRun(runId, (event) => {
+      applyStatus(event)
+    })
+  }
+
+  async function admitReject() {
+    const runId = activeRunId.current
+    const draft = gateDraft
+    if (!runId || !draft || pendingGate.current) return
+    if (!draft.sha256) {
+      setStartNotice('That decision is not ready.')
+      return
+    }
+    pendingGate.current = true
+    try {
+      await client.decide(runId, {
+        executionId: draft.targetExecutionId,
+        sha256: draft.sha256,
+        action: 'reject',
+      })
+      setNotice(null)
+      setStartNotice('Returned to idle.')
+      setGateDraft(null)
+      if (activeRunId.current !== runId) return
+      resubscribe(runId)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    } finally {
+      pendingGate.current = false
+    }
+  }
+
+  async function admitEditAndRerun() {
+    const runId = activeRunId.current
+    const draft = gateDraft
+    if (!runId || !draft || pendingGate.current) return
+    pendingGate.current = true
+    try {
+      await client.editAndRerun(runId, {
+        executionId: draft.targetExecutionId,
+        config: draft.targetConfig,
+        checklist: draft.checklist,
+      })
+      setNotice(null)
+      setStartNotice(null)
+      setGateDraft(null)
+      if (activeRunId.current !== runId) return
+      resubscribe(runId)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    } finally {
+      pendingGate.current = false
+    }
+  }
+
+  async function admitRaiseBound() {
+    const runId = activeRunId.current
+    const draft = gateDraft
+    if (!runId || !draft || pendingGate.current) return
+    if (draft.bound === undefined) {
+      setStartNotice('That decision is not ready.')
+      return
+    }
+    pendingGate.current = true
+    try {
+      await client.raiseTheBound(runId, {
+        executionId: draft.criticExecutionId,
+        bound: draft.bound,
+      })
+      setNotice(null)
+      setStartNotice(null)
+      setGateDraft(null)
+      if (activeRunId.current !== runId) return
+      resubscribe(runId)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    } finally {
+      pendingGate.current = false
     }
   }
 
@@ -827,6 +921,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function changeField(key: string, value: string) {
+    if (gateDraft) {
+      if (key === 'checklist' || key === 'bound' || key === 'targetNodeId') return
+      setGateDraft({ ...gateDraft, targetConfig: { ...gateDraft.targetConfig, [key]: value } })
+      return
+    }
     if (!selectedId) return
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
     if (!node) return
@@ -834,13 +933,20 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function changeBound(text: string) {
-    if (!selectedId) return
-    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
-    if (!node) return
     if (text !== '' && text !== '0' && !/^[1-9]\d*$/.test(text)) {
       setEditGeneration((generation) => generation + 1)
       return
     }
+    if (gateDraft) {
+      setGateDraft({
+        ...gateDraft,
+        bound: text === '' ? undefined : Number(text),
+      })
+      return
+    }
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
     const config = { ...node.config }
     if (text === '') delete config.bound
     else config.bound = Number(text)
@@ -848,6 +954,10 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function writeChecklist(items: ChecklistItem[]) {
+    if (gateDraft) {
+      setGateDraft({ ...gateDraft, checklist: items })
+      return
+    }
     if (!selectedId) return
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
     if (!node) return
@@ -869,10 +979,13 @@ export function Canvas({ client }: { client: GraphClient }) {
   const selectedGate =
     selectedType?.targetMediaType != null &&
     (selectedStatus === 'waiting for approval' || selectedStatus === 'needs decision')
+  const selectedNeedsDecision =
+    selectedType?.targetMediaType != null && selectedStatus === 'needs decision'
   const selectedRunKey = selectedRuns.map((run) => `${run.executionId}:${run.status}`).join('|')
   useEffect(() => {
     if (!selectedGate) {
       setChecklistRows((current) => (current.length === 0 ? current : []))
+      setGateDraft((current) => (current === null ? current : null))
       return
     }
     const runId = activeRunId.current
@@ -892,9 +1005,63 @@ export function Canvas({ client }: { client: GraphClient }) {
           )
           .at(-1)
         setChecklistRows(match?.rows ?? [])
+        if (selectedStatus !== 'needs decision') {
+          setGateDraft(null)
+          return
+        }
+        const refuseGateDraft = () => {
+          setGateDraft(null)
+          setStartNotice('Decision controls could not be loaded.')
+        }
+        const criticId = [...ids][0]
+        if (!criticId) {
+          refuseGateDraft()
+          return
+        }
+        const plan = planFromSnapshot(result.snapshot)
+        const critic = plan?.find((execution) => execution.id === criticId)
+        if (!critic) {
+          refuseGateDraft()
+          return
+        }
+        const targetKey = critic.config.targetNodeId
+        if (typeof targetKey !== 'string' || targetKey === '') {
+          refuseGateDraft()
+          return
+        }
+        const target =
+          plan?.find((execution) => execution.id === targetKey) ??
+          plan?.find((execution) => execution.graphNodeId === targetKey)
+        if (!target) {
+          refuseGateDraft()
+          return
+        }
+        const finished = result.records
+          .filter((record) => record.kind === 'node-finished' && record.executionId === target.id)
+          .at(-1)
+        const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
+        const bound = typeof critic.config.bound === 'number' ? critic.config.bound : undefined
+        setStartNotice((current) =>
+          current === 'Decision controls could not be loaded.' ? null : current,
+        )
+        setGateDraft({
+          targetExecutionId: target.id,
+          criticExecutionId: critic.id,
+          targetConfig: { ...target.config },
+          checklist: checklistItems(critic.config.checklist),
+          bound,
+          sha256,
+          targetTypeId: target.typeId,
+        })
       })
       .catch(() => {
-        if (!cancelled) setChecklistRows([])
+        if (!cancelled) {
+          setChecklistRows([])
+          setGateDraft(null)
+          if (selectedStatus === 'needs decision') {
+            setStartNotice('Decision controls could not be loaded.')
+          }
+        }
       })
     return () => {
       cancelled = true
@@ -902,6 +1069,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   }, [client, selectedGate, selectedRunKey, selectedStatus])
   const selectedSchema = selectedType?.configSchema
   const fields = schemaFields(selectedSchema)
+  const gateTargetType = gateDraft ? types.find((entry) => entry.typeId === gateDraft.targetTypeId) : undefined
+  const gateTargetFields = schemaFields(gateTargetType?.configSchema)
   const flowNodes: CardNode[] = document.nodes.map((node) => {
     const executions = runsByNode.get(node.id) ?? []
     const latest = executions.at(-1)
@@ -1370,9 +1539,59 @@ export function Canvas({ client }: { client: GraphClient }) {
         data-edit-generation={editGeneration}
         data-gate={selectedGate ? 'yes' : 'no'}
       >
+        {selectedNeedsDecision && gateDraft
+          ? gateTargetFields.map((field) => {
+              const stored = gateDraft.targetConfig[field.key]
+              const value = typeof stored === 'string' ? stored : ''
+              if (field.kind === 'enum') {
+                return (
+                  <label className="field-label" key={`gate-target-${field.key}`}>
+                    {field.title}
+                    <select
+                      className="field-control"
+                      value={value}
+                      onChange={(event) => {
+                        changeField(field.key, event.target.value)
+                      }}
+                      onKeyDown={onFieldKeyDown}
+                    >
+                      {field.options.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              }
+              if (field.kind === 'string') {
+                return (
+                  <label className="field-label" key={`gate-target-${field.key}`}>
+                    {field.title}
+                    <textarea
+                      className="field-control"
+                      value={value}
+                      onChange={(event) => {
+                        changeField(field.key, event.target.value)
+                      }}
+                      onKeyDown={onFieldKeyDown}
+                    />
+                  </label>
+                )
+              }
+              return null
+            })
+          : null}
         {selected
           ? fields.map((field) => {
-              const stored = selected.config[field.key]
+              if (gateDraft && field.key === 'targetNodeId') return null
+              const stored = gateDraft
+                ? field.key === 'checklist'
+                  ? gateDraft.checklist
+                  : field.key === 'bound'
+                    ? gateDraft.bound
+                    : selected.config[field.key]
+                : selected.config[field.key]
               const value = typeof stored === 'string' ? stored : ''
               if (field.kind === 'checklist') {
                 const items = checklistItems(stored)
@@ -1435,6 +1654,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   </label>
                 )
               }
+              if (gateDraft) return null
               return (
                 <label className="field-label" key={field.key}>
                   {field.title}
@@ -1512,6 +1732,46 @@ export function Canvas({ client }: { client: GraphClient }) {
               </li>
             ))}
           </ol>
+        ) : null}
+        {selectedNeedsDecision && gateDraft ? (
+          <div className="decision-cluster" role="group" aria-label="Needs decision">
+            <button
+              type="button"
+              className="decision-action"
+              onClick={() => void admitReject()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitReject()
+              }}
+            >
+              Reject
+            </button>
+            <button
+              type="button"
+              className="decision-action"
+              onClick={() => void admitEditAndRerun()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitEditAndRerun()
+              }}
+            >
+              Edit and rerun
+            </button>
+            <button
+              type="button"
+              className="decision-action"
+              onClick={() => void admitRaiseBound()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitRaiseBound()
+              }}
+            >
+              Raise the bound
+            </button>
+          </div>
         ) : null}
         {opened && selected && opened.nodeId === selected.id ? (
           <>
@@ -1659,4 +1919,23 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function planFromSnapshot(
+  snapshot: unknown,
+): { id: string; graphNodeId: string; typeId: string; config: Record<string, unknown> }[] | null {
+  if (!isRecord(snapshot) || !isRecord(snapshot.plan) || !Array.isArray(snapshot.plan.executions)) return null
+  const executions: { id: string; graphNodeId: string; typeId: string; config: Record<string, unknown> }[] = []
+  for (const item of snapshot.plan.executions) {
+    if (!isRecord(item)) continue
+    if (typeof item.id !== 'string' || typeof item.graphNodeId !== 'string' || typeof item.typeId !== 'string') continue
+    if (!isRecord(item.config)) continue
+    executions.push({
+      id: item.id,
+      graphNodeId: item.graphNodeId,
+      typeId: item.typeId,
+      config: item.config,
+    })
+  }
+  return executions
 }

@@ -3,6 +3,10 @@ import {
   bibleVersionSchema,
   blobPath,
   credentialPresenceSchema,
+  decideResultSchema,
+  decideRunPath,
+  editAndRerunPath,
+  editAndRerunResultSchema,
   errorBodySchema,
   exemplarListSchema,
   exemplarRefSchema,
@@ -13,6 +17,8 @@ import {
   openGraphPath,
   openRunPath,
   openRunResultSchema,
+  raiseTheBoundPath,
+  raiseTheBoundResultSchema,
   retryExecutionResultSchema,
   retryRunPath,
   runEventsPath,
@@ -21,6 +27,7 @@ import {
   tierRouteListSchema,
   tierRouteSchema,
   type BibleVersion,
+  type ChecklistItem,
   type CredentialPresence,
   type ExemplarRef,
   type GraphDocument,
@@ -70,6 +77,18 @@ export type GraphClient = {
   clearOpenRouterCredential(): Promise<CredentialPresence>
   startRun(input: StartRunBody): Promise<{ runId: string }>
   retryExecution(runId: string, executionId: string): Promise<{ runId: string; executionId: string }>
+  decide(
+    runId: string,
+    input: { executionId: string; sha256: string; action: 'reject' | 'accept' },
+  ): Promise<{ runId: string; executionId: string }>
+  editAndRerun(
+    runId: string,
+    input: { executionId: string; config: Record<string, unknown>; checklist?: ChecklistItem[] },
+  ): Promise<{ runId: string; executionId: string }>
+  raiseTheBound(
+    runId: string,
+    input: { executionId: string; bound: number },
+  ): Promise<{ runId: string; executionId: string }>
   openRun(runId: string): Promise<OpenRunResult>
   subscribeRun(runId: string, onStatus: (event: StatusEvent) => void): () => void
 }
@@ -240,6 +259,51 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)
       const parsed = retryExecutionResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async decide(runId, input) {
+      const response = await fetchImpl(`${baseUrl}${decideRunPath(runId)}`, {
+        method: graphCommands.decide.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          executionId: input.executionId,
+          sha256: input.sha256,
+          action: input.action,
+        }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = decideResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async editAndRerun(runId, input) {
+      const payload: { executionId: string; config: Record<string, unknown>; checklist?: ChecklistItem[] } = {
+        executionId: input.executionId,
+        config: input.config,
+      }
+      if (input.checklist !== undefined) payload.checklist = input.checklist
+      const response = await fetchImpl(`${baseUrl}${editAndRerunPath(runId)}`, {
+        method: graphCommands.editAndRerun.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = editAndRerunResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async raiseTheBound(runId, input) {
+      const response = await fetchImpl(`${baseUrl}${raiseTheBoundPath(runId)}`, {
+        method: graphCommands.raiseTheBound.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ executionId: input.executionId, bound: input.bound }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = raiseTheBoundResultSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
       return parsed.data
     },

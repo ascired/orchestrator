@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
+import { Ajv2020 } from 'ajv/dist/2020.js'
 import {
   CountedFailure,
   createExecutionPlan,
@@ -23,6 +24,10 @@ import {
   aggregateExecutionStatus,
   artifactRefSchema,
   bibleVersionStoreSchema,
+  decideBodySchema,
+  decideResultSchema,
+  editAndRerunBodySchema,
+  editAndRerunResultSchema,
   errorBody,
   errorCodes,
   exemplarRefSchema,
@@ -33,6 +38,8 @@ import {
   graphSaveSchema,
   openRunResultSchema,
   openRouterCredentialSchema,
+  raiseTheBoundBodySchema,
+  raiseTheBoundResultSchema,
   refusedCriticTarget,
   refusedDataEdge,
   retryExecutionBodySchema,
@@ -461,6 +468,189 @@ export function createApp(options: {
     )
   })
 
+  app.on(graphCommands.decide.method, graphCommands.decide.path, async (c) => {
+    const runs = options.runs
+    if (!runs) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    const runId = c.req.param('runId') ?? ''
+    if (!runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = decideBodySchema.safeParse(body)
+    if (!parsed.success) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const snapshot = storedSnapshot(runs.snapshot(runId))
+    if (!snapshot) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const target = snapshot.plan.executions.find((execution) => execution.id === parsed.data.executionId)
+    if (!target) return c.json(errorBody(errorCodes.notFound, 'No execution with that id.'), 404)
+    if (isCriticType(target.typeId)) {
+      return c.json(errorBody(errorCodes.invalidState, 'That execution cannot decide.'), 400)
+    }
+    const critic = criticForTarget(snapshot.plan, target)
+    if (!critic) return c.json(errorBody(errorCodes.invalidState, 'That execution cannot decide.'), 400)
+    const statuses = runs.executions(runId)
+    const criticStatus = statuses.find((execution) => execution.id === critic.id)?.status
+    if (criticStatus !== 'needs decision') {
+      return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
+    }
+    if (parsed.data.action === 'accept') {
+      return c.json(errorBody(errorCodes.invalidState, 'Accept is refused at needs decision.'), 400)
+    }
+    const published = latestFinishedHash(runs.records(runId), target.id)
+    if (published !== parsed.data.sha256) {
+      return c.json(errorBody(errorCodes.checksumMismatch, 'That checksum is not that execution output.'), 400)
+    }
+    runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: target.id,
+      sha256s: [parsed.data.sha256],
+      action: 'reject',
+    })
+    runs.setStatus(runId, target.id, 'idle')
+    runs.setStatus(runId, critic.id, 'idle')
+    runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'idle', null, null, null, null))
+    runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'idle', null, null, null, null))
+    return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
+  })
+
+  app.on(graphCommands.editAndRerun.method, graphCommands.editAndRerun.path, async (c) => {
+    const runs = options.runs
+    const blobs = options.blobs
+    const tierRoutes = options.tierRoutes
+    if (!runs || !blobs || !tierRoutes) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    const runId = c.req.param('runId') ?? ''
+    if (!runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = editAndRerunBodySchema.safeParse(body)
+    if (!parsed.success) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const raw = runs.snapshot(runId)
+    const snapshot = storedSnapshot(raw)
+    if (!snapshot || !isPlainObject(raw)) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const target = snapshot.plan.executions.find((execution) => execution.id === parsed.data.executionId)
+    if (!target) return c.json(errorBody(errorCodes.notFound, 'No execution with that id.'), 404)
+    if (isCriticType(target.typeId)) {
+      return c.json(errorBody(errorCodes.invalidState, 'A critic cannot edit and rerun.'), 400)
+    }
+    const critic = criticForTarget(snapshot.plan, target)
+    if (!critic) return c.json(errorBody(errorCodes.invalidState, 'That execution cannot edit and rerun.'), 400)
+    const criticStatus = runs.executions(runId).find((execution) => execution.id === critic.id)?.status
+    if (criticStatus !== 'needs decision') {
+      return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
+    }
+    const type = options.registry.list().find((entry) => entry.typeId === target.typeId)
+    if (!type || !configMatches(type.configSchema, parsed.data.config)) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const plan = {
+      ...snapshot.plan,
+      executions: snapshot.plan.executions.map((execution) => {
+        if (execution.id === target.id) return { ...execution, config: structuredClone(parsed.data.config) }
+        if (execution.id === critic.id && parsed.data.checklist !== undefined) {
+          return {
+            ...execution,
+            config: { ...execution.config, checklist: structuredClone(parsed.data.checklist) },
+          }
+        }
+        return execution
+      }),
+    }
+    runs.replaceSnapshot(runId, { ...raw, plan })
+    runs.setStatus(runId, target.id, 'queued')
+    runs.setStatus(runId, critic.id, 'retrying')
+    runs.reopen(runId)
+    runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'queued', null, null, null, null))
+    runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'retrying', null, null, null, null))
+    enqueueLaunch(runId, runs, () =>
+      launchTextRun({
+        runId,
+        claimedExecutionId: target.id,
+        restartCritic: true,
+        runs,
+        blobs,
+        tierRoutes,
+        registry: options.registry,
+        fetchImpl: options.fetchImpl ?? fetch,
+      }),
+    )
+    return c.json(editAndRerunResultSchema.parse({ runId, executionId: target.id }))
+  })
+
+  app.on(graphCommands.raiseTheBound.method, graphCommands.raiseTheBound.path, async (c) => {
+    const runs = options.runs
+    const blobs = options.blobs
+    const tierRoutes = options.tierRoutes
+    if (!runs || !blobs || !tierRoutes) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    const runId = c.req.param('runId') ?? ''
+    if (!runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = raiseTheBoundBodySchema.safeParse(body)
+    if (!parsed.success) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const raw = runs.snapshot(runId)
+    const snapshot = storedSnapshot(raw)
+    if (!snapshot || !isPlainObject(raw)) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const critic = snapshot.plan.executions.find((execution) => execution.id === parsed.data.executionId)
+    if (!critic) return c.json(errorBody(errorCodes.notFound, 'No execution with that id.'), 404)
+    if (!isCriticType(critic.typeId)) {
+      return c.json(errorBody(errorCodes.invalidState, 'A target cannot raise the bound.'), 400)
+    }
+    const criticStatus = runs.executions(runId).find((execution) => execution.id === critic.id)?.status
+    if (criticStatus !== 'needs decision') {
+      return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
+    }
+    const targetId = critic.config.targetNodeId
+    if (typeof targetId !== 'string' || targetId === '') {
+      return c.json(errorBody(errorCodes.invalidState, 'That critic has no target.'), 400)
+    }
+    const target = snapshot.plan.executions.find(
+      (execution) => execution.id === targetId || execution.graphNodeId === targetId,
+    )
+    if (!target) return c.json(errorBody(errorCodes.invalidState, 'That critic has no target.'), 400)
+    const plan = {
+      ...snapshot.plan,
+      executions: snapshot.plan.executions.map((execution) =>
+        execution.id === critic.id
+          ? { ...execution, config: { ...execution.config, bound: parsed.data.bound } }
+          : execution,
+      ),
+    }
+    runs.replaceSnapshot(runId, { ...raw, plan })
+    runs.setStatus(runId, target.id, 'queued')
+    runs.setStatus(runId, critic.id, 'retrying')
+    runs.reopen(runId)
+    runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'queued', null, null, null, null))
+    runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'retrying', null, null, null, null))
+    enqueueLaunch(runId, runs, () =>
+      launchTextRun({
+        runId,
+        claimedExecutionId: target.id,
+        restartCritic: true,
+        runs,
+        blobs,
+        tierRoutes,
+        registry: options.registry,
+        fetchImpl: options.fetchImpl ?? fetch,
+      }),
+    )
+    return c.json(raiseTheBoundResultSchema.parse({ runId, executionId: critic.id }))
+  })
+
   app.on(graphCommands.openRun.method, graphCommands.openRun.path, (c) => {
     const runs = options.runs
     const runId = c.req.param('runId') ?? ''
@@ -756,6 +946,7 @@ function eventStream(runs: RunStore, runId: string): Response {
 function launchTextRun(input: {
   runId: string
   claimedExecutionId?: string
+  restartCritic?: boolean
   runs: RunStore
   blobs: BlobStore
   tierRoutes: TierRouteStore
@@ -794,18 +985,13 @@ function launchTextRun(input: {
       statuses.set(claimed, 'failed')
     }
   }
-  const skipCritic = new Set(claimed ? [claimed] : [])
+  const skipCritic = new Set(claimed && !input.restartCritic ? [claimed] : [])
   const holding = new Set<string>()
   const retries = new Set<string>()
   const latestRef = new Map<string, ArtifactRef>(outputs)
   const misses = new Map<string, { itemId: string; reason: string }[]>()
   const spent = readSpent(input.runs.snapshot(input.runId))
-  const criticFor = (execution: PlanExecution) =>
-    snapshot.plan.executions.find((candidate) => {
-      if (candidate.typeId !== 'core.critic-text' && candidate.typeId !== 'core.critic-vision') return false
-      const targetId = candidate.config.targetNodeId
-      return typeof targetId === 'string' && targetId !== '' && (targetId === execution.id || targetId === execution.graphNodeId)
-    })
+  const criticFor = (execution: PlanExecution) => criticForTarget(snapshot.plan, execution)
 
   const emit = (
     execution: PlanExecution,
@@ -1120,6 +1306,28 @@ function readSpent(snapshot: unknown): Map<string, number> {
 function boundOf(critic: PlanExecution): number {
   const bound = critic.config.bound
   return typeof bound === 'number' && Number.isInteger(bound) && bound >= 0 ? bound : 0
+}
+
+function isCriticType(typeId: string): boolean {
+  return typeId === 'core.critic-text' || typeId === 'core.critic-vision'
+}
+
+function criticForTarget(plan: ExecutionPlan, execution: PlanExecution): PlanExecution | undefined {
+  return plan.executions.find((candidate) => {
+    if (!isCriticType(candidate.typeId)) return false
+    const targetId = candidate.config.targetNodeId
+    return typeof targetId === 'string' && targetId !== '' && (targetId === execution.id || targetId === execution.graphNodeId)
+  })
+}
+
+function configMatches(schema: Record<string, unknown>, config: Record<string, unknown>): boolean {
+  try {
+    const ajv = new Ajv2020({ allErrors: true, allowUnionTypes: true })
+    const validate = ajv.compile(schema)
+    return validate(config) === true
+  } catch {
+    return false
+  }
 }
 
 function checklistOf(config: Record<string, unknown>): { itemId: string }[] {

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { blobPath, graphCommands, pngMediaType, retryRunPath, textMediaType } from '@orchestrator/contracts'
+import {
+  blobPath,
+  decideRunPath,
+  editAndRerunPath,
+  graphCommands,
+  pngMediaType,
+  raiseTheBoundPath,
+  retryRunPath,
+  textMediaType,
+} from '@orchestrator/contracts'
 import { createRunnerClient, GraphRequestError } from './api.ts'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -424,4 +433,50 @@ test('retry uses the shared command and error envelope', async () => {
     assert.equal(error.code, 'invalid-graph')
     return true
   })
+})
+
+test('decide, edit and rerun, and raise the bound use the shared commands', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const executionId = '00000000-0000-4000-8000-0000000000c1'
+  const sha256 = 'ab'.repeat(32)
+  const calls: { url: string; method: string | undefined; body: unknown }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: init?.body })
+    return jsonResponse(200, { runId, executionId })
+  })
+
+  assert.deepEqual(
+    await client.decide(runId, { executionId, sha256, action: 'reject' }),
+    { runId, executionId },
+  )
+  assert.equal(calls[0]?.method, graphCommands.decide.method)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${decideRunPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[0]?.body)), { executionId, sha256, action: 'reject' })
+
+  const config = { kind: 'lore', instruction: 'Rewrite' }
+  const checklist = [{ itemId: 'item-1', text: 'voice' }]
+  assert.deepEqual(
+    await client.editAndRerun(runId, { executionId, config, checklist }),
+    { runId, executionId },
+  )
+  assert.equal(calls[1]?.method, graphCommands.editAndRerun.method)
+  assert.equal(calls[1]?.url, `http://127.0.0.1:8787${editAndRerunPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[1]?.body)), { executionId, config, checklist })
+
+  assert.deepEqual(await client.raiseTheBound(runId, { executionId, bound: 2 }), { runId, executionId })
+  assert.equal(calls[2]?.method, graphCommands.raiseTheBound.method)
+  assert.equal(calls[2]?.url, `http://127.0.0.1:8787${raiseTheBoundPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[2]?.body)), { executionId, bound: 2 })
+
+  const refused = createRunnerClient(async () =>
+    jsonResponse(400, { error: { code: 'invalid-state', message: 'Accept is refused at needs decision.' } }),
+  )
+  await assert.rejects(
+    refused.decide(runId, { executionId, sha256, action: 'accept' }),
+    (error: unknown) => {
+      assert.ok(error instanceof GraphRequestError)
+      assert.equal(error.code, 'invalid-state')
+      return true
+    },
+  )
 })

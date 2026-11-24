@@ -3,7 +3,13 @@ import Database from 'better-sqlite3'
 
 type SqliteDatabase = InstanceType<typeof Database>
 
-export type RecordKind = 'pin' | 'node-started' | 'node-finished' | 'model-call' | 'checklist-result'
+export type RecordKind =
+  | 'pin'
+  | 'node-started'
+  | 'node-finished'
+  | 'model-call'
+  | 'checklist-result'
+  | 'gate-decision'
 
 export type ChecklistRow = {
   itemId: string
@@ -18,6 +24,7 @@ export type RecordEntry = {
   executionId: string | null
   sha256s: string[]
   rows?: ChecklistRow[]
+  action?: 'reject' | 'accept'
   bibleVersionId?: string | null
   exemplarSha256s?: string[]
   tier?: string
@@ -192,6 +199,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       const seq = (nextSeq.get(runId) as { seq: number }).seq
       const body: Record<string, unknown> = { sha256s: entry.sha256s }
       if (entry.rows !== undefined) body.rows = entry.rows
+      if (entry.action !== undefined) body.action = entry.action
       if (entry.bibleVersionId !== undefined) body.bibleVersionId = entry.bibleVersionId
       if (entry.exemplarSha256s !== undefined) body.exemplarSha256s = entry.exemplarSha256s
       if (entry.tier !== undefined) body.tier = entry.tier
@@ -222,6 +230,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
         }
         const rows = checklistRows(body.rows)
         if (rows) entry.rows = rows
+        if (body.action === 'reject' || body.action === 'accept') entry.action = body.action
         if ('bibleVersionId' in body) entry.bibleVersionId = body.bibleVersionId as string | null
         if ('exemplarSha256s' in body) entry.exemplarSha256s = stringList(body.exemplarSha256s)
         if (typeof body.tier === 'string') entry.tier = body.tier

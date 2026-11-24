@@ -122,6 +122,7 @@ select:focus,
 .checklist-add,
 .checklist-remove,
 .execution-retry,
+.decision-action,
 .row-open,
 .name-field,
 .node-type-field {
@@ -139,11 +140,27 @@ select:focus,
 .tier-clear,
 .checklist-add,
 .checklist-remove,
-.execution-retry {
+.execution-retry,
+.decision-action {
   padding: 4px 12px;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 2px;
+}
+
+.decision-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid #8A4B08;
+  border-radius: 2px;
+}
+
+.decision-action {
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
 }
 
 .start {

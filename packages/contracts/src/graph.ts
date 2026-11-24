@@ -321,6 +321,57 @@ export const retryExecutionResultSchema = z
   })
   .strict()
 
+export const decideBodySchema = z
+  .object({
+    executionId: executionIdSchema,
+    sha256: sha256Hex,
+    action: z.enum(['reject', 'accept']),
+  })
+  .strict()
+
+export const decideResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+    executionId: executionIdSchema,
+  })
+  .strict()
+
+export const checklistItemSchema = z
+  .object({
+    itemId: z.string().min(1),
+    text: z.string(),
+  })
+  .strict()
+
+export const editAndRerunBodySchema = z
+  .object({
+    executionId: executionIdSchema,
+    config: z.record(z.string(), z.unknown()),
+    checklist: z.array(checklistItemSchema).optional(),
+  })
+  .strict()
+
+export const editAndRerunResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+    executionId: executionIdSchema,
+  })
+  .strict()
+
+export const raiseTheBoundBodySchema = z
+  .object({
+    executionId: executionIdSchema,
+    bound: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export const raiseTheBoundResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+    executionId: executionIdSchema,
+  })
+  .strict()
+
 export const statusEventSchema = z
   .object({
     runId: lowercaseUuid,
@@ -345,11 +396,12 @@ export const openRunExecutionSchema = z
 export const openRunRecordSchema = z
   .object({
     seq: z.number().int().positive(),
-    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call', 'checklist-result']),
+    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call', 'checklist-result', 'gate-decision']),
     at: z.string(),
     executionId: executionIdSchema.nullable(),
     sha256s: z.array(sha256Hex),
     rows: z.array(checklistRowSchema).optional(),
+    action: z.enum(['reject', 'accept']).optional(),
     bibleVersionId: lowercaseUuid.nullable().optional(),
     exemplarSha256s: z.array(sha256Hex).optional(),
     tier: z.string().optional(),
@@ -386,6 +438,9 @@ export const graphCommands = {
   clearOpenRouterCredential: { method: 'POST', path: '/openrouter-credential/clear' },
   startRun: { method: 'POST', path: '/runs' },
   retryExecution: { method: 'POST', path: '/runs/:runId/retry' },
+  decide: { method: 'POST', path: '/runs/:runId/decide' },
+  editAndRerun: { method: 'POST', path: '/runs/:runId/edit-and-rerun' },
+  raiseTheBound: { method: 'POST', path: '/runs/:runId/raise-the-bound' },
   openRun: { method: 'GET', path: '/runs/:runId' },
   subscribeRun: { method: 'GET', path: '/runs/:runId/events' },
 } as const
@@ -400,6 +455,18 @@ export function openRunPath(runId: string): string {
 
 export function retryRunPath(runId: string): string {
   return graphCommands.retryExecution.path.replace(':runId', encodeURIComponent(runId))
+}
+
+export function decideRunPath(runId: string): string {
+  return graphCommands.decide.path.replace(':runId', encodeURIComponent(runId))
+}
+
+export function editAndRerunPath(runId: string): string {
+  return graphCommands.editAndRerun.path.replace(':runId', encodeURIComponent(runId))
+}
+
+export function raiseTheBoundPath(runId: string): string {
+  return graphCommands.raiseTheBound.path.replace(':runId', encodeURIComponent(runId))
 }
 
 export function runEventsPath(runId: string): string {
@@ -447,6 +514,13 @@ export type StartRunBody = z.infer<typeof startRunBodySchema>
 export type StartRunResult = z.infer<typeof startRunResultSchema>
 export type RetryExecutionBody = z.infer<typeof retryExecutionBodySchema>
 export type RetryExecutionResult = z.infer<typeof retryExecutionResultSchema>
+export type DecideBody = z.infer<typeof decideBodySchema>
+export type DecideResult = z.infer<typeof decideResultSchema>
+export type ChecklistItem = z.infer<typeof checklistItemSchema>
+export type EditAndRerunBody = z.infer<typeof editAndRerunBodySchema>
+export type EditAndRerunResult = z.infer<typeof editAndRerunResultSchema>
+export type RaiseTheBoundBody = z.infer<typeof raiseTheBoundBodySchema>
+export type RaiseTheBoundResult = z.infer<typeof raiseTheBoundResultSchema>
 export type StatusEvent = z.infer<typeof statusEventSchema>
 
 export type GatewayText = {
