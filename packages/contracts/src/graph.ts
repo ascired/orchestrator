@@ -18,6 +18,7 @@ export const errorCodes = {
   boundMissing: 'bound-missing',
   credentialMissing: 'credential-missing',
   invalidState: 'invalid-state',
+  exportFailed: 'export-failed',
 } as const
 
 export const textMediaType = 'text/plain; charset=utf-8'
@@ -336,6 +337,19 @@ export const decideResultSchema = z
   })
   .strict()
 
+export const exportBodySchema = z
+  .object({
+    runId: lowercaseUuid,
+    directory: z.string().min(1),
+  })
+  .strict()
+
+export const exportResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+  })
+  .strict()
+
 export const checklistItemSchema = z
   .object({
     itemId: z.string().min(1),
@@ -447,6 +461,7 @@ export const graphCommands = {
   startRun: { method: 'POST', path: '/runs' },
   retryExecution: { method: 'POST', path: '/runs/:runId/retry' },
   decide: { method: 'POST', path: '/runs/:runId/decide' },
+  export: { method: 'POST', path: '/runs/:runId/export' },
   editAndRerun: { method: 'POST', path: '/runs/:runId/edit-and-rerun' },
   raiseTheBound: { method: 'POST', path: '/runs/:runId/raise-the-bound' },
   openRun: { method: 'GET', path: '/runs/:runId' },
@@ -467,6 +482,10 @@ export function retryRunPath(runId: string): string {
 
 export function decideRunPath(runId: string): string {
   return graphCommands.decide.path.replace(':runId', encodeURIComponent(runId))
+}
+
+export function exportRunPath(runId: string): string {
+  return graphCommands.export.path.replace(':runId', encodeURIComponent(runId))
 }
 
 export function editAndRerunPath(runId: string): string {
@@ -524,6 +543,8 @@ export type RetryExecutionBody = z.infer<typeof retryExecutionBodySchema>
 export type RetryExecutionResult = z.infer<typeof retryExecutionResultSchema>
 export type DecideBody = z.infer<typeof decideBodySchema>
 export type DecideResult = z.infer<typeof decideResultSchema>
+export type ExportBody = z.infer<typeof exportBodySchema>
+export type ExportResult = z.infer<typeof exportResultSchema>
 export type ChecklistItem = z.infer<typeof checklistItemSchema>
 export type EditAndRerunBody = z.infer<typeof editAndRerunBodySchema>
 export type EditAndRerunResult = z.infer<typeof editAndRerunResultSchema>

@@ -15,6 +15,7 @@ import {
   type GraphSave,
   type GraphSummary,
   type NodeTypeEntry,
+  type OpenRunRecord,
   type StatusEvent,
   type TierName,
   type TierRoute,
@@ -80,6 +81,30 @@ type SchemaField =
   | { key: string; title: string; kind: 'checklist' }
 type ChecklistItem = { itemId: string; text: string }
 type ArmedPort = { nodeId: string; portId: string }
+
+function latestGateDecisionForExport(
+  records: readonly OpenRunRecord[],
+  sha256: string,
+): 'accept' | 'reject' | null {
+  let action: 'accept' | 'reject' | null = null
+  for (const record of records) {
+    if (record.kind !== 'gate-decision' || !record.sha256s.includes(sha256)) continue
+    if (record.action === 'accept' || record.action === 'reject') action = record.action
+  }
+  return action
+}
+
+function hasExportableAccept(records: readonly OpenRunRecord[]): boolean {
+  const hashes = new Set<string>()
+  for (const record of records) {
+    if (record.kind !== 'gate-decision') continue
+    for (const sha256 of record.sha256s) hashes.add(sha256)
+  }
+  for (const sha256 of hashes) {
+    if (latestGateDecisionForExport(records, sha256) === 'accept') return true
+  }
+  return false
+}
 
 function GraphNode({ id, data }: NodeProps<CardNode>) {
   return (
@@ -181,6 +206,14 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [opened, setOpened] = useState<OpenArtifact | null>(null)
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
   const [startNotice, setStartNotice] = useState<string | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportPath, setExportPath] = useState('')
+  const [exportFailure, setExportFailure] = useState<string | null>(null)
+  const [exportConfirming, setExportConfirming] = useState(false)
+  const exportButtonRef = useRef<HTMLButtonElement>(null)
+  const exportPanelRef = useRef<HTMLDivElement>(null)
+  const exportWasOpen = useRef(false)
+  const exportRunId = useRef<string | null>(null)
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
@@ -237,6 +270,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (routesWasOpen.current && !routesOpen) tierRoutesButtonRef.current?.focus()
     routesWasOpen.current = routesOpen
   }, [routesOpen])
+
+  useEffect(() => {
+    if (!exportOpen) return
+    const panel = exportPanelRef.current
+    if (!panel) return
+    const field = panel.querySelector<HTMLElement>('.export-path')
+    ;(field ?? panel).focus()
+  }, [exportOpen])
+
+  useEffect(() => {
+    if (exportWasOpen.current && !exportOpen) exportButtonRef.current?.focus()
+    exportWasOpen.current = exportOpen
+  }, [exportOpen])
 
   useEffect(() => {
     return () => {
@@ -605,6 +651,70 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   function closeRoutes() {
     setRoutesOpen(false)
+  }
+
+  async function openExport() {
+    const runId = activeRunId.current
+    if (!runId) return
+    try {
+      const result = await client.openRun(runId)
+      if (!hasExportableAccept(result.records)) return
+      setExportFailure(null)
+      setExportPath('')
+      setExportConfirming(false)
+      exportRunId.current = runId
+      setExportOpen(true)
+    } catch {
+      // withhold the dialog when the record cannot be read
+    }
+  }
+
+  function closeExport() {
+    setExportOpen(false)
+    setExportFailure(null)
+    setExportConfirming(false)
+    exportRunId.current = null
+  }
+
+  async function confirmExport() {
+    if (exportConfirming) return
+    const directory = exportPath.trim()
+    if (directory === '') {
+      setExportFailure('Nothing was copied.')
+      return
+    }
+    const runId = exportRunId.current
+    if (!runId) return
+    setExportFailure(null)
+    setExportConfirming(true)
+    try {
+      await client.exportRun(runId, { runId, directory })
+      closeExport()
+    } catch (error) {
+      if (error instanceof GraphRequestError && error.code === errorCodes.exportFailed) {
+        setExportFailure('Nothing was copied.')
+        return
+      }
+      setExportFailure('Nothing was copied.')
+    } finally {
+      setExportConfirming(false)
+    }
+  }
+
+  function onExportKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeExport()
+      return
+    }
+    if (exportConfirming) return
+    if (event.key !== 'Enter') return
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    if (target.classList.contains('export-confirm') || target.classList.contains('export-path')) {
+      event.preventDefault()
+      void confirmExport()
+    }
   }
 
   function onRoutesKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -1328,6 +1438,14 @@ export function Canvas({ client }: { client: GraphClient }) {
           </button>
           <button
             type="button"
+            className="export-open"
+            ref={exportButtonRef}
+            onClick={() => void openExport()}
+          >
+            Export
+          </button>
+          <button
+            type="button"
             className="graphs-open"
             ref={graphsButtonRef}
             onClick={() => void openList()}
@@ -1452,6 +1570,37 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ))}
               </ul>
             ) : null}
+          </div>
+        ) : null}
+        {exportOpen ? (
+          <div
+            className="export-dialog"
+            role="dialog"
+            aria-label="Export"
+            tabIndex={-1}
+            ref={exportPanelRef}
+            onKeyDown={onExportKeyDown}
+          >
+            <label className="export-label">
+              Directory
+              <input
+                className="export-path field-control"
+                aria-label="Export directory"
+                value={exportPath}
+                onChange={(event) => {
+                  setExportPath(event.target.value)
+                }}
+              />
+            </label>
+            {exportFailure ? <p className="export-failure">{exportFailure}</p> : null}
+            <button
+              type="button"
+              className="export-confirm"
+              disabled={exportConfirming}
+              onClick={() => void confirmExport()}
+            >
+              Confirm
+            </button>
           </div>
         ) : null}
         {routesOpen ? (

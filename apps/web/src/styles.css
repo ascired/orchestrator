@@ -68,6 +68,7 @@ textarea:focus,
 select:focus,
 .graphs-panel:focus,
 .tier-routes-panel:focus,
+.export-dialog:focus,
 .react-flow__node:focus {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
@@ -118,6 +119,7 @@ select:focus,
 .place,
 .graphs-open,
 .tier-routes-open,
+.export-open,
 .tier-clear,
 .checklist-add,
 .checklist-remove,
@@ -138,6 +140,7 @@ select:focus,
 .place,
 .graphs-open,
 .tier-routes-open,
+.export-open,
 .tier-clear,
 .checklist-add,
 .checklist-remove,
@@ -591,4 +594,44 @@ select.field-control {
 .tier-credential-missing,
 .tier-routes-message {
   margin: 0;
+}
+
+.export-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 24px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: none;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.export-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.export-confirm {
+  box-sizing: border-box;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+.export-failure {
+  margin: 0;
+  color: var(--ink);
 }

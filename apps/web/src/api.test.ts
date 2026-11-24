@@ -4,6 +4,8 @@ import {
   blobPath,
   decideRunPath,
   editAndRerunPath,
+  errorCodes,
+  exportRunPath,
   graphCommands,
   pngMediaType,
   raiseTheBoundPath,
@@ -486,4 +488,29 @@ test('decide, edit and rerun, and raise the bound use the shared commands', asyn
       return true
     },
   )
+})
+
+test('export uses the shared command and error envelope', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const directory = 'C:\\pack\\out'
+  const calls: { url: string; method: string | undefined; body: unknown }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: init?.body })
+    return jsonResponse(200, { runId })
+  })
+
+  assert.deepEqual(await client.exportRun(runId, { runId, directory }), { runId })
+  assert.equal(calls[0]?.method, graphCommands.export.method)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${exportRunPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[0]?.body)), { runId, directory })
+
+  const refused = createRunnerClient(async () =>
+    jsonResponse(500, { error: { code: errorCodes.exportFailed, message: 'Nothing was copied.' } }),
+  )
+  await assert.rejects(refused.exportRun(runId, { runId, directory }), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, errorCodes.exportFailed)
+    assert.equal(error.message, 'Nothing was copied.')
+    return true
+  })
 })

@@ -30,6 +30,8 @@ import {
   bibleVersionStoreSchema,
   decideBodySchema,
   decideResultSchema,
+  exportBodySchema,
+  exportResultSchema,
   editAndRerunBodySchema,
   editAndRerunResultSchema,
   errorBody,
@@ -69,6 +71,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import Database from 'better-sqlite3'
 import { BlobStoreError, createBlobStore, type BlobStore } from './blobs.ts'
+import { mediaTypeFromBytes, mergeAcceptedExport, type ExportManifestEntry } from './export.ts'
 import { createCacheStore, type CacheStore } from './cache.ts'
 import { createGraphStore, type GraphStore } from './graphs.ts'
 import { createRunStore, type RecordEntry, type RunStore } from './runs.ts'
@@ -556,6 +559,46 @@ export function createApp(options: {
       return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
     }
     return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
+  })
+
+  app.on(graphCommands.export.method, graphCommands.export.path, async (c) => {
+    const runs = options.runs
+    const blobs = options.blobs
+    if (!runs || !blobs) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
+    const runId = c.req.param('runId') ?? ''
+    if (!runs.has(runId)) return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const parsed = exportBodySchema.safeParse(body)
+    if (!parsed.success) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    if (parsed.data.runId !== runId) {
+      return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    }
+    const snapshot = storedSnapshot(runs.snapshot(runId))
+    if (!snapshot) return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
+    const records = runs.records(runId)
+    const bibleSha256 =
+      snapshot.bibleVersionId === null ? null : blobs.bible(snapshot.bibleVersionId)?.sha256 ?? null
+    const entries = collectAcceptedExportEntries(snapshot.plan, records, blobs, bibleSha256)
+    if (entries === null) {
+      return c.json(errorBody(errorCodes.exportFailed, 'Nothing was copied.'), 500)
+    }
+    if (entries.length === 0) {
+      if (hasAcceptLatestChecksum(records)) {
+        return c.json(errorBody(errorCodes.exportFailed, 'Nothing was copied.'), 500)
+      }
+      return c.json(errorBody(errorCodes.invalidState, 'Nothing is accepted for export.'), 400)
+    }
+    try {
+      mergeAcceptedExport(parsed.data.directory, entries, (sha256) => blobs.read(sha256))
+    } catch {
+      return c.json(errorBody(errorCodes.exportFailed, 'Nothing was copied.'), 500)
+    }
+    return c.json(exportResultSchema.parse({ runId }))
   })
 
   app.on(graphCommands.editAndRerun.method, graphCommands.editAndRerun.path, async (c) => {
@@ -1735,6 +1778,98 @@ function completedOutputs(
     if (ref) outputs.set(execution.id, ref)
   }
   return outputs
+}
+
+function collectAcceptedExportEntries(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  blobs: BlobStore,
+  bibleSha256: string | null,
+): ExportManifestEntry[] | null {
+  const order: string[] = []
+  const sha256ByExecution = new Map<string, string>()
+  for (const record of records) {
+    if (record.kind !== 'gate-decision' || record.action !== 'accept') continue
+    const sha256 = record.sha256s.length === 1 ? record.sha256s[0] : undefined
+    const executionId = record.executionId ?? undefined
+    if (!sha256 || !executionId || latestGateDecision(records, sha256) !== 'accept') continue
+    if (!sha256ByExecution.has(executionId)) order.push(executionId)
+    sha256ByExecution.set(executionId, sha256)
+  }
+  for (const execution of plan.executions) {
+    if (isCriticType(execution.typeId) || sha256ByExecution.has(execution.id)) continue
+    const sha256 = latestFinishedHash(records, execution.id)
+    if (!sha256 || latestGateDecision(records, sha256) !== 'accept') continue
+    sha256ByExecution.set(execution.id, sha256)
+    order.push(execution.id)
+  }
+  const entries: ExportManifestEntry[] = []
+  for (const executionId of order) {
+    const sha256 = sha256ByExecution.get(executionId)
+    if (!sha256) continue
+    const execution = plan.executions.find((entry) => entry.id === executionId)
+    if (!execution || isCriticType(execution.typeId)) continue
+    if (latestFinishedHash(records, execution.id) !== sha256) continue
+    const entry = exportManifestEntry(execution, sha256, blobs, bibleSha256)
+    if (!entry) return null
+    entries.push(entry)
+  }
+  return entries
+}
+
+function hasAcceptLatestChecksum(records: readonly RecordEntry[]): boolean {
+  const hashes = new Set<string>()
+  for (const record of records) {
+    if (record.kind !== 'gate-decision') continue
+    for (const sha256 of record.sha256s) hashes.add(sha256)
+  }
+  for (const sha256 of hashes) {
+    if (latestGateDecision(records, sha256) === 'accept') return true
+  }
+  return false
+}
+
+function exportManifestEntry(
+  execution: ExecutionPlan['executions'][number],
+  sha256: string,
+  blobs: BlobStore,
+  bibleSha256: string | null,
+): ExportManifestEntry | null {
+  let read: { bytes: Buffer; mediaType: string }
+  try {
+    read = blobs.read(sha256)
+  } catch {
+    return null
+  }
+  const mediaType = mediaTypeFromBytes(read.bytes)
+  if (!mediaType) return null
+  const canonChecked = bibleSha256 === null ? 'no' : 'yes'
+  if (mediaType === textMediaType) {
+    const kind = execution.config.kind
+    if (!isTextKind(kind)) return null
+    return {
+      sha256,
+      mediaType: textMediaType,
+      nodeType: execution.typeId,
+      meta: {
+        ...execution.meta,
+        kind,
+        canonChecked,
+      },
+    }
+  }
+  if (mediaType === pngMediaType) {
+    const meta: Record<string, string> = { ...execution.meta, canonChecked }
+    const kind = execution.config.kind
+    if (typeof kind === 'string') meta.kind = kind
+    return {
+      sha256,
+      mediaType: pngMediaType,
+      nodeType: execution.typeId,
+      meta,
+    }
+  }
+  return null
 }
 
 function recoveredOutput(

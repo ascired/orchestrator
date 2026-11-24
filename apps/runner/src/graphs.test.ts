@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import {
   decideRunPath,
   editAndRerunPath,
+  errorCodes,
+  exportRunPath,
   graphCommands,
   openRunResultSchema,
   pngMediaType,
@@ -4973,6 +4975,10 @@ function decideExecution(app: ReturnType<typeof createApp>, runId: string, body:
   return postCommand(app, decideRunPath(runId), body)
 }
 
+function exportRun(app: ReturnType<typeof createApp>, runId: string, body: unknown) {
+  return postCommand(app, exportRunPath(runId), body)
+}
+
 function editAndRerun(app: ReturnType<typeof createApp>, runId: string, body: unknown) {
   return postCommand(app, editAndRerunPath(runId), body)
 }
@@ -5894,3 +5900,355 @@ function latestFinishedHashFor(records: { kind: string; executionId: string | nu
   }
   return hash
 }
+
+test('export registers command and error code', () => {
+  assert.equal(graphCommands.export.method, 'POST')
+  assert.equal(graphCommands.export.path, '/runs/:runId/export')
+  assert.equal(errorCodes.exportFailed, 'export-failed')
+})
+
+test('export copies accept-latest text artifacts with manifest in decision order', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    const accepted = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'accept',
+    })
+    assert.equal(accepted.status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      const exported = await exportRun(fixture.app, ready.runId, {
+        runId: ready.runId,
+        directory: exportDir,
+      })
+      assert.equal(exported.status, 200)
+      const manifestPath = join(exportDir, 'manifest.json')
+      const hashPath = join(exportDir, `${ready.sha256}.txt`)
+      assert.equal(existsSync(hashPath), true)
+      assert.equal(existsSync(manifestPath), true)
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        sha256: string
+        mediaType: string
+        nodeType: string
+        meta: { kind: string; canonChecked: string }
+      }[]
+      assert.equal(manifest.length, 1)
+      assert.equal(manifest[0]?.sha256, ready.sha256)
+      assert.equal(manifest[0]?.mediaType, textMediaType)
+      assert.equal(manifest[0]?.nodeType, 'game.text')
+      assert.equal(manifest[0]?.meta.kind, 'lore')
+      assert.equal(manifest[0]?.meta.canonChecked, 'no')
+      assert.equal(readFileSync(hashPath, 'utf8'), 'Draft')
+      assert.equal(existsSync(join(fixture.dataDir, 'blobs', ready.sha256)), true)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export omits reject and undecided checksums', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft one')
+    if (instruction === 'Sibling') return chatResponse('Draft two')
+    return chatResponse(metJudgment())
+  })
+  const siblingId = '00000000-0000-4000-8000-0000000000b2'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(siblingId, 'Sibling'), criticNode(runNodeA, 0), criticNode(siblingId, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const runId = ((await started.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const sibling = executionFor(fixture.runs, runId, siblingId)
+    const acceptedHash = latestFinishedHashFor(fixture.runs.records(runId), target.id)
+    const rejectedHash = latestFinishedHashFor(fixture.runs.records(runId), sibling.id)
+    assert.ok(acceptedHash)
+    assert.ok(rejectedHash)
+    assert.notEqual(acceptedHash, rejectedHash)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: target.id, sha256: acceptedHash, action: 'accept' })).status, 200)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: sibling.id, sha256: rejectedHash, action: 'reject' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [acceptedHash])
+      assert.equal(existsSync(join(exportDir, `${acceptedHash}.txt`)), true)
+      assert.equal(existsSync(join(exportDir, `${rejectedHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export writes one hash file and two manifest objects when two accepts share a checksum', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  const siblingId = '00000000-0000-4000-8000-0000000000b2'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(siblingId, 'Write'), criticNode(runNodeA, 0), criticNode(siblingId, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const runId = ((await started.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const sibling = executionFor(fixture.runs, runId, siblingId)
+    const firstHash = latestFinishedHashFor(fixture.runs.records(runId), target.id)
+    const secondHash = latestFinishedHashFor(fixture.runs.records(runId), sibling.id)
+    assert.equal(firstHash, secondHash)
+    assert.ok(firstHash)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: target.id, sha256: firstHash, action: 'accept' })).status, 200)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: sibling.id, sha256: secondHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.equal(manifest.length, 2)
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [firstHash, firstHash])
+      assert.deepEqual(readdirSync(exportDir).filter((name) => name.endsWith('.txt')), [`${firstHash}.txt`])
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export merges into an existing directory and skips an existing hash file', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    assert.equal((await decideExecution(fixture.app, ready.runId, { executionId: ready.target.id, sha256: ready.sha256, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      writeFileSync(join(exportDir, 'keeper.txt'), 'stay', 'utf8')
+      assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+      writeFileSync(join(exportDir, `${ready.sha256}.txt`), 'stale', 'utf8')
+      unlinkSync(join(exportDir, 'manifest.json'))
+      assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+      assert.equal(readFileSync(join(exportDir, `${ready.sha256}.txt`), 'utf8'), 'stale')
+      assert.equal(existsSync(join(exportDir, 'manifest.json')), true)
+      assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export returns export-failed when a blob cannot be read', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    assert.equal((await decideExecution(fixture.app, ready.runId, { executionId: ready.target.id, sha256: ready.sha256, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      unlinkSync(join(fixture.dataDir, 'blobs', ready.sha256))
+      const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      assert.equal(failed.status, 500)
+      assert.equal(((await failed.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+      assert.equal(existsSync(join(exportDir, 'manifest.json')), false)
+      assert.equal(readdirSync(exportDir).length, 0)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies accepted png bytes as a sha256.png file', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    assert.equal((await decideExecution(fixture.app, ready.runId, { executionId: ready.target.id, sha256: ready.sha256, action: 'accept' })).status, 200)
+    const stored = fixture.blobs.writeBytes(pngBytes('export'))
+    fixture.runs.append(ready.runId, {
+      kind: 'node-finished',
+      at: new Date().toISOString(),
+      executionId: ready.target.id,
+      sha256s: [stored.sha256],
+    })
+    fixture.runs.append(ready.runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: ready.target.id,
+      sha256s: [stored.sha256],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+      assert.equal(existsSync(join(exportDir, `${stored.sha256}.png`)), true)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as {
+        sha256: string
+        mediaType: string
+      }[]
+      assert.equal(manifest.some((entry) => entry.sha256 === stored.sha256 && entry.mediaType === pngMediaType), true)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export keeps a prior hash file and manifest when a later hash fails mid-merge', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft one')
+    if (instruction === 'Sibling') return chatResponse('Draft two')
+    return chatResponse(metJudgment())
+  })
+  const siblingId = '00000000-0000-4000-8000-0000000000b2'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(siblingId, 'Sibling'), criticNode(runNodeA, 0), criticNode(siblingId, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const runId = ((await started.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const sibling = executionFor(fixture.runs, runId, siblingId)
+    const firstHash = latestFinishedHashFor(fixture.runs.records(runId), target.id)
+    const secondHash = latestFinishedHashFor(fixture.runs.records(runId), sibling.id)
+    assert.ok(firstHash)
+    assert.ok(secondHash)
+    assert.notEqual(firstHash, secondHash)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: target.id, sha256: firstHash, action: 'accept' })).status, 200)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: sibling.id, sha256: secondHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      const manifestBefore = '[{"sha256":"0000000000000000000000000000000000000000000000000000000000000001","mediaType":"text/plain; charset=utf-8","nodeType":"game.text","meta":{"kind":"lore","canonChecked":"no"}}]\n'
+      writeFileSync(join(exportDir, 'manifest.json'), manifestBefore, 'utf8')
+      writeFileSync(join(exportDir, `${firstHash}.txt`), readFileSync(join(fixture.dataDir, 'blobs', firstHash)), 'utf8')
+      unlinkSync(join(fixture.dataDir, 'blobs', secondHash))
+      const failed = await exportRun(fixture.app, runId, { runId, directory: exportDir })
+      assert.equal(failed.status, 500)
+      assert.equal(((await failed.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+      assert.equal(existsSync(join(exportDir, `${firstHash}.txt`)), true)
+      assert.equal(readFileSync(join(exportDir, 'manifest.json'), 'utf8'), manifestBefore)
+      assert.equal(existsSync(join(exportDir, `${secondHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export lists manifest entries in accept decision order for distinct hashes', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft one')
+    if (instruction === 'Sibling') return chatResponse('Draft two')
+    return chatResponse(metJudgment())
+  })
+  const siblingId = '00000000-0000-4000-8000-0000000000b2'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(siblingId, 'Sibling'), criticNode(runNodeA, 0), criticNode(siblingId, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const runId = ((await started.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const sibling = executionFor(fixture.runs, runId, siblingId)
+    const firstHash = latestFinishedHashFor(fixture.runs.records(runId), target.id)
+    const secondHash = latestFinishedHashFor(fixture.runs.records(runId), sibling.id)
+    assert.notEqual(firstHash, secondHash)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: sibling.id, sha256: secondHash, action: 'accept' })).status, 200)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: target.id, sha256: firstHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [secondHash, firstHash])
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export refuses when nothing is accepted', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      const refused = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      assert.equal(refused.status, 400)
+      assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-state')
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export returns export-failed for an unwritable directory path', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    assert.equal((await decideExecution(fixture.app, ready.runId, { executionId: ready.target.id, sha256: ready.sha256, action: 'accept' })).status, 200)
+    const blocked = join(fixture.dataDir, 'blobs', ready.sha256)
+    const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: blocked })
+    assert.equal(failed.status, 500)
+    assert.equal(((await failed.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+  } finally {
+    fixture.close()
+  }
+})

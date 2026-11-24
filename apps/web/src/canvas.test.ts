@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry, type StatusEvent } from '@orchestrator/contracts'
+import { errorCodes, pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry, type StatusEvent } from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 
 GlobalRegistrator.register({ url: 'http://127.0.0.1:5173/' })
@@ -116,6 +116,7 @@ type CanvasClient = Omit<
   | 'startRun'
   | 'retryExecution'
   | 'decide'
+  | 'exportRun'
   | 'editAndRerun'
   | 'raiseTheBound'
   | 'openRun'
@@ -134,6 +135,7 @@ type CanvasClient = Omit<
   startRun?: GraphClient['startRun']
   retryExecution?: GraphClient['retryExecution']
   decide?: GraphClient['decide']
+  exportRun?: GraphClient['exportRun']
   editAndRerun?: GraphClient['editAndRerun']
   raiseTheBound?: GraphClient['raiseTheBound']
   openRun?: GraphClient['openRun']
@@ -195,6 +197,11 @@ async function render(client: CanvasClient) {
       client.decide ??
       (async () => {
         throw new Error('decide should not run')
+      }),
+    exportRun:
+      client.exportRun ??
+      (async () => {
+        throw new Error('export should not run')
       }),
     editAndRerun:
       client.editAndRerun ??
@@ -3679,5 +3686,336 @@ test('Accept uses sha256 from cache-hit when openRun has no node-finished', asyn
     }
   })
   assert.deepEqual(decides, [{ executionId: targetId, sha256, action: 'accept' }])
+  await view.cleanup()
+})
+
+function exportOpenRun(sha256: string, targetId: string, action: 'accept' | 'reject' = 'accept') {
+  return {
+    snapshot: {
+      plan: {
+        executions: [
+          {
+            id: targetId,
+            graphNodeId: targetId,
+            typeId: 'game.text',
+            config: { kind: 'lore', instruction: 'Write' },
+            meta: {},
+          },
+        ],
+        edges: [],
+      },
+    },
+    graphNodeStatuses: {},
+    executions: [],
+    records: [
+      {
+        seq: 1,
+        kind: 'node-finished' as const,
+        at: '2026-11-24T00:00:00.000Z',
+        executionId: targetId,
+        sha256s: [sha256],
+      },
+      {
+        seq: 2,
+        kind: 'gate-decision' as const,
+        at: '2026-11-24T00:00:01.000Z',
+        executionId: targetId,
+        sha256s: [sha256],
+        action,
+      },
+    ],
+  }
+}
+
+test('export dialog chrome is raised, padded, and not accent', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.export-dialog[^{]*\{[^}]*padding:\s*24px/s)
+  assert.match(css, /\.export-dialog[^{]*\{[^}]*border-radius:\s*6px/s)
+  assert.match(css, /\.export-dialog[^{]*\{[^}]*background:\s*var\(--raised\)/s)
+  assert.match(css, /\.export-dialog[^{]*\{[^}]*border:\s*1px solid var\(--line\)/s)
+  assert.match(css, /\.export-dialog[^{]*\{[^}]*box-shadow:\s*none/s)
+  assert.equal(css.includes('.export-open') && css.match(/\.export-open[^{]*\{[^}]*background:\s*var\(--accent\)/s), null)
+  assert.match(css, /\.export-confirm[^{]*\{[^}]*background:\s*var\(--raised\)/s)
+  assert.match(css, /\.export-confirm[^{]*\{[^}]*color:\s*var\(--ink\)/s)
+})
+
+test('export does not open without an acceptance', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const targetId = '00000000-0000-4000-8000-0000000000f2'
+  const sha256 = 'de'.repeat(32)
+  let exports = 0
+  const view = await render({
+    ...quietClient(),
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+    async openRun() {
+      return exportOpenRun(sha256, targetId, 'reject')
+    },
+    async exportRun() {
+      exports += 1
+      return { runId }
+    },
+  })
+  await act(async () => {
+    button('Start').click()
+    button('Export').click()
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.export-dialog'), null)
+  assert.equal(exports, 0)
+  await view.cleanup()
+})
+
+test('export closes the dialog on success', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f7'
+  const targetId = '00000000-0000-4000-8000-0000000000f8'
+  const sha256 = 'f1'.repeat(32)
+  const view = await render({
+    ...quietClient(),
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+    async openRun() {
+      return exportOpenRun(sha256, targetId, 'accept')
+    },
+    async exportRun() {
+      return { runId }
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const id = document.querySelector('.canvas')?.getAttribute('data-document-id') ?? ''
+    if (id !== '') break
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  await act(async () => {
+    button('Start').click()
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    button('Export').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const field = document.querySelector<HTMLInputElement>('.export-path')
+  assert.ok(field)
+  await act(async () => {
+    setInputValue(field, 'C:\\pack\\out')
+    button('Confirm').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') !== null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.export-dialog'), null)
+  await view.cleanup()
+})
+
+test('export confirm runs from Enter on the path field', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f9'
+  const targetId = '00000000-0000-4000-8000-0000000000fa'
+  const sha256 = 'f2'.repeat(32)
+  let exportCalls = 0
+  const view = await render({
+    ...quietClient(),
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+    async openRun() {
+      return exportOpenRun(sha256, targetId, 'accept')
+    },
+    async exportRun(_runId, input) {
+      exportCalls += 1
+      assert.equal(input.directory, 'C:\\pack\\enter')
+      return { runId }
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const id = document.querySelector('.canvas')?.getAttribute('data-document-id') ?? ''
+    if (id !== '') break
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  await act(async () => {
+    button('Start').click()
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    button('Export').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const field = document.querySelector<HTMLInputElement>('.export-path')
+  assert.ok(field)
+  await act(async () => {
+    setInputValue(field, 'C:\\pack\\enter')
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; exportCalls === 0 && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(exportCalls, 1)
+  await view.cleanup()
+})
+
+test('export shows failure copy for an empty directory', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000fb'
+  const targetId = '00000000-0000-4000-8000-0000000000fc'
+  const sha256 = 'f3'.repeat(32)
+  let exportCalls = 0
+  const view = await render({
+    ...quietClient(),
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+    async openRun() {
+      return exportOpenRun(sha256, targetId, 'accept')
+    },
+    async exportRun() {
+      exportCalls += 1
+      return { runId }
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const id = document.querySelector('.canvas')?.getAttribute('data-document-id') ?? ''
+    if (id !== '') break
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  await act(async () => {
+    button('Start').click()
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    button('Export').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.ok(document.querySelector('.export-dialog'))
+  await act(async () => {
+    button('Confirm').click()
+    for (let attempt = 0; document.querySelector('.export-failure') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(exportCalls, 0)
+  assert.equal(document.querySelector('.export-failure')?.textContent, 'Nothing was copied.')
+  assert.equal(document.querySelector('.export-dialog') !== null, true)
+  await view.cleanup()
+})
+
+test('export focuses, Esc returns focus, and export-failed keeps the dialog open', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f5'
+  const targetId = '00000000-0000-4000-8000-0000000000f6'
+  const sha256 = 'ff'.repeat(32)
+  const view = await render({
+    ...quietClient(),
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+    async openRun() {
+      return exportOpenRun(sha256, targetId, 'accept')
+    },
+    async exportRun() {
+      throw new GraphRequestError(errorCodes.exportFailed, 'Nothing was copied.')
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const id = document.querySelector('.canvas')?.getAttribute('data-document-id') ?? ''
+    if (id !== '') break
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  assert.notEqual(document.querySelector('.canvas')?.getAttribute('data-document-id') ?? '', '')
+  await act(async () => {
+    button('Start').click()
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    button('Export').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const panel = document.querySelector<HTMLElement>('.export-dialog')
+  assert.ok(panel)
+  const field = panel.querySelector<HTMLInputElement>('.export-path')
+  assert.ok(field)
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(document.activeElement, field)
+  await act(async () => {
+    panel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('.export-dialog'), null)
+  assert.equal(document.activeElement, button('Export'))
+  await act(async () => {
+    button('Export').click()
+    for (let attempt = 0; document.querySelector('.export-dialog') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const fieldAgain = document.querySelector<HTMLInputElement>('.export-path')
+  assert.ok(fieldAgain)
+  await act(async () => {
+    setInputValue(fieldAgain, 'C:\\tmp\\pack')
+  })
+  await act(async () => {
+    button('Confirm').click()
+    for (let attempt = 0; document.querySelector('.export-failure') === null && attempt < 50; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.export-failure')?.textContent, 'Nothing was copied.')
+  assert.equal(document.querySelector('.export-dialog') !== null, true)
   await view.cleanup()
 })

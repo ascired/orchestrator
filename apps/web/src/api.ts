@@ -5,6 +5,8 @@ import {
   credentialPresenceSchema,
   decideResultSchema,
   decideRunPath,
+  exportResultSchema,
+  exportRunPath,
   editAndRerunPath,
   editAndRerunResultSchema,
   errorBodySchema,
@@ -81,6 +83,7 @@ export type GraphClient = {
     runId: string,
     input: { executionId: string; sha256: string; action: 'reject' | 'accept' },
   ): Promise<{ runId: string; executionId: string }>
+  exportRun(runId: string, input: { runId: string; directory: string }): Promise<{ runId: string }>
   editAndRerun(
     runId: string,
     input: { executionId: string; config: Record<string, unknown>; checklist?: ChecklistItem[] },
@@ -275,6 +278,18 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)
       const parsed = decideResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async exportRun(runId, input) {
+      const response = await fetchImpl(`${baseUrl}${exportRunPath(runId)}`, {
+        method: graphCommands.export.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: input.runId, directory: input.directory }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = exportResultSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
       return parsed.data
     },
