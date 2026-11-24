@@ -396,7 +396,15 @@ export const openRunExecutionSchema = z
 export const openRunRecordSchema = z
   .object({
     seq: z.number().int().positive(),
-    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call', 'checklist-result', 'gate-decision']),
+    kind: z.enum([
+      'pin',
+      'node-started',
+      'node-finished',
+      'model-call',
+      'cache-hit',
+      'checklist-result',
+      'gate-decision',
+    ]),
     at: z.string(),
     executionId: executionIdSchema.nullable(),
     sha256s: z.array(sha256Hex),

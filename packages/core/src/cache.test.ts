@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'node:test'
+import { cacheKey, canonicalJson, isCachedCriticValue, isCachedGeneratorValue } from './cache.ts'
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+
+test('cache key follows material order with sorted nested keys and no-fraction integers', () => {
+  const key = cacheKey({
+    typeId: 'game.text',
+    config: { kind: 'lore', instruction: 'write', bound: 2 },
+    inputSha256s: [sha('in-a'), sha('in-b')],
+    bibleVersionId: '00000000-0000-4000-8000-0000000000b1',
+    exemplarSha256s: [sha('ex-b'), sha('ex-a')],
+    binding: { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1' },
+  })
+  const payload = [
+    'game.text',
+    { bound: 2, instruction: 'write', kind: 'lore' },
+    [sha('in-a'), sha('in-b')],
+    '00000000-0000-4000-8000-0000000000b1',
+    [sha('ex-b'), sha('ex-a')],
+    { mode: 'local', target: 'http://127.0.0.1:11434/v1', tier: 'text' },
+  ]
+  assert.equal(key, createHash('sha256').update(Buffer.from(JSON.stringify(payload), 'utf8')).digest('hex'))
+  assert.equal(canonicalJson({ z: 1, a: { c: 2, b: 3 } }), '{"a":{"b":3,"c":2},"z":1}')
+  assert.equal(canonicalJson(2), '2')
+  assert.equal(JSON.stringify(2), '2')
+})
+
+test('absent optional inputs are omitted and exemplar order is preserved unsorted', () => {
+  const withOptional = cacheKey({
+    typeId: 'game.text',
+    config: { kind: 'lore', instruction: 'a' },
+    inputSha256s: [sha('upstream')],
+    bibleVersionId: '',
+    exemplarSha256s: [sha('second'), sha('first')],
+    binding: '',
+  })
+  const withoutOptional = cacheKey({
+    typeId: 'game.text',
+    config: { kind: 'lore', instruction: 'a' },
+    inputSha256s: [],
+    bibleVersionId: '',
+    exemplarSha256s: [sha('second'), sha('first')],
+    binding: '',
+  })
+  assert.notEqual(withOptional, withoutOptional)
+  const sortedExemplars = cacheKey({
+    typeId: 'game.text',
+    config: { kind: 'lore', instruction: 'a' },
+    inputSha256s: [],
+    bibleVersionId: '',
+    exemplarSha256s: [sha('first'), sha('second')],
+    binding: '',
+  })
+  assert.notEqual(withoutOptional, sortedExemplars)
+})
+
+test('binding snapshot and empty bible or binding change the key', () => {
+  const base = {
+    typeId: 'core.critic-text',
+    config: { checklist: [{ itemId: 'i', text: 'voice' }], targetNodeId: 'n', bound: 1 },
+    inputSha256s: [sha('target')],
+    bibleVersionId: '',
+    exemplarSha256s: [] as string[],
+    binding: { tier: 'text', mode: 'openrouter' as const, target: 'openai/gpt-4o-mini' },
+  }
+  const hosted = cacheKey(base)
+  const local = cacheKey({
+    ...base,
+    binding: { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1' },
+  })
+  const unset = cacheKey({ ...base, binding: '' })
+  const withBible = cacheKey({ ...base, bibleVersionId: '00000000-0000-4000-8000-0000000000b1' })
+  assert.notEqual(hosted, local)
+  assert.notEqual(hosted, unset)
+  assert.notEqual(hosted, withBible)
+})
+
+test('portless critic input is the target artifact hash alone', () => {
+  const key = cacheKey({
+    typeId: 'core.critic-text',
+    config: { checklist: [], targetNodeId: 't' },
+    inputSha256s: [sha('artifact')],
+    bibleVersionId: '',
+    exemplarSha256s: [],
+    binding: '',
+  })
+  const empty = cacheKey({
+    typeId: 'core.critic-text',
+    config: { checklist: [], targetNodeId: 't' },
+    inputSha256s: [],
+    bibleVersionId: '',
+    exemplarSha256s: [],
+    binding: '',
+  })
+  assert.notEqual(key, empty)
+})
+
+test('generator and critic cache value guards require a full pass shape', () => {
+  const hash = sha('body')
+  assert.equal(
+    isCachedGeneratorValue({
+      kind: 'generator',
+      refs: [{ sha256: hash, mediaType: 'text/plain; charset=utf-8', byteLength: 4, meta: { kind: 'lore' } }],
+    }),
+    true,
+  )
+  assert.equal(isCachedGeneratorValue({ kind: 'generator', refs: [{ sha256: hash }] }), false)
+  assert.equal(
+    isCachedCriticValue({ kind: 'critic', rows: [{ itemId: 'i', result: 'met', reason: null }] }),
+    true,
+  )
+  assert.equal(
+    isCachedCriticValue({ kind: 'critic', rows: [{ itemId: 'i', result: 'missed', reason: 'no' }] }),
+    false,
+  )
+})

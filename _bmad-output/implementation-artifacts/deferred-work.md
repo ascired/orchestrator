@@ -1,4 +1,4 @@
-- source_spec: `d:\orchestrator\_bmad-output\implementation-artifacts\spec-1-1-save-and-reopen-a-graph.md`
+﻿- source_spec: `d:\orchestrator\_bmad-output\implementation-artifacts\spec-1-1-save-and-reopen-a-graph.md`
   summary: The epic 1 context cache no longer restates several spine rules, including unsorted cache inputs, decimal hosted cost, accept-after-reject, and reduced motion.
   evidence: The working copy was already changed before this story's implementation. Those rules are absent from the cache and still live in the architecture spine. Save and reopen does not read the file.
 - source_spec: `d:\orchestrator\_bmad-output\implementation-artifacts\spec-1-4-connect-a-legal-edge-and-aim-a-critic.md`
@@ -14,3 +14,7 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-12-accept-or-reject-a-passed-artifact.md`
   summary: Accept accent chrome is asserted via stylesheet source text and class name, not computed styles on the rendered control.
   evidence: Runtime only checks className `decision-accept`; CSS rules are matched with regex on `styles.css`. A class-wired button with cleared accent declarations, or unused rules that still match the regex, would still pass.
+
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-13-rerun-finished-work-from-cache.md`
+  summary: The cross-run cache table has no TTL, size cap, or eviction and grows with every successful write.
+  evidence: Spec Never excludes delete-blob cache GC for this story; eviction belongs with Story 1.15 when blob delete drops citing cache rows.

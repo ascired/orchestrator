@@ -8,6 +8,7 @@ export type RecordKind =
   | 'node-started'
   | 'node-finished'
   | 'model-call'
+  | 'cache-hit'
   | 'checklist-result'
   | 'gate-decision'
 

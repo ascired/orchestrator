@@ -3503,3 +3503,181 @@ test('waiting for approval offers Accept and Reject with accent Accept chrome', 
   ])
   await view.cleanup()
 })
+
+test('cached status shows ink chrome, notice, and hosted cost 0', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.node-status\[data-status="cached"\][\s\S]*?color:\s*#1B1E23/)
+  assert.match(css, /\.execution-status\[data-status="cached"\][\s\S]*?color:\s*#1B1E23/)
+  const cachedRule = css.match(/\.node-status\[data-status="cached"\][\s\S]*?\}/)?.[0] ?? ''
+  assert.equal(cachedRule.includes('var(--accent)'), false)
+  assert.equal(cachedRule.includes('#8A4B08'), false)
+  assert.match(css, /\.node-tokens,\s*\.node-artifact\s*\{[^}]*IBM Plex Mono/s)
+  assert.match(css, /\.node-tokens,\s*\.node-artifact\s*\{[^}]*font-size:\s*13px/s)
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  const parentId = node.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.ok(onStatus)
+  const artifact = {
+    sha256: 'a'.repeat(64),
+    mediaType: textMediaType as 'text/plain; charset=utf-8',
+    byteLength: 4,
+    meta: { kind: 'lore' as const, canonChecked: 'no' as const },
+  }
+  await act(async () => {
+    onStatus?.(
+      statusEvent(parentId, 'cached', {
+        delta: 'Cached. No model call.',
+        artifacts: [artifact],
+      }),
+    )
+  })
+  assert.equal(node.querySelector('.node-status')?.textContent, 'cached')
+  assert.equal(node.querySelector('.node-status')?.getAttribute('data-status'), 'cached')
+  assert.equal(node.querySelector('.node-delta')?.textContent, 'Cached. No model call.')
+  assert.equal(node.querySelector('.node-tokens')?.textContent, 'Hosted cost 0.')
+  await view.cleanup()
+})
+
+test('Accept uses sha256 from cache-hit when openRun has no node-finished', async () => {
+  const sha256 = 'cd'.repeat(32)
+  const decides: { executionId: string; sha256: string; action: string }[] = []
+  let targetId = ''
+  let criticId = ''
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType, criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              {
+                id: targetId,
+                graphNodeId: targetId,
+                typeId: 'game.text',
+                config: { kind: 'lore', instruction: 'Write' },
+              },
+              {
+                id: criticId,
+                graphNodeId: criticId,
+                typeId: 'core.critic-text',
+                config: {
+                  checklist: [{ itemId: 'item-1', text: 'voice' }],
+                  targetNodeId: targetId,
+                  bound: 0,
+                },
+              },
+            ],
+          },
+        },
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'cache-hit' as const,
+            at: '2026-11-24T00:00:00.000Z',
+            executionId: targetId,
+            sha256s: [sha256],
+            amount: '0',
+            currency: null,
+          },
+          {
+            seq: 2,
+            kind: 'checklist-result' as const,
+            at: '2026-11-24T00:00:01.000Z',
+            executionId: criticId,
+            sha256s: [sha256],
+            rows: [{ itemId: 'item-1', result: 'met' as const, reason: null }],
+          },
+          {
+            seq: 3,
+            kind: 'cache-hit' as const,
+            at: '2026-11-24T00:00:02.000Z',
+            executionId: criticId,
+            sha256s: [sha256],
+            amount: '0',
+            currency: null,
+          },
+        ],
+      }
+    },
+    async decide(_runId, input) {
+      decides.push(input)
+      return { runId: '00000000-0000-4000-8000-0000000000f1', executionId: input.executionId }
+    },
+  })
+  await place('game.text')
+  await place('core.critic-text')
+  const [targetNode, criticNode] = graphNodes()
+  assert.ok(targetNode && criticNode)
+  targetId = targetNode.getAttribute('data-id') ?? ''
+  criticId = criticNode.getAttribute('data-id') ?? ''
+  await act(async () => {
+    criticNode.click()
+  })
+  await act(async () => {
+    setControlValue(targetField(), targetId)
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.ok(onStatus)
+  await act(async () => {
+    onStatus?.(statusEvent(targetId, 'cached', { executionId: targetId, artifacts: [artifactFor('draft')] }))
+    onStatus?.(statusEvent(criticId, 'waiting for approval', { executionId: criticId, delta: null }))
+    criticNode.click()
+    for (let attempt = 0; document.querySelector('[aria-label="Waiting for approval"]') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const accept = button('Accept')
+  await act(async () => {
+    accept.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; decides.length === 0 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(decides, [{ executionId: targetId, sha256, action: 'accept' }])
+  await view.cleanup()
+})

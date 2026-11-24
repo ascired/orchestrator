@@ -1,3 +1,16 @@
+export {
+  cacheKey,
+  canonicalJson,
+  isCachedCriticValue,
+  isCachedGeneratorValue,
+} from './cache.ts'
+export type {
+  CacheBinding,
+  CacheKeyMaterial,
+  CacheValue,
+  CachedCriticValue,
+  CachedGeneratorValue,
+} from './cache.ts'
 export { createExecutionPlan, InvalidExecutionPlanError } from './execution-plan.ts'
 export type { ExecutionPlan, PlanEdge, PlanExecution } from './execution-plan.ts'
 export { CountedFailure, createGateway, GatewayError } from './gateway.ts'

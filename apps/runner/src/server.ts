@@ -6,12 +6,16 @@ import { serve, type ServerType } from '@hono/node-server'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import {
   CountedFailure,
+  cacheKey,
   createExecutionPlan,
   createGateway,
   GatewayError,
+  isCachedCriticValue,
+  isCachedGeneratorValue,
   registerKernel,
   runTextNodes,
   createRegistry,
+  type CacheBinding,
   type ExecutionPlan,
   type PlanExecution,
   type Registry,
@@ -65,6 +69,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import Database from 'better-sqlite3'
 import { BlobStoreError, createBlobStore, type BlobStore } from './blobs.ts'
+import { createCacheStore, type CacheStore } from './cache.ts'
 import { createGraphStore, type GraphStore } from './graphs.ts'
 import { createRunStore, type RecordEntry, type RunStore } from './runs.ts'
 import { createTierRouteStore, type TierRouteStore } from './tier-routes.ts'
@@ -100,6 +105,7 @@ export function createApp(options: {
   blobs?: BlobStore
   tierRoutes?: TierRouteStore
   runs?: RunStore
+  cache?: CacheStore
   fetchImpl?: typeof fetch
 }): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
@@ -417,6 +423,7 @@ export function createApp(options: {
         runs,
         blobs,
         tierRoutes,
+        cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
       }),
@@ -459,6 +466,7 @@ export function createApp(options: {
         runs,
         blobs,
         tierRoutes,
+        cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
       }),
@@ -621,6 +629,7 @@ export function createApp(options: {
         runs,
         blobs,
         tierRoutes,
+        cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
       }),
@@ -687,6 +696,7 @@ export function createApp(options: {
         runs,
         blobs,
         tierRoutes,
+        cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
       }),
@@ -759,6 +769,7 @@ export async function start(
       blobs: createBlobStore(db, config.dataDir),
       tierRoutes: createTierRouteStore(db),
       runs: createRunStore(db),
+      cache: createCacheStore(db),
     })
     server = serve({
       fetch: app.fetch,
@@ -993,6 +1004,7 @@ function launchTextRun(input: {
   runs: RunStore
   blobs: BlobStore
   tierRoutes: TierRouteStore
+  cache?: CacheStore
   registry: Registry
   fetchImpl: typeof fetch
 }): Promise<void> {
@@ -1009,7 +1021,10 @@ function launchTextRun(input: {
   const visionRoute = snapshot.routes.find((route) => route.tier === 'vision') ?? null
   const route = gatewayRoute(textRoute)
   const vision = gatewayRoute(visionRoute)
+  const textBinding = cacheBinding(textRoute)
+  const visionBinding = cacheBinding(visionRoute)
   const local = textRoute?.mode === 'local'
+  const bibleVersionId = snapshot.bibleVersionId ?? ''
   const bibleSha256 =
     snapshot.bibleVersionId === null ? null : input.blobs.bible(snapshot.bibleVersionId)?.sha256 ?? null
   const textExemplars = snapshot.exemplarSha256s.filter(
@@ -1029,12 +1044,18 @@ function launchTextRun(input: {
     }
   }
   const skipCritic = new Set(claimed && !input.restartCritic ? [claimed] : [])
+  const skipLookup = new Set(claimed ? [claimed] : [])
   const holding = new Set<string>()
   const retries = new Set<string>()
+  const cacheHits = new Set<string>()
+  const inputHashesByNode = new Map<string, string[]>()
   const latestRef = new Map<string, ArtifactRef>(outputs)
   const misses = new Map<string, { itemId: string; reason: string }[]>()
   const spent = readSpent(input.runs.snapshot(input.runId))
   const criticFor = (execution: PlanExecution) => criticForTarget(snapshot.plan, execution)
+  const shouldSkipLookup = (executionId: string) => skipLookup.has(executionId) || retries.has(executionId)
+  const shouldSkipCriticLookup = (targetId: string) =>
+    shouldSkipLookup(targetId) || (input.restartCritic === true && claimed === targetId)
 
   const emit = (
     execution: PlanExecution,
@@ -1116,7 +1137,7 @@ function launchTextRun(input: {
     },
     isRetry: (nodeId) => retries.has(nodeId),
     holdsDownstream: (nodeId) => holding.has(nodeId),
-    initialStatuses: statuses,
+    initialStatuses: schedulerStatuses(statuses),
     initialOutputs: outputs,
     onRetrying(nodeId) {
       const execution = executionById.get(nodeId)
@@ -1150,6 +1171,9 @@ function launchTextRun(input: {
     async execute(nodeId, inputs) {
       const execution = executionById.get(nodeId)
       if (!execution) throw new Error('The text route is unset.')
+      cacheHits.delete(nodeId)
+      const inputSha256s = inputs.map((item) => item.sha256)
+      inputHashesByNode.set(nodeId, inputSha256s)
       if (imageOutput(execution.typeId, input.registry)) {
         const stored = input.blobs.writeBytes(testPng)
         return {
@@ -1161,6 +1185,27 @@ function launchTextRun(input: {
           },
           tokenIn: null,
           tokenOut: null,
+        }
+      }
+      const generatorKey = cacheKey({
+        typeId: execution.typeId,
+        config: execution.config,
+        inputSha256s,
+        bibleVersionId,
+        exemplarSha256s: textExemplars,
+        binding: textBinding,
+      })
+      if (input.cache && !shouldSkipLookup(nodeId)) {
+        const hit = input.cache.get(generatorKey)
+        const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
+        if (stored) {
+          try {
+            input.blobs.read(stored.sha256)
+            cacheHits.add(nodeId)
+            return { ref: stored, tokenIn: null, tokenOut: null }
+          } catch {
+            // Missing blob: treat as a miss and run live.
+          }
         }
       }
       if (!route) throw new Error('The text route is unset.')
@@ -1237,26 +1282,64 @@ function launchTextRun(input: {
       const execution = executionById.get(nodeId)
       if (!execution) return
       latestRef.set(nodeId, outcome.ref)
-      input.runs.setStatus(input.runId, execution.id, 'completed')
-      input.runs.append(input.runId, {
-        kind: 'node-finished',
-        at: new Date().toISOString(),
-        executionId: execution.id,
-        sha256s: [outcome.ref.sha256],
-      })
-      input.runs.pushEvent(
-        input.runId,
-        statusEvent(
+      if (input.cache && !imageOutput(execution.typeId, input.registry)) {
+        input.cache.put(
+          cacheKey({
+            typeId: execution.typeId,
+            config: execution.config,
+            inputSha256s: inputHashesByNode.get(nodeId) ?? [],
+            bibleVersionId,
+            exemplarSha256s: textExemplars,
+            binding: textBinding,
+          }),
+          { kind: 'generator', refs: [outcome.ref] },
+        )
+      }
+      if (cacheHits.has(nodeId)) {
+        input.runs.setStatus(input.runId, execution.id, 'cached')
+        input.runs.append(input.runId, {
+          kind: 'cache-hit',
+          at: new Date().toISOString(),
+          executionId: execution.id,
+          sha256s: [outcome.ref.sha256],
+          amount: '0',
+          currency: null,
+        })
+        input.runs.pushEvent(
           input.runId,
-          execution.id,
-          execution.graphNodeId,
-          'completed',
-          null,
-          outcome.ref,
-          outcome.tokenIn,
-          outcome.tokenOut,
-        ),
-      )
+          statusEvent(
+            input.runId,
+            execution.id,
+            execution.graphNodeId,
+            'cached',
+            'Cached. No model call.',
+            outcome.ref,
+            null,
+            null,
+          ),
+        )
+      } else {
+        input.runs.setStatus(input.runId, execution.id, 'completed')
+        input.runs.append(input.runId, {
+          kind: 'node-finished',
+          at: new Date().toISOString(),
+          executionId: execution.id,
+          sha256s: [outcome.ref.sha256],
+        })
+        input.runs.pushEvent(
+          input.runId,
+          statusEvent(
+            input.runId,
+            execution.id,
+            execution.graphNodeId,
+            'completed',
+            null,
+            outcome.ref,
+            outcome.tokenIn,
+            outcome.tokenOut,
+          ),
+        )
+      }
       if (!skipCritic.has(nodeId) && criticFor(execution)) holding.add(nodeId)
     },
     onFailed(nodeId) {
@@ -1304,13 +1387,17 @@ function launchTextRun(input: {
         critic,
         outcome,
         control,
+        bibleVersionId,
         bibleSha256,
         textExemplars,
         pngExemplars,
+        textBinding,
+        visionBinding,
         route,
         vision,
         spent,
         holding,
+        skipLookup: shouldSkipCriticLookup(execution.id),
         retryTarget,
         emit,
       })
@@ -1417,19 +1504,24 @@ async function judgeTarget(options: {
     runs: RunStore
     blobs: BlobStore
     tierRoutes: TierRouteStore
+    cache?: CacheStore
     fetchImpl: typeof fetch
   }
   execution: PlanExecution
   critic: PlanExecution
   outcome: TextOutcome
   control: SchedulerControl
+  bibleVersionId: string
   bibleSha256: string | null
   textExemplars: string[]
   pngExemplars: string[]
+  textBinding: CacheBinding | ''
+  visionBinding: CacheBinding | ''
   route: TextRoute
   vision: TextRoute
   spent: Map<string, number>
   holding: Set<string>
+  skipLookup: boolean
   retryTarget: (
     execution: PlanExecution,
     critic: PlanExecution,
@@ -1451,6 +1543,39 @@ async function judgeTarget(options: {
   const { input, execution, critic, outcome, control } = options
   const tier = critic.typeId === 'core.critic-vision' ? 'vision' : 'text'
   const exemplars = tier === 'vision' ? options.pngExemplars : options.textExemplars
+  const binding = tier === 'vision' ? options.visionBinding : options.textBinding
+  const criticCacheKey = cacheKey({
+    typeId: critic.typeId,
+    config: critic.config,
+    inputSha256s: [outcome.ref.sha256],
+    bibleVersionId: options.bibleVersionId,
+    exemplarSha256s: exemplars,
+    binding,
+  })
+  if (input.cache && !options.skipLookup) {
+    const hit = input.cache.get(criticCacheKey)
+    if (isCachedCriticValue(hit)) {
+      options.emit(critic, 'validating', null, null, null, null)
+      input.runs.append(input.runId, {
+        kind: 'checklist-result',
+        at: new Date().toISOString(),
+        executionId: critic.id,
+        sha256s: [outcome.ref.sha256],
+        rows: hit.rows,
+      })
+      input.runs.append(input.runId, {
+        kind: 'cache-hit',
+        at: new Date().toISOString(),
+        executionId: critic.id,
+        sha256s: [outcome.ref.sha256],
+        amount: '0',
+        currency: null,
+      })
+      options.emit(critic, 'waiting for approval', null, null, null, null)
+      options.holding.delete(execution.id)
+      return
+    }
+  }
   options.emit(critic, 'validating', null, null, null, null)
   const gateway = createGateway({
     fetch: input.fetchImpl,
@@ -1515,6 +1640,7 @@ async function judgeTarget(options: {
   })
   const missed = rows.filter((row) => row.result === 'missed')
   if (missed.length === 0) {
+    input.cache?.put(criticCacheKey, { kind: 'critic', rows })
     options.emit(critic, 'waiting for approval', null, null, result.tokenIn, result.tokenOut)
     options.holding.delete(execution.id)
     return
@@ -1603,7 +1729,8 @@ function completedOutputs(
 ): Map<string, ArtifactRef> {
   const outputs = new Map<string, ArtifactRef>()
   for (const execution of plan.executions) {
-    if (statuses.get(execution.id) !== 'completed') continue
+    const status = statuses.get(execution.id)
+    if (status !== 'completed' && status !== 'cached') continue
     const ref = recoveredOutput(execution, records, blobs, bibleSha256)
     if (ref) outputs.set(execution.id, ref)
   }
@@ -1643,7 +1770,12 @@ function recoveredOutput(
 function latestFinishedHash(records: readonly RecordEntry[], executionId: string): string | null {
   let hash: string | null = null
   for (const record of records) {
-    if (record.kind !== 'node-finished' || record.executionId !== executionId) continue
+    if (
+      (record.kind !== 'node-finished' && record.kind !== 'cache-hit') ||
+      record.executionId !== executionId
+    ) {
+      continue
+    }
     const candidate = record.sha256s.length === 1 ? record.sha256s[0] : undefined
     hash = candidate !== undefined && /^[0-9a-f]{64}$/.test(candidate) ? candidate : null
   }
@@ -1686,7 +1818,10 @@ function lacksCompletedInput(
   for (const port of ports) {
     const edge = plan.edges.find((item) => item.target === execution.id && item.targetPort === port.id)
     if (!edge) continue
-    if (statuses.get(edge.source) === 'completed' && !outputs.has(edge.source)) return true
+    const sourceStatus = statuses.get(edge.source)
+    if ((sourceStatus === 'completed' || sourceStatus === 'cached') && !outputs.has(edge.source)) {
+      return true
+    }
   }
   return false
 }
@@ -1722,6 +1857,21 @@ function gatewayRoute(route: TierRoute | null): TextRoute {
   if (route.mode === 'openrouter') return { mode: 'openrouter', model: route.target }
   const model = route.model?.trim() ? route.model.trim() : 'local'
   return { mode: 'local', baseUrl: route.target, model }
+}
+
+function cacheBinding(route: TierRoute | null): CacheBinding | '' {
+  if (!route) return ''
+  return { tier: route.tier, mode: route.mode, target: route.target }
+}
+
+function schedulerStatuses(
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+): Map<string, ExecutionStatus> {
+  const mapped = new Map<string, ExecutionStatus>()
+  for (const [id, status] of statuses) {
+    mapped.set(id, status === 'cached' ? 'completed' : status)
+  }
+  return mapped
 }
 
 const entry = process.argv[1]

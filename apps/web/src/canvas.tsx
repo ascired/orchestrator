@@ -104,8 +104,14 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
         <p className="node-status" data-status={data.status}>
           {data.status}
         </p>
-        {data.delta ? <p className="node-delta">{data.delta}</p> : null}
-        {tokenText(data.tokenIn, data.tokenOut) ? (
+        {data.status === 'cached' ? (
+          <p className="node-delta">Cached. No model call.</p>
+        ) : data.delta ? (
+          <p className="node-delta">{data.delta}</p>
+        ) : null}
+        {data.status === 'cached' ? (
+          <p className="node-tokens">Hosted cost 0.</p>
+        ) : tokenText(data.tokenIn, data.tokenOut) ? (
           <p className="node-tokens">{tokenText(data.tokenIn, data.tokenOut)}</p>
         ) : null}
       </div>
@@ -1073,7 +1079,11 @@ export function Canvas({ client }: { client: GraphClient }) {
           return
         }
         const finished = result.records
-          .filter((record) => record.kind === 'node-finished' && record.executionId === target.id)
+          .filter(
+            (record) =>
+              (record.kind === 'node-finished' || record.kind === 'cache-hit') &&
+              record.executionId === target.id,
+          )
           .at(-1)
         const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
         if (selectedStatus === 'idle') {

@@ -200,6 +200,11 @@ select:focus,
   color: #1B1E23;
 }
 
+.node-status[data-status="cached"],
+.execution-status[data-status="cached"] {
+  color: #1B1E23;
+}
+
 .node-status[data-status="failed"] {
   color: var(--danger);
 }
