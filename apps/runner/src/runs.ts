@@ -3,7 +3,13 @@ import Database from 'better-sqlite3'
 
 type SqliteDatabase = InstanceType<typeof Database>
 
-export type RecordKind = 'pin' | 'node-started' | 'node-finished' | 'model-call'
+export type RecordKind = 'pin' | 'node-started' | 'node-finished' | 'model-call' | 'checklist-result'
+
+export type ChecklistRow = {
+  itemId: string
+  result: 'met' | 'missed'
+  reason: string | null
+}
 
 export type RecordEntry = {
   seq: number
@@ -11,6 +17,7 @@ export type RecordEntry = {
   at: string
   executionId: string | null
   sha256s: string[]
+  rows?: ChecklistRow[]
   bibleVersionId?: string | null
   exemplarSha256s?: string[]
   tier?: string
@@ -48,6 +55,7 @@ export type RunStore = {
   count(): number
   has(id: string): boolean
   snapshot(id: string): unknown
+  replaceSnapshot(id: string, snapshot: unknown): void
   executions(runId: string): { id: string; graphNodeId: string; status: string }[]
   pushEvent(runId: string, event: StatusEvent): void
   events(runId: string): StatusEvent[]
@@ -130,6 +138,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
   )
   const countRuns = db.prepare('SELECT COUNT(*) AS n FROM runs')
   const readRun = db.prepare('SELECT snapshot FROM runs WHERE id = ?')
+  const writeSnapshot = db.prepare('UPDATE runs SET snapshot = ? WHERE id = ?')
   const readRecords = db.prepare(
     'SELECT seq, kind, at, execution_id AS executionId, body FROM record_entries WHERE run_id = ? ORDER BY seq ASC',
   )
@@ -182,6 +191,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     append(runId, entry) {
       const seq = (nextSeq.get(runId) as { seq: number }).seq
       const body: Record<string, unknown> = { sha256s: entry.sha256s }
+      if (entry.rows !== undefined) body.rows = entry.rows
       if (entry.bibleVersionId !== undefined) body.bibleVersionId = entry.bibleVersionId
       if (entry.exemplarSha256s !== undefined) body.exemplarSha256s = entry.exemplarSha256s
       if (entry.tier !== undefined) body.tier = entry.tier
@@ -210,6 +220,8 @@ export function createRunStore(db: SqliteDatabase): RunStore {
           executionId: row.executionId,
           sha256s: stringList(body.sha256s),
         }
+        const rows = checklistRows(body.rows)
+        if (rows) entry.rows = rows
         if ('bibleVersionId' in body) entry.bibleVersionId = body.bibleVersionId as string | null
         if ('exemplarSha256s' in body) entry.exemplarSha256s = stringList(body.exemplarSha256s)
         if (typeof body.tier === 'string') entry.tier = body.tier
@@ -234,6 +246,9 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       const row = readRun.get(id) as { snapshot: string } | undefined
       if (!row) return null
       return JSON.parse(row.snapshot) as unknown
+    },
+    replaceSnapshot(id, snapshot) {
+      writeSnapshot.run(JSON.stringify(snapshot), id)
     },
     executions(runId) {
       return readExecutions.all(runId) as { id: string; graphNodeId: string; status: string }[]
@@ -285,6 +300,26 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       return { result: 'claimed', graphNodeId: row.graphNodeId }
     },
   }
+}
+
+function checklistRows(value: unknown): ChecklistRow[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const rows: ChecklistRow[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') return undefined
+    const row = item as Record<string, unknown>
+    if (typeof row.itemId !== 'string' || row.itemId === '') return undefined
+    if (row.result === 'met' && row.reason === null) {
+      rows.push({ itemId: row.itemId, result: 'met', reason: null })
+      continue
+    }
+    if (row.result === 'missed' && typeof row.reason === 'string' && row.reason !== '') {
+      rows.push({ itemId: row.itemId, result: 'missed', reason: row.reason })
+      continue
+    }
+    return undefined
+  }
+  return rows
 }
 
 function stringList(value: unknown): string[] {

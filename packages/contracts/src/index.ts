@@ -1,6 +1,7 @@
 export {
   artifactMetaSchema,
   artifactRefSchema,
+  checklistRowSchema,
   aggregateExecutionStatus,
   bibleVersionListSchema,
   bibleVersionSchema,
@@ -54,6 +55,7 @@ export {
 
 export type {
   ArtifactRef,
+  ChecklistRow,
   BibleVersion,
   BibleVersionList,
   BibleVersionStore,

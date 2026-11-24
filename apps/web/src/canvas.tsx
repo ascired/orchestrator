@@ -9,6 +9,7 @@ import {
   tierNames,
   type ArtifactRef,
   type BibleVersion,
+  type ChecklistRow,
   type ExemplarRef,
   type ExecutionStatus,
   type GraphSave,
@@ -36,6 +37,7 @@ type NodeRun = {
   executionId: string
   graphNodeId: string
   status: ExecutionStatus
+  delta: string | null
   tokenIn: number | null
   tokenOut: number | null
   artifact: ArtifactRef | null
@@ -53,6 +55,7 @@ type CardData = {
   instruction: string
   ports: PortView[]
   status: ExecutionStatus
+  delta: string | null
   tokenIn: number | null
   tokenOut: number | null
   artifact: ArtifactRef | null
@@ -92,6 +95,7 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
         <p className="node-status" data-status={data.status}>
           {data.status}
         </p>
+        {data.delta ? <p className="node-delta">{data.delta}</p> : null}
         {tokenText(data.tokenIn, data.tokenOut) ? (
           <p className="node-tokens">{tokenText(data.tokenIn, data.tokenOut)}</p>
         ) : null}
@@ -157,6 +161,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [credentialPresent, setCredentialPresent] = useState<boolean | null>(null)
   const [credentialDraft, setCredentialDraft] = useState('')
   const [nodeRuns, setNodeRuns] = useState<Record<string, NodeRun>>({})
+  const [checklistRows, setChecklistRows] = useState<ChecklistRow[]>([])
   const [opened, setOpened] = useState<OpenArtifact | null>(null)
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
   const [startNotice, setStartNotice] = useState<string | null>(null)
@@ -366,6 +371,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         executionId: event.executionId,
         graphNodeId: event.graphNodeId,
         status: event.status,
+        delta: event.delta,
         tokenIn: event.tokenIn,
         tokenOut: event.tokenOut,
         artifact: event.artifacts.length === 1 ? event.artifacts[0] : null,
@@ -406,7 +412,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         nodeId: run.graphNodeId,
         text,
         refused,
-        canonChecked: artifact.meta.canonChecked,
+        canonChecked: artifact.mediaType === textMediaType ? artifact.meta.canonChecked : 'no',
       })
     }
     try {
@@ -858,11 +864,48 @@ export function Canvas({ client }: { client: GraphClient }) {
     else runsByNode.set(run.graphNodeId, [run])
   }
   const selectedRuns = selected ? runsByNode.get(selected.id) ?? [] : []
-  const selectedSchema = selected ? types.find((entry) => entry.typeId === selected.typeId)?.configSchema : undefined
+  const selectedType = selected ? types.find((entry) => entry.typeId === selected.typeId) : undefined
+  const selectedStatus = aggregateExecutionStatus(selectedRuns.map((run) => run.status))
+  const selectedGate =
+    selectedType?.targetMediaType != null &&
+    (selectedStatus === 'waiting for approval' || selectedStatus === 'needs decision')
+  const selectedRunKey = selectedRuns.map((run) => `${run.executionId}:${run.status}`).join('|')
+  useEffect(() => {
+    if (!selectedGate) {
+      setChecklistRows((current) => (current.length === 0 ? current : []))
+      return
+    }
+    const runId = activeRunId.current
+    if (!runId) return
+    let cancelled = false
+    const ids = new Set(
+      selectedRuns.filter((run) => run.status === selectedStatus).map((run) => run.executionId),
+    )
+    void client
+      .openRun(runId)
+      .then((result) => {
+        if (cancelled) return
+        const match = result.records
+          .filter(
+            (record) =>
+              record.kind === 'checklist-result' && record.executionId !== null && ids.has(record.executionId),
+          )
+          .at(-1)
+        setChecklistRows(match?.rows ?? [])
+      })
+      .catch(() => {
+        if (!cancelled) setChecklistRows([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, selectedGate, selectedRunKey, selectedStatus])
+  const selectedSchema = selectedType?.configSchema
   const fields = schemaFields(selectedSchema)
   const flowNodes: CardNode[] = document.nodes.map((node) => {
     const executions = runsByNode.get(node.id) ?? []
     const latest = executions.at(-1)
+    const status = aggregateExecutionStatus(executions.map((execution) => execution.status))
     return {
       id: node.id,
       type: 'card',
@@ -881,7 +924,8 @@ export function Canvas({ client }: { client: GraphClient }) {
           id: port.id,
           direction: port.direction,
         })),
-        status: aggregateExecutionStatus(executions.map((execution) => execution.status)),
+        status,
+        delta: executions.find((execution) => execution.status === status && execution.delta)?.delta ?? null,
         tokenIn: latest?.tokenIn ?? null,
         tokenOut: latest?.tokenOut ?? null,
         artifact: latest?.artifact ?? null,
@@ -1320,7 +1364,12 @@ export function Canvas({ client }: { client: GraphClient }) {
           </ReactFlow>
         </div>
       </section>
-      <aside className="inspector" aria-label="Inspector" data-edit-generation={editGeneration}>
+      <aside
+        className="inspector"
+        aria-label="Inspector"
+        data-edit-generation={editGeneration}
+        data-gate={selectedGate ? 'yes' : 'no'}
+      >
         {selected
           ? fields.map((field) => {
               const stored = selected.config[field.key]
@@ -1449,6 +1498,17 @@ export function Canvas({ client }: { client: GraphClient }) {
                     Run this Node again
                   </button>
                 ) : null}
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        {selectedGate ? (
+          <ol className="checklist-result">
+            {checklistRows.map((row) => (
+              <li key={row.itemId}>
+                <span className="checklist-item-id">{row.itemId}</span>
+                <span className="checklist-item-result">{row.result}</span>
+                <span className="checklist-item-reason">{row.reason ?? ''}</span>
               </li>
             ))}
           </ol>

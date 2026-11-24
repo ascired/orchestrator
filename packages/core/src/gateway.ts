@@ -35,33 +35,48 @@ export type Gateway = {
 
 const openRouterUrl = 'https://openrouter.ai/api/v1/chat/completions'
 
+export class CountedFailure extends Error {
+  constructor() {
+    super('The model call failed.')
+    this.name = 'CountedFailure'
+  }
+}
+
 export function createGateway(options: {
   fetch: typeof fetch
   readBlob: (sha256: string) => Uint8Array | null
   writeBlob: (bytes: Uint8Array) => { sha256: string; byteLength: number }
   bibleSha256: string | null
   exemplarSha256s: readonly string[]
+  pngExemplarSha256s?: readonly string[]
   route: TextRoute
+  visionRoute?: TextRoute
   credential: string | null
 }): Gateway {
   return {
     async call(request) {
-      if (request.tier !== 'text' || request.bibleSha256 !== options.bibleSha256) {
+      if (request.tier !== 'text' && request.tier !== 'vision') {
         throw new GatewayError('context-mismatch', 'The gateway context does not match.')
       }
-      if (!sameHashes(request.exemplarSha256s, options.exemplarSha256s)) {
+      if (request.bibleSha256 !== options.bibleSha256) {
         throw new GatewayError('context-mismatch', 'The gateway context does not match.')
       }
-      const route = options.route
+      const exemplars = request.tier === 'vision' ? (options.pngExemplarSha256s ?? []) : options.exemplarSha256s
+      if (!sameHashes(request.exemplarSha256s, exemplars)) {
+        throw new GatewayError('context-mismatch', 'The gateway context does not match.')
+      }
+      const route = request.tier === 'vision' ? (options.visionRoute ?? null) : options.route
       if (!route) throw new GatewayError('route-unset', 'The text route is unset.')
       if (route.mode === 'openrouter' && (options.credential === null || options.credential === '')) {
         throw new GatewayError('credential-missing', 'OpenRouter credential is missing.')
       }
-      const pieces: string[] = []
-      for (const part of request.parts) pieces.push(partText(part, options.readBlob))
+      const message =
+        request.tier === 'vision'
+          ? visionContent(request.parts, options.readBlob)
+          : request.parts.map((part) => partText(part, options.readBlob)).join('\n\n')
       const payload = {
         model: route.model,
-        messages: [{ role: 'user', content: pieces.join('\n\n') }],
+        messages: [{ role: 'user', content: message }],
       }
       const url = route.mode === 'local' ? localChatUrl(route.baseUrl) : openRouterUrl
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -95,6 +110,32 @@ export function createGateway(options: {
       }
     },
   }
+}
+
+function visionContent(
+  parts: GatewayRequest['parts'],
+  readBlob: (sha256: string) => Uint8Array | null,
+): ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] {
+  const content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] = []
+  for (const part of parts) {
+    const keys = Object.keys(part)
+    if (keys.length !== 1) throw new GatewayError('bad-result', 'The model call failed.')
+    if ('text' in part) {
+      content.push({ type: 'text', text: part.text })
+      continue
+    }
+    if (!('sha256' in part)) throw new GatewayError('bad-result', 'The model call failed.')
+    const bytes = readBlob(part.sha256)
+    if (!bytes) throw new GatewayError('blob-missing', 'The blob is missing.')
+    content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${encodeBase64(bytes)}` } })
+  }
+  return content
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
 }
 
 function partText(part: GatewayRequest['parts'][number], readBlob: (sha256: string) => Uint8Array | null): string {

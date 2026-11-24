@@ -2936,3 +2936,123 @@ test('Enter on Run this Node again submits that execution and a refusal can be t
   assert.equal(nodeCount(), '1')
   await view.cleanup()
 })
+
+test('a critic gate lists the rows, announces the miss, and keeps focus', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.node-status\[data-status="validating"\][\s\S]*?color:\s*#0E6B56/)
+  assert.match(css, /\.node-status\[data-status="retrying"\][\s\S]*?background:\s*#FFFFFF/)
+  assert.match(css, /\.node-status\[data-status="waiting for approval"\][\s\S]*?color:\s*#8A4B08/)
+  assert.match(css, /\.node-status\[data-status="needs decision"\][\s\S]*?background:\s*#FFFFFF/)
+  assert.match(css, /\.inspector\[data-gate="yes"\]\s*\{[^}]*width:\s*50%/)
+  const gateRule = css.match(/\.node-status\[data-status="validating"\][\s\S]*?\}/)?.[0] ?? ''
+  assert.equal(gateRule.includes('var(--accent)'), false)
+  assert.equal(css.includes('checklist passed'), false)
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const executionId = '00000000-0000-4000-8000-0000000000f2'
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async openRun() {
+      return {
+        snapshot: {},
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'checklist-result',
+            at: '2026-11-24T00:00:00.000Z',
+            executionId,
+            sha256s: ['ab'.repeat(32)],
+            rows: [
+              { itemId: 'item-1', result: 'missed', reason: 'too sharp' },
+              { itemId: 'item-2', result: 'met', reason: null },
+            ],
+          },
+        ],
+      }
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  const nodeId = node.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  node.focus()
+  const focused = document.activeElement
+  assert.ok(onStatus)
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'validating', { executionId }))
+    onStatus?.(statusEvent(nodeId, 'retrying', { executionId, delta: 'too sharp' }))
+  })
+  assert.equal(node.querySelector('.node-status')?.textContent, 'retrying')
+  assert.equal(node.querySelector('.node-delta')?.textContent, 'too sharp')
+  assert.equal(node.querySelector('.node-live')?.getAttribute('aria-live'), 'polite')
+  assert.equal(node.querySelector('.node-live')?.textContent?.includes('too sharp'), true)
+  assert.equal(document.activeElement, focused)
+  assert.equal(document.body.textContent?.includes('checklist passed'), false)
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'validating', { executionId, delta: null }))
+  })
+  assert.equal(node.querySelector('.node-delta'), null)
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'needs decision', { executionId, delta: 'too sharp' }))
+    for (let attempt = 0; document.querySelector('.checklist-item-id') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const inspector = document.querySelector('.inspector')
+  assert.equal(inspector?.getAttribute('data-gate'), 'yes')
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-id')].map((item) => item.textContent),
+    ['item-1', 'item-2'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-result')].map((item) => item.textContent),
+    ['missed', 'met'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-reason')].map((item) => item.textContent),
+    ['too sharp', ''],
+  )
+  assert.equal(document.activeElement, focused)
+  assert.equal(document.body.textContent?.includes('checklist passed'), false)
+  await act(async () => {
+    onStatus?.(statusEvent(nodeId, 'waiting for approval', { executionId, delta: null }))
+    for (let attempt = 0; document.querySelector('.checklist-item-id') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.inspector')?.getAttribute('data-gate'), 'yes')
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-id')].map((item) => item.textContent),
+    ['item-1', 'item-2'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-result')].map((item) => item.textContent),
+    ['missed', 'met'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-reason')].map((item) => item.textContent),
+    ['too sharp', ''],
+  )
+  assert.equal(document.activeElement, focused)
+  await view.cleanup()
+})

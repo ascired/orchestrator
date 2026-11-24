@@ -337,6 +337,64 @@ test('open run uses the shared command and parses aggregate and execution status
   })
 })
 
+test('a checklist result and a miss reason survive the shared parsers', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const nodeId = '00000000-0000-4000-8000-0000000000bb'
+  const executionId = '00000000-0000-4000-8000-0000000000c1'
+  const event = {
+    runId,
+    executionId,
+    graphNodeId: nodeId,
+    status: 'retrying',
+    delta: 'too sharp',
+    artifacts: [],
+    tokenIn: null,
+    tokenOut: null,
+  }
+  const result = {
+    snapshot: { spent: { [executionId]: 1 } },
+    graphNodeStatuses: { [nodeId]: 'retrying' },
+    executions: [{ id: executionId, graphNodeId: nodeId, status: 'retrying' }],
+    records: [
+      {
+        seq: 2,
+        kind: 'checklist-result',
+        at: '2026-11-24T00:00:00.000Z',
+        executionId,
+        sha256s: ['ab'.repeat(32)],
+        rows: [
+          { itemId: 'item-1', result: 'missed', reason: 'too sharp' },
+          { itemId: 'item-2', result: 'met', reason: null },
+        ],
+      },
+    ],
+  }
+  const client = createRunnerClient(async (input, init) => {
+    if (init?.method === 'GET' && String(input).endsWith('/events')) {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`event: status\ndata: ${JSON.stringify(event)}\n\n`))
+          controller.enqueue(
+            new TextEncoder().encode(`event: status\ndata: ${JSON.stringify({ ...event, delta: '' })}\n\n`),
+          )
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return jsonResponse(200, result)
+  })
+  const seen: { delta: string | null }[] = []
+  client.subscribeRun(runId, (item) => {
+    seen.push(item)
+  })
+  for (let attempt = 0; attempt < 20 && seen.length === 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  assert.deepEqual(seen.map((item) => item.delta), ['too sharp'])
+  assert.deepEqual(await client.openRun(runId), result)
+})
+
 test('retry uses the shared command and error envelope', async () => {
   const runId = '00000000-0000-4000-8000-0000000000f1'
   const executionId = '00000000-0000-4000-8000-0000000000c1.0'

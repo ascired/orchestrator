@@ -52,12 +52,13 @@ const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
 
 export async function runGameText(context: ExecutionContext): Promise<ArtifactRef> {
   const kind = context.config.kind
-  if (!isKind(kind) || context.misses.length !== 0) throw new Error('The model result is not text.')
+  if (!isKind(kind)) throw new Error('The model result is not text.')
   const instruction = typeof context.config.instruction === 'string' ? context.config.instruction : ''
   const parts: GatewayPart[] = [{ text: instruction }]
   for (const input of context.inputs) parts.push({ sha256: input.sha256 })
   if (context.bible) parts.push({ sha256: context.bible.sha256 })
   for (const exemplar of context.exemplars) parts.push({ sha256: exemplar.sha256 })
+  for (const miss of context.misses) parts.push({ text: `${miss.itemId}\n${miss.reason}` })
   const result = await context.callGateway({
     tier: 'text',
     bibleSha256: context.bible?.sha256 ?? null,

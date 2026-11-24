@@ -175,6 +175,28 @@ select:focus,
   color: var(--danger);
 }
 
+.node-status[data-status="validating"],
+.node-status[data-status="retrying"],
+.execution-status[data-status="validating"],
+.execution-status[data-status="retrying"] {
+  color: #0E6B56;
+  background: #FFFFFF;
+}
+
+.node-status[data-status="waiting for approval"],
+.node-status[data-status="needs decision"],
+.execution-status[data-status="waiting for approval"],
+.execution-status[data-status="needs decision"] {
+  color: #8A4B08;
+  background: #FFFFFF;
+}
+
+.node-delta {
+  margin: 0;
+  color: #1B1E23;
+  font-weight: 400;
+}
+
 .node-tokens,
 .node-artifact {
   margin: 0;
@@ -363,6 +385,11 @@ select:focus,
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: none;
+}
+
+.inspector[data-gate="yes"] {
+  flex-basis: 50%;
+  width: 50%;
 }
 
 .field-label {

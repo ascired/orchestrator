@@ -133,6 +133,37 @@ test('an absent bible omits that part and a non-string result publishes no ref',
   )
 })
 
+test('a miss adds one text part and an empty list adds none', async () => {
+  const seen: GatewayRequest[] = []
+  const base = {
+    config: { kind: 'lore' as const, instruction: 'Write' },
+    inputs: [],
+    bible: null,
+    exemplars: [],
+    readBlob() {
+      return new Uint8Array()
+    },
+    async callGateway(request: GatewayRequest) {
+      seen.push(request)
+      return { text: 'Hello', sha256: outputSha, byteLength: 5 }
+    },
+  }
+  await runGameText({ ...base, misses: [] })
+  await runGameText({
+    ...base,
+    misses: [
+      { itemId: 'item-a', reason: 'too sharp' },
+      { itemId: 'item-b', reason: 'no judgment recorded' },
+    ],
+  })
+  assert.deepEqual(seen[0]?.parts, [{ text: 'Write' }])
+  assert.deepEqual(seen[1]?.parts, [
+    { text: 'Write' },
+    { text: 'item-a\ntoo sharp' },
+    { text: 'item-b\nno judgment recorded' },
+  ])
+})
+
 test('the pack does not import the kernel', () => {
   const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   assert.equal(source.includes('@orchestrator/core'), false)

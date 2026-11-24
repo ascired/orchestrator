@@ -243,7 +243,7 @@ export const artifactMetaSchema = z
   })
   .catchall(z.string())
 
-export const artifactRefSchema = z
+export const textArtifactRefSchema = z
   .object({
     sha256: sha256Hex,
     mediaType: z.literal(textMediaType),
@@ -252,6 +252,17 @@ export const artifactRefSchema = z
   })
   .strict()
 
+export const pngArtifactRefSchema = z
+  .object({
+    sha256: sha256Hex,
+    mediaType: z.literal(pngMediaType),
+    byteLength: z.number().int().nonnegative(),
+    meta: z.record(z.string(), z.string()),
+  })
+  .strict()
+
+export const artifactRefSchema = z.union([textArtifactRefSchema, pngArtifactRefSchema])
+
 export const gatewayPartSchema = z.union([
   z.object({ text: z.string() }).strict(),
   z.object({ sha256: sha256Hex }).strict(),
@@ -259,12 +270,29 @@ export const gatewayPartSchema = z.union([
 
 export const gatewayRequestSchema = z
   .object({
-    tier: z.literal('text'),
+    tier: z.enum(['text', 'vision']),
     bibleSha256: sha256Hex.nullable(),
     exemplarSha256s: z.array(sha256Hex),
     parts: z.array(gatewayPartSchema),
   })
   .strict()
+
+export const checklistRowSchema = z.union([
+  z
+    .object({
+      itemId: z.string().min(1),
+      result: z.literal('met'),
+      reason: z.null(),
+    })
+    .strict(),
+  z
+    .object({
+      itemId: z.string().min(1),
+      result: z.literal('missed'),
+      reason: z.string().min(1),
+    })
+    .strict(),
+])
 
 export const startRunBodySchema = z
   .object({
@@ -299,7 +327,7 @@ export const statusEventSchema = z
     executionId: executionIdSchema,
     graphNodeId: lowercaseUuid,
     status: executionStatusSchema,
-    delta: z.null(),
+    delta: z.string().min(1).nullable(),
     artifacts: z.array(artifactRefSchema),
     tokenIn: z.number().int().nullable(),
     tokenOut: z.number().int().nullable(),
@@ -317,10 +345,11 @@ export const openRunExecutionSchema = z
 export const openRunRecordSchema = z
   .object({
     seq: z.number().int().positive(),
-    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call']),
+    kind: z.enum(['pin', 'node-started', 'node-finished', 'model-call', 'checklist-result']),
     at: z.string(),
     executionId: executionIdSchema.nullable(),
     sha256s: z.array(sha256Hex),
+    rows: z.array(checklistRowSchema).optional(),
     bibleVersionId: lowercaseUuid.nullable().optional(),
     exemplarSha256s: z.array(sha256Hex).optional(),
     tier: z.string().optional(),
@@ -411,6 +440,7 @@ export type OpenRunExecution = z.infer<typeof openRunExecutionSchema>
 export type OpenRunRecord = z.infer<typeof openRunRecordSchema>
 export type OpenRunResult = z.infer<typeof openRunResultSchema>
 export type ArtifactRef = z.infer<typeof artifactRefSchema>
+export type ChecklistRow = z.infer<typeof checklistRowSchema>
 export type GatewayPart = z.infer<typeof gatewayPartSchema>
 export type GatewayRequest = z.infer<typeof gatewayRequestSchema>
 export type StartRunBody = z.infer<typeof startRunBodySchema>
@@ -430,7 +460,7 @@ export type ExecutionContext = {
   inputs: ArtifactRef[]
   bible: { sha256: string } | null
   exemplars: { sha256: string }[]
-  misses: readonly []
+  misses: readonly { itemId: string; reason: string }[]
   readBlob: (sha256: string) => Uint8Array | Promise<Uint8Array>
   callGateway: (request: GatewayRequest) => Promise<GatewayText>
 }

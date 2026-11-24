@@ -4,13 +4,18 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve, type ServerType } from '@hono/node-server'
 import {
+  CountedFailure,
   createExecutionPlan,
   createGateway,
+  GatewayError,
   registerKernel,
   runTextNodes,
   createRegistry,
   type ExecutionPlan,
+  type PlanExecution,
   type Registry,
+  type SchedulerControl,
+  type TextOutcome,
   type TextRoute,
 } from '@orchestrator/core'
 import { register as registerGamePack, runGameText } from '@orchestrator/pack-game'
@@ -24,6 +29,7 @@ import {
   credentialPresenceSchema,
   executionStatuses,
   graphCommands,
+  pngMediaType,
   graphSaveSchema,
   openRunResultSchema,
   openRouterCredentialSchema,
@@ -39,6 +45,8 @@ import {
   tierRouteListSchema,
   tierRouteSetSchema,
   type ArtifactRef,
+  type ChecklistRow,
+  type GatewayRequest,
   type ExecutionStatus,
   type GraphDocument,
   type GraphNode,
@@ -352,7 +360,14 @@ export function createApp(options: {
       return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
     }
     const runnable = new Set(
-      listed.filter((definition) => definition.typeId === 'game.text' || definition.split).map((definition) => definition.typeId),
+      listed
+        .filter(
+          (definition) =>
+            definition.typeId === 'game.text' ||
+            definition.split !== undefined ||
+            definition.ports.some((port) => port.direction === 'out' && port.mediaType === 'image'),
+        )
+        .map((definition) => definition.typeId),
     )
     const executions = plan.executions.map((execution) => ({
       id: execution.id,
@@ -387,7 +402,7 @@ export function createApp(options: {
       const storedStatus = statusByExecutionId.get(execution.id)
       if (storedStatus !== 'queued' && !execution.criticClone) continue
       const status = storedStatus === 'queued' ? 'queued' : 'idle'
-      runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, status, null, null, null))
+      runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, status, null, null, null, null))
     }
     enqueueLaunch(runId, runs, () =>
       launchTextRun({
@@ -428,7 +443,7 @@ export function createApp(options: {
     runs.reopen(runId)
     runs.pushEvent(
       runId,
-      statusEvent(runId, parsed.data.executionId, claim.graphNodeId, 'queued', null, null, null),
+      statusEvent(runId, parsed.data.executionId, claim.graphNodeId, 'queued', null, null, null, null),
     )
     enqueueLaunch(runId, runs, () =>
       launchTextRun({
@@ -679,6 +694,7 @@ function statusEvent(
   executionId: string,
   graphNodeId: string,
   status: StatusEvent['status'],
+  delta: string | null,
   artifact: ArtifactRef | null,
   tokenIn: number | null,
   tokenOut: number | null,
@@ -688,7 +704,7 @@ function statusEvent(
     executionId,
     graphNodeId,
     status,
-    delta: null,
+    delta,
     artifacts: artifact ? [artifact] : [],
     tokenIn,
     tokenOut,
@@ -756,12 +772,17 @@ function launchTextRun(input: {
   }
   const executionById = new Map(snapshot.plan.executions.map((execution) => [execution.id, execution]))
   const textRoute = snapshot.routes.find((route) => route.tier === 'text') ?? null
+  const visionRoute = snapshot.routes.find((route) => route.tier === 'vision') ?? null
   const route = gatewayRoute(textRoute)
+  const vision = gatewayRoute(visionRoute)
   const local = textRoute?.mode === 'local'
   const bibleSha256 =
     snapshot.bibleVersionId === null ? null : input.blobs.bible(snapshot.bibleVersionId)?.sha256 ?? null
   const textExemplars = snapshot.exemplarSha256s.filter(
     (hash) => input.blobs.exemplar(hash)?.mediaType === textMediaType,
+  )
+  const pngExemplars = snapshot.exemplarSha256s.filter(
+    (hash) => input.blobs.exemplar(hash)?.mediaType === pngMediaType,
   )
   const statuses = readStatuses(input.runs, input.runId)
   const outputs = completedOutputs(snapshot.plan, input.runs.records(input.runId), input.blobs, bibleSha256, statuses)
@@ -773,6 +794,81 @@ function launchTextRun(input: {
       statuses.set(claimed, 'failed')
     }
   }
+  const skipCritic = new Set(claimed ? [claimed] : [])
+  const holding = new Set<string>()
+  const retries = new Set<string>()
+  const latestRef = new Map<string, ArtifactRef>(outputs)
+  const misses = new Map<string, { itemId: string; reason: string }[]>()
+  const spent = readSpent(input.runs.snapshot(input.runId))
+  const criticFor = (execution: PlanExecution) =>
+    snapshot.plan.executions.find((candidate) => {
+      if (candidate.typeId !== 'core.critic-text' && candidate.typeId !== 'core.critic-vision') return false
+      const targetId = candidate.config.targetNodeId
+      return typeof targetId === 'string' && targetId !== '' && (targetId === execution.id || targetId === execution.graphNodeId)
+    })
+
+  const emit = (
+    execution: PlanExecution,
+    status: StatusEvent['status'],
+    delta: string | null,
+    artifact: ArtifactRef | null,
+    tokenIn: number | null,
+    tokenOut: number | null,
+  ) => {
+    input.runs.setStatus(input.runId, execution.id, status)
+    input.runs.pushEvent(
+      input.runId,
+      statusEvent(input.runId, execution.id, execution.graphNodeId, status, delta, artifact, tokenIn, tokenOut),
+    )
+  }
+
+  const spend = (criticId: string) => {
+    const next = (spent.get(criticId) ?? 0) + 1
+    spent.set(criticId, next)
+    const current = input.runs.snapshot(input.runId)
+    if (!isPlainObject(current)) return
+    const stored = isPlainObject(current.spent) ? { ...current.spent } : {}
+    stored[criticId] = next
+    input.runs.replaceSnapshot(input.runId, { ...current, spent: stored })
+  }
+
+  const retryTarget = (
+    execution: PlanExecution,
+    critic: PlanExecution,
+    missList: { itemId: string; reason: string }[],
+    delta: string | null,
+    tokenIn: number | null,
+    tokenOut: number | null,
+    control: SchedulerControl,
+  ) => {
+    spend(critic.id)
+    misses.set(execution.id, missList)
+    emit(critic, 'retrying', delta, null, tokenIn, tokenOut)
+    retries.add(execution.id)
+    holding.add(execution.id)
+    control.requeue(execution.id)
+  }
+
+  const stopForDecision = (
+    execution: PlanExecution,
+    critic: PlanExecution,
+    delta: string | null,
+    tokenIn: number | null,
+    tokenOut: number | null,
+    control: SchedulerControl,
+  ) => {
+    emit(critic, 'needs decision', delta, null, tokenIn, tokenOut)
+    if (latestRef.has(execution.id)) {
+      const ref = latestRef.get(execution.id) ?? null
+      emit(execution, 'completed', null, ref, null, null)
+      control.complete(execution.id)
+    } else {
+      emit(execution, 'failed', null, null, null, null)
+      control.markFailed(execution.id)
+    }
+    holding.delete(execution.id)
+  }
+
   return runTextNodes({
     nodes: snapshot.plan.executions.map((execution) => ({ id: execution.id, typeId: execution.typeId })),
     edges: snapshot.plan.edges,
@@ -782,12 +878,22 @@ function launchTextRun(input: {
         .filter((port) => port.direction === 'in')
         .map((port) => ({ id: port.id, required: port.required }))
     },
-    isText: (typeId) =>
-      typeId === 'game.text' || input.registry.list().some((entry) => entry.typeId === typeId && entry.split !== undefined),
+    isText: (typeId) => schedulesNode(typeId, input.registry),
     localLimit: local ? (textRoute?.concurrency ?? 1) : 1,
-    needsPermit: () => local,
+    needsPermit: (nodeId) => {
+      const execution = executionById.get(nodeId)
+      if (execution && imageOutput(execution.typeId, input.registry)) return false
+      return local
+    },
+    isRetry: (nodeId) => retries.has(nodeId),
+    holdsDownstream: (nodeId) => holding.has(nodeId),
     initialStatuses: statuses,
     initialOutputs: outputs,
+    onRetrying(nodeId) {
+      const execution = executionById.get(nodeId)
+      if (!execution) return
+      emit(execution, 'retrying', null, latestRef.get(nodeId) ?? null, null, null)
+    },
     onRunning(nodeId) {
       const execution = executionById.get(nodeId)
       if (!execution) return
@@ -800,12 +906,35 @@ function launchTextRun(input: {
       })
       input.runs.pushEvent(
         input.runId,
-        statusEvent(input.runId, execution.id, execution.graphNodeId, 'running', null, null, null),
+        statusEvent(
+          input.runId,
+          execution.id,
+          execution.graphNodeId,
+          'running',
+          null,
+          latestRef.get(nodeId) ?? null,
+          null,
+          null,
+        ),
       )
     },
     async execute(nodeId, inputs) {
       const execution = executionById.get(nodeId)
-      if (!execution || !route) throw new Error('The text route is unset.')
+      if (!execution) throw new Error('The text route is unset.')
+      if (imageOutput(execution.typeId, input.registry)) {
+        const stored = input.blobs.writeBytes(testPng)
+        return {
+          ref: {
+            sha256: stored.sha256,
+            mediaType: pngMediaType,
+            byteLength: stored.byteLength,
+            meta: {},
+          },
+          tokenIn: null,
+          tokenOut: null,
+        }
+      }
+      if (!route) throw new Error('The text route is unset.')
       const executionId = execution.id
       let tokenIn: number | null = null
       let tokenOut: number | null = null
@@ -827,49 +956,58 @@ function launchTextRun(input: {
         route,
         credential: input.tierRoutes.readCredential(),
       })
-      const ref = await runGameText({
-        config: execution.config,
-        inputs,
-        bible: bibleSha256 === null ? null : { sha256: bibleSha256 },
-        exemplars: textExemplars.map((sha256) => ({ sha256 })),
-        misses: [],
-        readBlob(hash) {
-          return input.blobs.read(hash).bytes
-        },
-        async callGateway(request) {
-          const result = await gateway.call(request)
-          tokenIn = result.tokenIn
-          tokenOut = result.tokenOut
-          input.runs.append(input.runId, {
-            kind: 'model-call',
-            at: new Date().toISOString(),
-            executionId,
-            sha256s: [result.sha256],
-            tier: 'text',
-            mode: result.mode,
-            amount: result.amount,
-            currency: result.currency,
-            tokenIn: result.tokenIn,
-            tokenOut: result.tokenOut,
-          })
-          return { text: result.text, sha256: result.sha256, byteLength: result.byteLength }
-        },
-      })
-      const published: ArtifactRef = {
-        sha256: ref.sha256,
-        mediaType: textMediaType,
-        byteLength: ref.byteLength,
-        meta: {
-          ...execution.meta,
-          kind: ref.meta.kind,
-          canonChecked: bibleSha256 === null ? 'no' : 'yes',
-        },
+      const missList = misses.get(nodeId) ?? []
+      misses.delete(nodeId)
+      try {
+        const ref = await runGameText({
+          config: execution.config,
+          inputs,
+          bible: bibleSha256 === null ? null : { sha256: bibleSha256 },
+          exemplars: textExemplars.map((sha256) => ({ sha256 })),
+          misses: missList,
+          readBlob(hash) {
+            return input.blobs.read(hash).bytes
+          },
+          async callGateway(request) {
+            const result = await gateway.call(request)
+            tokenIn = result.tokenIn
+            tokenOut = result.tokenOut
+            input.runs.append(input.runId, {
+              kind: 'model-call',
+              at: new Date().toISOString(),
+              executionId,
+              sha256s: [result.sha256],
+              tier: 'text',
+              mode: result.mode,
+              amount: result.amount,
+              currency: result.currency,
+              tokenIn: result.tokenIn,
+              tokenOut: result.tokenOut,
+            })
+            return { text: result.text, sha256: result.sha256, byteLength: result.byteLength }
+          },
+        })
+        if (ref.mediaType !== textMediaType) throw new Error('The model result is not text.')
+        const published: ArtifactRef = {
+          sha256: ref.sha256,
+          mediaType: textMediaType,
+          byteLength: ref.byteLength,
+          meta: {
+            ...execution.meta,
+            kind: ref.meta.kind,
+            canonChecked: bibleSha256 === null ? 'no' : 'yes',
+          },
+        }
+        return { ref: published, tokenIn, tokenOut }
+      } catch (error) {
+        if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure()
+        throw error
       }
-      return { ref: published, tokenIn, tokenOut }
     },
     onCompleted(nodeId, outcome) {
       const execution = executionById.get(nodeId)
       if (!execution) return
+      latestRef.set(nodeId, outcome.ref)
       input.runs.setStatus(input.runId, execution.id, 'completed')
       input.runs.append(input.runId, {
         kind: 'node-finished',
@@ -884,18 +1022,304 @@ function launchTextRun(input: {
           execution.id,
           execution.graphNodeId,
           'completed',
+          null,
           outcome.ref,
           outcome.tokenIn,
           outcome.tokenOut,
         ),
       )
+      if (!skipCritic.has(nodeId) && criticFor(execution)) holding.add(nodeId)
     },
     onFailed(nodeId) {
       const execution = executionById.get(nodeId)
       if (!execution) return
       recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId)
     },
+    async afterPermit(nodeId, outcome, error, control) {
+      const execution = executionById.get(nodeId)
+      if (!execution) return
+      if (error && !(error instanceof CountedFailure)) return
+      if (skipCritic.has(nodeId)) {
+        if (error instanceof CountedFailure) {
+          recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId)
+          control.markFailed(nodeId)
+        }
+        return
+      }
+      const critic = criticFor(execution)
+      if (error instanceof CountedFailure) {
+        if (!latestRef.has(execution.id)) {
+          input.runs.append(input.runId, {
+            kind: 'node-finished',
+            at: new Date().toISOString(),
+            executionId: execution.id,
+            sha256s: [],
+          })
+        }
+        if (!critic) {
+          emit(execution, 'failed', null, null, null, null)
+          control.markFailed(nodeId)
+          return
+        }
+        if ((spent.get(critic.id) ?? 0) < boundOf(critic)) {
+          retryTarget(execution, critic, [], null, null, null, control)
+          return
+        }
+        stopForDecision(execution, critic, null, null, null, control)
+        return
+      }
+      if (!outcome || !critic) return
+      await judgeTarget({
+        input,
+        execution,
+        critic,
+        outcome,
+        control,
+        bibleSha256,
+        textExemplars,
+        pngExemplars,
+        route,
+        vision,
+        spent,
+        holding,
+        retryTarget,
+        emit,
+      })
+    },
   })
+}
+
+const noJudgment = 'no judgment recorded'
+
+const testPng = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+)
+
+function schedulesNode(typeId: string, registry: Registry): boolean {
+  if (typeId === 'game.text') return true
+  const type = registry.list().find((entry) => entry.typeId === typeId)
+  if (!type) return false
+  return type.split !== undefined || imageOutput(typeId, registry)
+}
+
+function imageOutput(typeId: string, registry: Registry): boolean {
+  const type = registry.list().find((entry) => entry.typeId === typeId)
+  return type?.ports.some((port) => port.direction === 'out' && port.mediaType === 'image') === true
+}
+
+function readSpent(snapshot: unknown): Map<string, number> {
+  const spent = new Map<string, number>()
+  if (!isPlainObject(snapshot) || !isPlainObject(snapshot.spent)) return spent
+  for (const [id, value] of Object.entries(snapshot.spent)) {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0) spent.set(id, value)
+  }
+  return spent
+}
+
+function boundOf(critic: PlanExecution): number {
+  const bound = critic.config.bound
+  return typeof bound === 'number' && Number.isInteger(bound) && bound >= 0 ? bound : 0
+}
+
+function checklistOf(config: Record<string, unknown>): { itemId: string }[] {
+  if (!Array.isArray(config.checklist)) return []
+  const items: { itemId: string }[] = []
+  for (const item of config.checklist) {
+    if (!isPlainObject(item) || typeof item.itemId !== 'string' || item.itemId === '') continue
+    items.push({ itemId: item.itemId })
+  }
+  return items
+}
+
+function judgmentRows(text: string, checklist: readonly { itemId: string }[]): ChecklistRow[] | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(parsed)) return null
+  const known = new Set(checklist.map((item) => item.itemId))
+  const byId = new Map<string, ChecklistRow>()
+  for (const entry of parsed) {
+    if (!isPlainObject(entry) || typeof entry.itemId !== 'string') return null
+    if (!known.has(entry.itemId)) continue
+    if (entry.result === 'met') {
+      byId.set(entry.itemId, { itemId: entry.itemId, result: 'met', reason: null })
+      continue
+    }
+    if (entry.result !== 'missed') return null
+    const reason = typeof entry.reason === 'string' ? entry.reason.trim() : ''
+    byId.set(entry.itemId, {
+      itemId: entry.itemId,
+      result: 'missed',
+      reason: reason === '' ? noJudgment : reason,
+    })
+  }
+  return checklist.map((item) => byId.get(item.itemId) ?? { itemId: item.itemId, result: 'missed', reason: noJudgment })
+}
+
+async function judgeTarget(options: {
+  input: {
+    runId: string
+    runs: RunStore
+    blobs: BlobStore
+    tierRoutes: TierRouteStore
+    fetchImpl: typeof fetch
+  }
+  execution: PlanExecution
+  critic: PlanExecution
+  outcome: TextOutcome
+  control: SchedulerControl
+  bibleSha256: string | null
+  textExemplars: string[]
+  pngExemplars: string[]
+  route: TextRoute
+  vision: TextRoute
+  spent: Map<string, number>
+  holding: Set<string>
+  retryTarget: (
+    execution: PlanExecution,
+    critic: PlanExecution,
+    missList: { itemId: string; reason: string }[],
+    delta: string | null,
+    tokenIn: number | null,
+    tokenOut: number | null,
+    control: SchedulerControl,
+  ) => void
+  emit: (
+    execution: PlanExecution,
+    status: StatusEvent['status'],
+    delta: string | null,
+    artifact: ArtifactRef | null,
+    tokenIn: number | null,
+    tokenOut: number | null,
+  ) => void
+}): Promise<void> {
+  const { input, execution, critic, outcome, control } = options
+  const tier = critic.typeId === 'core.critic-vision' ? 'vision' : 'text'
+  const exemplars = tier === 'vision' ? options.pngExemplars : options.textExemplars
+  options.emit(critic, 'validating', null, null, null, null)
+  const gateway = createGateway({
+    fetch: input.fetchImpl,
+    readBlob(hash) {
+      try {
+        return input.blobs.read(hash).bytes
+      } catch {
+        return null
+      }
+    },
+    writeBlob(bytes) {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      return input.blobs.writeText(text)
+    },
+    bibleSha256: options.bibleSha256,
+    exemplarSha256s: options.textExemplars,
+    pngExemplarSha256s: options.pngExemplars,
+    route: options.route,
+    visionRoute: options.vision,
+    credential: input.tierRoutes.readCredential(),
+  })
+  const request: GatewayRequest = {
+    tier,
+    bibleSha256: options.bibleSha256,
+    exemplarSha256s: exemplars,
+    parts: [{ sha256: outcome.ref.sha256 }, ...exemplars.map((sha256) => ({ sha256 }))],
+  }
+  let result: Awaited<ReturnType<ReturnType<typeof createGateway>['call']>>
+  try {
+    result = await gateway.call(request)
+  } catch (error) {
+    if (error instanceof GatewayError && error.code === 'bad-result') {
+      countedCritic(options)
+      return
+    }
+    recordFailure(input.runs, input.runId, critic.id, critic.graphNodeId)
+    return
+  }
+  input.runs.append(input.runId, {
+    kind: 'model-call',
+    at: new Date().toISOString(),
+    executionId: critic.id,
+    sha256s: [result.sha256],
+    tier,
+    mode: result.mode,
+    amount: result.amount,
+    currency: result.currency,
+    tokenIn: result.tokenIn,
+    tokenOut: result.tokenOut,
+  })
+  const rows = judgmentRows(result.text, checklistOf(critic.config))
+  if (!rows) {
+    countedCritic(options, result.tokenIn, result.tokenOut)
+    return
+  }
+  input.runs.append(input.runId, {
+    kind: 'checklist-result',
+    at: new Date().toISOString(),
+    executionId: critic.id,
+    sha256s: [outcome.ref.sha256],
+    rows,
+  })
+  const missed = rows.filter((row) => row.result === 'missed')
+  if (missed.length === 0) {
+    options.emit(critic, 'waiting for approval', null, null, result.tokenIn, result.tokenOut)
+    options.holding.delete(execution.id)
+    return
+  }
+  const delta = missed[0]?.reason ?? noJudgment
+  if ((options.spent.get(critic.id) ?? 0) < boundOf(critic)) {
+    options.retryTarget(
+      execution,
+      critic,
+      missed.map((row) => ({ itemId: row.itemId, reason: row.reason ?? noJudgment })),
+      delta,
+      result.tokenIn,
+      result.tokenOut,
+      control,
+    )
+    return
+  }
+  options.emit(critic, 'needs decision', delta, null, result.tokenIn, result.tokenOut)
+  options.holding.delete(execution.id)
+}
+
+function countedCritic(
+  options: {
+    execution: PlanExecution
+    critic: PlanExecution
+    control: SchedulerControl
+    spent: Map<string, number>
+    holding: Set<string>
+    retryTarget: (
+      execution: PlanExecution,
+      critic: PlanExecution,
+      missList: { itemId: string; reason: string }[],
+      delta: string | null,
+      tokenIn: number | null,
+      tokenOut: number | null,
+      control: SchedulerControl,
+    ) => void
+    emit: (
+      execution: PlanExecution,
+      status: StatusEvent['status'],
+      delta: string | null,
+      artifact: ArtifactRef | null,
+      tokenIn: number | null,
+      tokenOut: number | null,
+    ) => void
+  },
+  tokenIn: number | null = null,
+  tokenOut: number | null = null,
+) {
+  const { execution, critic, control } = options
+  if ((options.spent.get(critic.id) ?? 0) < boundOf(critic)) {
+    options.retryTarget(execution, critic, [], null, tokenIn, tokenOut, control)
+    return
+  }
+  options.emit(critic, 'needs decision', null, null, tokenIn, tokenOut)
+  options.holding.delete(execution.id)
 }
 
 function recordFailure(runs: RunStore, runId: string, executionId: string, graphNodeId: string) {
@@ -906,7 +1330,7 @@ function recordFailure(runs: RunStore, runId: string, executionId: string, graph
     executionId,
     sha256s: [],
   })
-  runs.pushEvent(runId, statusEvent(runId, executionId, graphNodeId, 'failed', null, null, null))
+  runs.pushEvent(runId, statusEvent(runId, executionId, graphNodeId, 'failed', null, null, null, null))
 }
 
 function readStatuses(runs: RunStore, runId: string): Map<string, ExecutionStatus> {

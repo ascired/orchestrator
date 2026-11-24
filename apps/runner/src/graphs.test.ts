@@ -1415,6 +1415,9 @@ test('a failed bible or exemplar list is not an empty list', async () => {
     writeText() {
       throw new Error('no')
     },
+    writeBytes() {
+      throw new Error('no')
+    },
   }
   const app = createApp({
     store: createGraphStore(new Database(':memory:')),
@@ -2651,7 +2654,7 @@ function requestInstruction(init: Parameters<typeof fetch>[1]): string {
   return requestContent(init).split('\n\n')[0] ?? ''
 }
 
-test('a split fans out through indexed children with idle critic clones and a repeatable open run', async () => {
+test('a split fans out through indexed children and each critic clone judges its own child', async () => {
   const prompts: string[] = []
   const contents: string[] = []
   let splitCalls = 0
@@ -2659,6 +2662,9 @@ test('a split fans out through indexed children with idle critic clones and a re
     const instruction = requestInstruction(init)
     prompts.push(instruction)
     contents.push(requestContent(init))
+    if (instruction.startsWith('OUT:')) {
+      return chatResponse(JSON.stringify([{ itemId: runItem, result: 'met', reason: null }]))
+    }
     return chatResponse(`OUT:${instruction}`, { prompt_tokens: 2, completion_tokens: 3 })
   }, withSplit((config) => {
     splitCalls += 1
@@ -2720,13 +2726,13 @@ test('a split fans out through indexed children with idle critic clones and a re
     )
     assert.match(executions[0]?.id ?? '', uuid)
     assert.equal(executions.some((execution) => execution.id === splitNodeId || execution.id === runCritic), false)
-    assert.deepEqual(
-      events.filter((event) => event.graphNodeId === runCritic).map((event) => [event.executionId, event.status]),
-      [
-        [`${runCritic}.0`, 'idle'],
-        [`${runCritic}.1`, 'idle'],
-      ],
-    )
+    for (const executionId of [`${runCritic}.0`, `${runCritic}.1`]) {
+      assert.deepEqual(
+        events.filter((event) => event.executionId === executionId).map((event) => event.status),
+        ['idle', 'validating', 'waiting for approval'],
+      )
+      assert.equal(events.find((event) => event.executionId === executionId && event.status === 'waiting for approval')?.delta, null)
+    }
     assert.equal(events.filter((event) => event.graphNodeId === splitNodeId && event.status === 'completed').length, 2)
     assert.equal(events.filter((event) => event.graphNodeId === downstreamId && event.status === 'completed').length, 2)
     assert.deepEqual(prompts.filter((prompt) => prompt.startsWith('base:')).sort(), ['base:0', 'base:1'])
@@ -2751,7 +2757,12 @@ test('a split fans out through indexed children with idle critic clones and a re
         ['node-started', 'model-call', 'node-finished'],
       )
     }
-    assert.equal(rawCalls.filter((entry) => entry.executionId?.startsWith(runCritic)).length, 0)
+    for (const executionId of [`${runCritic}.0`, `${runCritic}.1`]) {
+      assert.deepEqual(
+        rawCalls.filter((entry) => entry.executionId === executionId).map((entry) => entry.kind),
+        ['model-call', 'checklist-result'],
+      )
+    }
     const artifacts = events.flatMap((event) =>
       event.graphNodeId === splitNodeId && event.status === 'completed'
         ? [{ executionId: event.executionId, artifact: event.artifacts[0] }]
@@ -2780,7 +2791,7 @@ test('a split fans out through indexed children with idle critic clones and a re
     ])
     assert.equal(opened.graphNodeStatuses[splitNodeId], 'completed')
     assert.equal(opened.graphNodeStatuses[downstreamId], 'completed')
-    assert.equal(opened.graphNodeStatuses[runCritic], 'idle')
+    assert.equal(opened.graphNodeStatuses[runCritic], 'waiting for approval')
     assert.deepEqual(opened.records, rawCalls)
     assert.equal((await fixture.app.request('/runs/00000000-0000-4000-8000-000000000099')).status, 404)
     assert.equal(splitCalls, 1)
@@ -3255,6 +3266,9 @@ test('a single split child keeps indexed downstream and critic execution ids', a
   const fixture = runFixture(async (_input, init) => {
     const instruction = requestInstruction(init)
     prompts.push(instruction)
+    if (instruction.startsWith('OUT:')) {
+      return chatResponse(JSON.stringify([{ itemId: runItem, result: 'met', reason: null }]))
+    }
     return chatResponse(`OUT:${instruction}`)
   }, withSplit((config) => [{
     config: { ...config, instruction: 'only' },
@@ -3291,14 +3305,14 @@ test('a single split child keeps indexed downstream and critic execution ids', a
     assert.deepEqual(fixture.runs.executions(runId).map((execution) => [execution.id, execution.status]), [
       [`${splitNodeId}.0`, 'completed'],
       [`${downstreamId}.0`, 'completed'],
-      [`${runCritic}.0`, 'idle'],
+      [`${runCritic}.0`, 'waiting for approval'],
     ])
-    assert.deepEqual(prompts.sort(), ['next', 'only'])
+    assert.deepEqual(prompts.filter((prompt) => !prompt.startsWith('OUT:')).sort(), ['next', 'only'])
     const snapshot = fixture.runs.snapshot(runId) as { plan: ExecutionPlan }
     assert.equal(snapshot.plan.executions[2]?.config.targetNodeId, `${downstreamId}.0`)
     const opened = (await (await fixture.app.request(`/runs/${runId}`)).json()) as OpenRunResult
     assert.equal(opened.graphNodeStatuses[downstreamId], 'completed')
-    assert.equal(opened.graphNodeStatuses[runCritic], 'idle')
+    assert.equal(opened.graphNodeStatuses[runCritic], 'waiting for approval')
   } finally {
     fixture.close()
   }
@@ -3650,9 +3664,10 @@ test('a failed retry appends one attempt and a duplicate request is refused', as
 
 test('retry refuses unknown, malformed, and non-failed executions without side effects', async () => {
   const calls: string[] = []
-  const fixture = runFixture(async () => {
+  const fixture = runFixture(async (_input, init) => {
     calls.push('called')
-    return chatResponse('kept')
+    if (requestInstruction(init) === 'upstream') return chatResponse('kept')
+    return chatResponse(JSON.stringify([{ itemId: runItem, result: 'met', reason: null }]))
   })
   try {
     await localTextRoute(fixture.app)
@@ -3677,7 +3692,7 @@ test('retry refuses unknown, malformed, and non-failed executions without side e
     const completed = executionFor(fixture.runs, runId, runNodeA)
     const critic = executionFor(fixture.runs, runId, runCritic)
     assert.equal(completed.status, 'completed')
-    assert.equal(critic.status, 'idle')
+    assert.equal(critic.status, 'waiting for approval')
     const beforeRecords = fixture.runs.records(runId)
     const beforeEvents = fixture.runs.events(runId)
     const beforeExecutions = fixture.runs.executions(runId)
@@ -3837,7 +3852,7 @@ test('retrying one split child leaves the other branch and critic clones', async
         id: runCritic,
         typeId: 'core.critic-text',
         position: { x: 80, y: 0 },
-        config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: splitNodeId, bound: 2 },
+        config: { checklist: [{ itemId: runItem, text: 'voice' }], targetNodeId: splitNodeId, bound: 0 },
       },
     ]
     const edges = [
@@ -3869,8 +3884,8 @@ test('retrying one split child leaves the other branch and critic clones', async
     assert.equal(executions.find((execution) => execution.id === child1)?.status, 'completed')
     assert.equal(executions.find((execution) => execution.id === down0)?.status, 'queued')
     assert.equal(executions.find((execution) => execution.id === down1)?.status, 'completed')
-    assert.equal(executions.find((execution) => execution.id === `${runCritic}.0`)?.status, 'idle')
-    assert.equal(executions.find((execution) => execution.id === `${runCritic}.1`)?.status, 'idle')
+    assert.equal(executions.find((execution) => execution.id === `${runCritic}.0`)?.status, 'needs decision')
+    assert.equal(executions.find((execution) => execution.id === `${runCritic}.1`)?.status, 'needs decision')
     const kept = fixture.runs.records(runId).filter((entry) => entry.executionId === child1 || entry.executionId === down1)
     const criticRecords = fixture.runs.records(runId).filter((entry) => entry.executionId?.startsWith(runCritic))
     assert.equal(splitCalls, 1)
@@ -3886,8 +3901,8 @@ test('retrying one split child leaves the other branch and critic clones', async
     assert.equal(after.find((execution) => execution.id === down0)?.status, 'completed')
     assert.equal(after.find((execution) => execution.id === child1)?.status, 'completed')
     assert.equal(after.find((execution) => execution.id === down1)?.status, 'completed')
-    assert.equal(after.find((execution) => execution.id === `${runCritic}.0`)?.status, 'idle')
-    assert.equal(after.find((execution) => execution.id === `${runCritic}.1`)?.status, 'idle')
+    assert.equal(after.find((execution) => execution.id === `${runCritic}.0`)?.status, 'needs decision')
+    assert.equal(after.find((execution) => execution.id === `${runCritic}.1`)?.status, 'needs decision')
     assert.deepEqual(
       fixture.runs.records(runId).filter((entry) => entry.executionId === child1 || entry.executionId === down1),
       kept,
@@ -3903,7 +3918,7 @@ test('retrying one split child leaves the other branch and critic clones', async
     const opened = (await (await fixture.app.request(`/runs/${runId}`)).json()) as OpenRunResult
     assert.equal(opened.graphNodeStatuses[splitNodeId], 'completed')
     assert.equal(opened.graphNodeStatuses[downstreamId], 'completed')
-    assert.equal(opened.graphNodeStatuses[runCritic], 'idle')
+    assert.equal(opened.graphNodeStatuses[runCritic], 'needs decision')
     const snapshot = opened.snapshot as { document: GraphDocument; plan: ExecutionPlan }
     assert.deepEqual(snapshot.document, saved)
     assert.deepEqual(
@@ -4230,5 +4245,711 @@ test('two downstream calls stay inside the snapshot concurrency after the live l
   } finally {
     release()
     fixture.close()
+  }
+})
+
+function metJudgment() {
+  return JSON.stringify([
+    { itemId: runItem, result: 'met', reason: null },
+    { itemId: runNodeC, result: 'met', reason: null },
+  ])
+}
+
+function criticNode(targetNodeId: string, bound: number, typeId = 'core.critic-text') {
+  return {
+    id: runCritic,
+    typeId,
+    position: { x: 8, y: 8 },
+    config: { checklist: [{ itemId: runItem, text: 'voice' }, { itemId: runNodeC, text: 'tone' }], targetNodeId, bound },
+  }
+}
+
+test('a passed checklist waits for approval and stops', async () => {
+  const calls: { url: string; content: string }[] = []
+  const fixture = runFixture(async (input, init) => {
+    const body = JSON.parse(String(init?.body)) as { messages: { content: string }[] }
+    calls.push({ url: String(input), content: body.messages[0]?.content ?? '' })
+    if (calls.length === 1) return chatResponse('Draft', { prompt_tokens: 3, completion_tokens: 5, cost: 1 })
+    return chatResponse(metJudgment(), { prompt_tokens: 2, completion_tokens: 4, cost: 0 })
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const exemplar = (await (await postExemplar(fixture.app, Buffer.from('alpha exemplar', 'utf8'))).json()) as ExemplarRef
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [exemplar.sha256],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    assert.equal(target.status, 'completed')
+    assert.equal(critic.status, 'waiting for approval')
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1]?.content.includes('alpha exemplar'), true)
+    const events = fixture.runs.events(runId)
+    assert.deepEqual(
+      events.filter((event) => event.executionId === critic.id).map((event) => event.status),
+      ['validating', 'waiting for approval'],
+    )
+    assert.equal(events.find((event) => event.status === 'waiting for approval')?.delta, null)
+    const records = fixture.runs.records(runId)
+    const results = records.filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 1)
+    assert.deepEqual(results[0]?.rows, [
+      { itemId: runItem, result: 'met', reason: null },
+      { itemId: runNodeC, result: 'met', reason: null },
+    ])
+    const call = records.find((entry) => entry.kind === 'model-call' && entry.executionId === critic.id)
+    assert.equal(call?.tier, 'text')
+    assert.equal(call?.mode, 'local')
+    assert.equal(call?.amount, '0')
+    assert.equal(call?.tokenIn, 2)
+    assert.equal(call?.tokenOut, 4)
+    assert.equal(JSON.stringify(call).includes('Draft'), false)
+    assert.equal(JSON.stringify(call).includes('Write'), false)
+    assert.equal(JSON.stringify(fixture.runs.snapshot(runId)).includes('"spent"'), false)
+    assert.equal(events.some((event) => JSON.stringify(event).includes('checklist passed')), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a miss below the bound retries the same counter and the next pass stops', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse(contents.filter((item) => requestStarts(item)).length === 1 ? 'Draft one' : 'Draft two')
+    if (contents.filter((item) => !item.startsWith('Write')).length === 1) {
+      return chatResponse(JSON.stringify([
+        { itemId: 'unknown-item', result: 'other', reason: 'ignore' },
+        { itemId: runItem, result: 'missed', reason: 'too sharp' },
+        { itemId: runNodeC, result: 'missed', reason: '   ' },
+      ]))
+    }
+    return chatResponse(JSON.stringify([
+      { itemId: runItem, result: 'met', reason: 'kept' },
+      { itemId: runNodeC, result: 'met', reason: null },
+    ]))
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(runNodeB, 'next'), criticNode(runNodeA, 1)],
+        edges: [{
+          id: '00000000-0000-4000-8000-0000000000e1',
+          source: runNodeA,
+          sourcePort: 'text',
+          target: runNodeB,
+          targetPort: 'text',
+        }],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    const events = fixture.runs.events(runId)
+    assert.deepEqual(
+      events.filter((event) => event.executionId === critic.id).map((event) => [event.status, event.delta]),
+      [
+        ['validating', null],
+        ['retrying', 'too sharp'],
+        ['validating', null],
+        ['waiting for approval', null],
+      ],
+    )
+    assert.deepEqual(
+      events.filter((event) => event.graphNodeId === runNodeA).map((event) => event.status),
+      ['queued', 'running', 'completed', 'retrying', 'running', 'completed'],
+    )
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 2)
+    assert.deepEqual(results[0]?.rows, [
+      { itemId: runItem, result: 'missed', reason: 'too sharp' },
+      { itemId: runNodeC, result: 'missed', reason: 'no judgment recorded' },
+    ])
+    assert.deepEqual(results[1]?.rows?.[0], { itemId: runItem, result: 'met', reason: null })
+    assert.equal(results[0]?.sha256s[0] !== results[1]?.sha256s[0], true)
+    const generators = contents.filter((content) => content.startsWith('Write'))
+    assert.equal(generators.length, 2)
+    assert.equal(generators[0]?.includes('too sharp'), false)
+    assert.equal(generators[1]?.includes(`${runItem}\ntoo sharp`), true)
+    assert.equal(generators[1]?.includes('no judgment recorded'), true)
+    const spent = (fixture.runs.snapshot(runId) as { spent?: Record<string, number> }).spent
+    assert.equal(spent?.[critic.id], 1)
+    assert.equal(executionFor(fixture.runs, runId, runNodeB).status, 'completed')
+    assert.equal(contents.filter((content) => content.startsWith('next')).length, 1)
+    assert.equal(contents.filter((content) => content.startsWith('next'))[0]?.includes('Draft two'), true)
+  } finally {
+    fixture.close()
+  }
+})
+
+function requestStarts(content: string) {
+  return content.startsWith('Write')
+}
+
+test('a miss or counted failure at the bound needs a decision and does not call again', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    contents.push(requestContent(init))
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(JSON.stringify([{ itemId: runItem, result: 'missed', reason: 'too sharp' }]))
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'completed')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'needs decision')
+    assert.equal(contents.length, 2)
+    assert.equal(fixture.runs.events(runId).find((event) => event.status === 'needs decision')?.delta, 'too sharp')
+    assert.equal(JSON.stringify(fixture.runs.snapshot(runId)).includes('"spent"'), false)
+    const stored = fixture.runs.records(runId).find((entry) => entry.kind === 'checklist-result')
+    assert.deepEqual(stored?.rows, [
+      { itemId: runItem, result: 'missed', reason: 'too sharp' },
+      { itemId: runNodeC, result: 'missed', reason: 'no judgment recorded' },
+    ])
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a counted failure below the bound reruns with an empty miss list and writes no row', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    if (content.startsWith('Write')) {
+      return chatResponse(contents.filter((item) => item.startsWith('Write')).length === 1 ? 'Draft' : 'Draft two')
+    }
+    if (contents.filter((item) => !item.startsWith('Write')).length === 1) return chatResponse('not-json')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const generators = contents.filter((content) => content.startsWith('Write'))
+    assert.equal(generators.length, 2)
+    assert.equal(generators[1]?.includes(runItem), false)
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 1)
+    assert.equal(results[0]?.rows?.every((row) => row.result === 'met' || row.reason === 'no judgment recorded'), true)
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'waiting for approval')
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    assert.equal((fixture.runs.snapshot(runId) as { spent?: Record<string, number> }).spent?.[critic.id], 1)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a provider failure with room records an empty finish and does not invent a row', async () => {
+  const calls: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    calls.push(requestInstruction(init))
+    if (calls.length === 1) return new Response('no', { status: 500 })
+    if (calls.length === 2) return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const target = executionFor(fixture.runs, runId, runNodeA)
+    const finishes = fixture.runs.records(runId).filter((entry) => entry.executionId === target.id && entry.kind === 'node-finished')
+    assert.deepEqual(finishes.map((entry) => entry.sha256s.length), [0, 1])
+    assert.equal(fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result').length, 1)
+    assert.equal(calls.filter((call) => call === 'Write').length, 2)
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'waiting for approval')
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a missing blob, an unset route, or a missing credential fails without a rerun or a row', async () => {
+  const calls: string[] = []
+  const missing = runFixture(async (input) => {
+    calls.push(String(input))
+    return chatResponse('no')
+  })
+  try {
+    await localTextRoute(missing.app)
+    const bible = (await (await postBible(missing.app, { label: 'Lore', text: 'BIBLE' })).json()) as BibleVersion
+    const saved = (await (
+      await post(missing.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 2)], edges: [] })
+    ).json()) as GraphDocument
+    const blob = join(missing.dataDir, 'blobs', bible.sha256)
+    unlinkSync(blob)
+    const started = await postCommand(missing.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: bible.id,
+      exemplarSha256s: [],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => missing.runs.settled(runId))
+    assert.equal(calls.length, 0)
+    assert.equal(executionFor(missing.runs, runId, runNodeA).status, 'failed')
+    assert.equal(executionFor(missing.runs, runId, runCritic).status, 'idle')
+    assert.equal(missing.runs.records(runId).some((entry) => entry.kind === 'checklist-result'), false)
+    assert.equal(JSON.stringify(missing.runs.snapshot(runId)).includes('"spent"'), false)
+  } finally {
+    missing.close()
+  }
+
+  const unset = runFixture(async (input) => {
+    calls.push(String(input))
+    return chatResponse('no')
+  })
+  try {
+    const saved = (await (
+      await post(unset.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(unset.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => unset.runs.settled(runId))
+    assert.equal(executionFor(unset.runs, runId, runNodeA).status, 'failed')
+    assert.equal(executionFor(unset.runs, runId, runCritic).status, 'idle')
+    assert.equal(unset.runs.records(runId).some((entry) => entry.kind === 'checklist-result'), false)
+  } finally {
+    unset.close()
+  }
+
+  const hosted = runFixture(async (input) => {
+    calls.push(String(input))
+    return chatResponse('no')
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(hosted.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'openrouter',
+          target: 'author/model',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(hosted.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(hosted.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => hosted.runs.settled(runId))
+    assert.equal(calls.filter((call) => call.includes('openrouter.ai')).length, 0)
+    assert.equal(executionFor(hosted.runs, runId, runNodeA).status, 'failed')
+    assert.equal(executionFor(hosted.runs, runId, runCritic).status, 'idle')
+    assert.equal(JSON.stringify(hosted.runs.snapshot(runId)).includes('"spent"'), false)
+  } finally {
+    hosted.close()
+  }
+})
+
+test('a queued downstream starts once on the latest ref and a sibling chain is not held', async () => {
+  let releaseCritic = () => {}
+  const gate = new Promise<void>((resolve) => {
+    releaseCritic = resolve
+  })
+  const seen: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    seen.push(instruction)
+    if (instruction === 'Write') return chatResponse('Draft one')
+    if (instruction === 'sibling' || instruction === 'tail') return chatResponse('SIDE')
+    if (instruction === 'next') return chatResponse('AFTER')
+    await gate
+    return chatResponse(metJudgment())
+  })
+  const sibling = '00000000-0000-4000-8000-0000000000a6'
+  const tail = '00000000-0000-4000-8000-0000000000a7'
+  try {
+    await localTextRoute(fixture.app, 4)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          runNode(runNodeA, 'Write'),
+          runNode(runNodeB, 'next'),
+          runNode(sibling, 'sibling'),
+          runNode(tail, 'tail'),
+          criticNode(runNodeA, 0),
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000000e1',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: runNodeB,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000000e2',
+            source: sibling,
+            sourcePort: 'text',
+            target: tail,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => seen.includes('tail'))
+    assert.equal(seen.includes('next'), false)
+    assert.equal(executionFor(fixture.runs, runId, sibling).status, 'completed')
+    releaseCritic()
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(seen.filter((item) => item === 'next').length, 1)
+    assert.equal(fixture.runs.events(runId).find((event) => event.graphNodeId === runNodeB && event.status === 'running') !== undefined, true)
+    const nextCall = seen.findIndex((item) => item === 'next')
+    const approval = fixture.runs.events(runId).find((event) => event.status === 'waiting for approval')
+    assert.ok(approval)
+    assert.equal(executionFor(fixture.runs, runId, runNodeB).status, 'completed')
+    assert.ok(nextCall >= 0)
+  } finally {
+    releaseCritic()
+    fixture.close()
+  }
+})
+
+test('a failed target leaves its downstream unstarted', async () => {
+  const fixture = runFixture(async () => new Response('no', { status: 500 }))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(runNodeB, 'next'), criticNode(runNodeA, 0)],
+        edges: [{
+          id: '00000000-0000-4000-8000-0000000000e1',
+          source: runNodeA,
+          sourcePort: 'text',
+          target: runNodeB,
+          targetPort: 'text',
+        }],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'failed')
+    assert.equal(executionFor(fixture.runs, runId, runNodeB).status, 'queued')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'needs decision')
+    assert.equal(fixture.runs.records(runId).some((entry) => entry.kind === 'checklist-result'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('an unset vision route fails the critic and leaves downstream queued', async () => {
+  const fixture = runFixture(async () => chatResponse('unused'), (registry) => {
+    registry.register({
+      typeId: 'fixture.image',
+      configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+      ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+      targetMediaType: null,
+    })
+    registry.register({
+      typeId: 'fixture.sink',
+      configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+      ports: [
+        { id: 'image', direction: 'in', mediaType: 'image', required: true },
+        { id: 'image', direction: 'out', mediaType: 'image', required: true },
+      ],
+      targetMediaType: null,
+    })
+  })
+  try {
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: runNodeA, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+          { id: runNodeB, typeId: 'fixture.sink', position: { x: 40, y: 0 }, config: {} },
+          criticNode(runNodeA, 1, 'core.critic-vision'),
+        ],
+        edges: [{
+          id: '00000000-0000-4000-8000-0000000000e1',
+          source: runNodeA,
+          sourcePort: 'image',
+          target: runNodeB,
+          targetPort: 'image',
+        }],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'completed')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'failed')
+    assert.equal(executionFor(fixture.runs, runId, runNodeB).status, 'queued')
+    assert.equal(fixture.runs.records(runId).some((entry) => entry.kind === 'checklist-result'), false)
+    assert.equal(JSON.stringify(fixture.runs.snapshot(runId)).includes('"spent"'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a critic HTTP failure below the bound reruns with an empty miss list', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    if (content.startsWith('Write')) {
+      return chatResponse(contents.filter((item) => item.startsWith('Write')).length === 1 ? 'Draft' : 'Draft two')
+    }
+    if (contents.filter((item) => !item.startsWith('Write')).length === 1) return new Response('no', { status: 500 })
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const generators = contents.filter((content) => content.startsWith('Write'))
+    assert.equal(generators.length, 2)
+    assert.equal(generators[1]?.includes(runItem), false)
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 1)
+    assert.equal(results[0]?.rows?.every((row) => row.result === 'met'), true)
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    assert.equal((fixture.runs.snapshot(runId) as { spent?: Record<string, number> }).spent?.[critic.id], 1)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('unparseable critic text at the bound needs a decision and stores no row', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    if (content.startsWith('Write')) return chatResponse('Draft')
+    return chatResponse('not-json')
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(contents.filter((content) => !content.startsWith('Write')).length, 1)
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'completed')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'needs decision')
+    assert.equal(fixture.runs.records(runId).some((entry) => entry.kind === 'checklist-result'), false)
+    assert.equal(JSON.stringify(fixture.runs.snapshot(runId)).includes('"spent"'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a known item with another result reruns with an empty miss list and stores no row', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    if (content.startsWith('Write')) {
+      return chatResponse(contents.filter((item) => item.startsWith('Write')).length === 1 ? 'Draft' : 'Draft two')
+    }
+    if (contents.filter((item) => !item.startsWith('Write')).length === 1) {
+      return chatResponse(JSON.stringify([
+        { itemId: runItem, result: 'partial', reason: 'close' },
+        { itemId: runNodeC, result: 'met', reason: null },
+      ]))
+    }
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const generators = contents.filter((content) => content.startsWith('Write'))
+    assert.equal(generators.length, 2)
+    assert.equal(generators[1]?.includes(runItem), false)
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 1)
+    assert.equal(results[0]?.rows?.every((row) => row.result === 'met'), true)
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    assert.equal((fixture.runs.snapshot(runId) as { spent?: Record<string, number> }).spent?.[critic.id], 1)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('a split clone judges only its child, vision uses the vision tier, and retry leaves the critic', async () => {
+  const calls: { url: string; content: unknown }[] = []
+  const fixture = runFixture(async (input, init) => {
+    const body = JSON.parse(String(init?.body)) as { messages: { content: unknown }[] }
+    calls.push({ url: String(input), content: body.messages[0]?.content })
+    const content = typeof body.messages[0]?.content === 'string' ? body.messages[0].content : ''
+    if (content.startsWith('OUT:base:0')) {
+      return chatResponse(JSON.stringify([{ itemId: runItem, result: 'missed', reason: 'left only' }]))
+    }
+    if (content.startsWith('OUT:')) return chatResponse(metJudgment())
+    return chatResponse(`OUT:${requestInstruction(init)}`)
+  }, withSplit((config) => twoWaySplit(config)))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [splitNode(), criticNode(splitNodeId, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    const child0 = `${splitNodeId}.0`
+    const child1 = `${splitNodeId}.1`
+    const hash0 = fixture.runs.records(runId).find((entry) => entry.executionId === child0 && entry.kind === 'node-finished')?.sha256s[0]
+    const hash1 = fixture.runs.records(runId).find((entry) => entry.executionId === child1 && entry.kind === 'node-finished')?.sha256s[0]
+    assert.equal(results.find((entry) => entry.executionId === `${runCritic}.0`)?.sha256s[0], hash0)
+    assert.equal(results.find((entry) => entry.executionId === `${runCritic}.1`)?.sha256s[0], hash1)
+    assert.notEqual(hash0, hash1)
+    assert.equal(results.find((entry) => entry.executionId === `${runCritic}.0`)?.rows?.[0]?.reason, 'left only')
+    assert.equal(fixture.runs.executions(runId).find((execution) => execution.id === `${runCritic}.0`)?.status, 'needs decision')
+    assert.equal(fixture.runs.executions(runId).find((execution) => execution.id === `${runCritic}.1`)?.status, 'waiting for approval')
+  } finally {
+    fixture.close()
+  }
+
+  const visionCalls: { url: string; content: unknown }[] = []
+  const vision = runFixture(async (input, init) => {
+    const body = JSON.parse(String(init?.body)) as { messages: { content: unknown }[] }
+    visionCalls.push({ url: String(input), content: body.messages[0]?.content })
+    return chatResponse(metJudgment())
+  }, (registry) => {
+    registry.register({
+      typeId: 'fixture.image',
+      configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+      ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+      targetMediaType: null,
+    })
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(vision.app, graphCommands.setTierRoute.path, {
+          tier: 'vision',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          model: 'vision-model',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postCommand(vision.app, graphCommands.setTierRoute.path, {
+          tier: 'text',
+          mode: 'local',
+          target: 'http://127.0.0.1:9/v1',
+          model: 'text-model',
+        })
+      ).status,
+      200,
+    )
+    const png = (await (await postExemplar(vision.app, pngBytes('shot'))).json()) as ExemplarRef
+    const types = (await (await vision.app.request('/node-types')).json()) as { nodeTypes: { typeId: string }[] }
+    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.icon'), false)
+    const saved = (await (
+      await post(vision.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: runNodeA, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+          criticNode(runNodeA, 0, 'core.critic-vision'),
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await postCommand(vision.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [png.sha256],
+    })
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => vision.runs.settled(runId))
+    assert.equal(visionCalls.length, 1)
+    assert.equal(visionCalls[0]?.url, 'http://127.0.0.1:11434/v1/chat/completions')
+    const content = visionCalls[0]?.content
+    assert.ok(Array.isArray(content))
+    assert.equal(content.length, 2)
+    const targetHash = vision.runs
+      .records(runId)
+      .find((entry) => entry.kind === 'node-finished' && entry.sha256s.length === 1)?.sha256s[0]
+    assert.ok(targetHash)
+    const targetBytes = Buffer.from(await (await vision.app.request(`/blobs/${targetHash}`)).arrayBuffer())
+    const decoded = content.map((part) => {
+      const url = part.image_url?.url ?? ''
+      return Buffer.from(url.slice('data:image/png;base64,'.length), 'base64')
+    })
+    assert.deepEqual(decoded[0], targetBytes)
+    assert.deepEqual(decoded[1], pngBytes('shot'))
+    const call = vision.runs.records(runId).find((entry) => entry.kind === 'model-call')
+    assert.equal(call?.tier, 'vision')
+    assert.equal(call?.mode, 'local')
+    assert.equal(JSON.stringify(call).includes('vision-model'), false)
+    assert.equal(executionFor(vision.runs, runId, runCritic).status, 'waiting for approval')
+  } finally {
+    vision.close()
+  }
+
+  const retryCalls: string[] = []
+  const retry = runFixture(async (_input, init) => {
+    retryCalls.push(requestInstruction(init))
+    if (retryCalls.length === 1) return new Response('no', { status: 500 })
+    return chatResponse('Draft')
+  })
+  try {
+    await localTextRoute(retry.app)
+    const saved = (await (
+      await post(retry.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(retry.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => retry.runs.settled(runId))
+    const critic = executionFor(retry.runs, runId, runCritic)
+    const before = retry.runs.records(runId).filter((entry) => entry.executionId === critic.id)
+    assert.equal(critic.status, 'needs decision')
+    const retried = await retryExecution(retry.app, runId, { executionId: executionFor(retry.runs, runId, runNodeA).id })
+    assert.equal(retried.status, 200)
+    await waitUntil(() => retry.runs.settled(runId))
+    assert.equal(executionFor(retry.runs, runId, runNodeA).status, 'completed')
+    assert.equal(executionFor(retry.runs, runId, runCritic).status, 'needs decision')
+    assert.deepEqual(retry.runs.records(runId).filter((entry) => entry.executionId === critic.id), before)
+  } finally {
+    retry.close()
   }
 })

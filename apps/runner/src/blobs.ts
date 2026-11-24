@@ -28,6 +28,7 @@ export type BlobStore = {
   listExemplars(): ExemplarRef[]
   exemplar(sha256: string): ExemplarRef | null
   writeText(text: string): { sha256: string; byteLength: number }
+  writeBytes(bytes: Uint8Array): { sha256: string; byteLength: number }
   read(sha256: string): { bytes: Buffer; mediaType: string }
 }
 
@@ -92,6 +93,12 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
       const sha256 = digestOf(bytes)
       writeOnce(dataDir, sha256, bytes)
       return { sha256, byteLength: bytes.length }
+    },
+    writeBytes(bytes) {
+      const body = Buffer.from(bytes)
+      const sha256 = digestOf(body)
+      writeOnce(dataDir, sha256, body)
+      return { sha256, byteLength: body.length }
     },
     read(sha256) {
       if (!/^[0-9a-f]{64}$/.test(sha256)) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)

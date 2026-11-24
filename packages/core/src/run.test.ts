@@ -265,6 +265,124 @@ test('a local permit of 1 holds the second call and an OpenRouter call does not 
   assert.equal(completed.includes(downstream), false)
 })
 
+test('vision sends png parts on the vision route and stores one text blob', async () => {
+  const pngSha = sha('png-bytes')
+  const png = Buffer.from('89504e470d0a1a0a' + 'shot', 'utf8')
+  const calls: { url: string; body: string }[] = []
+  const client = createGateway({
+    fetch: async (input, init) => {
+      calls.push({ url: String(input), body: String(init?.body) })
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '[{"itemId":"voice","result":"met","reason":null}]' } }],
+          usage: { prompt_tokens: 2, completion_tokens: 4, cost: 0.5 },
+        }),
+        { status: 200 },
+      )
+    },
+    readBlob(hash) {
+      if (hash === bibleSha) return Buffer.from('The bible', 'utf8')
+      if (hash === pngSha) return png
+      return null
+    },
+    writeBlob(bytes) {
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      return { sha256: hash, byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [exemplarSha],
+    pngExemplarSha256s: [pngSha],
+    route: { mode: 'local', baseUrl: 'http://127.0.0.1:9/v1', model: 'text-model' },
+    visionRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'vision-model' },
+    credential: null,
+  })
+  const result = await client.call(
+    request({
+      tier: 'vision',
+      exemplarSha256s: [pngSha],
+      parts: [{ sha256: pngSha }, { text: 'look' }],
+    }),
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, 'http://127.0.0.1:11434/v1/chat/completions')
+  const body = JSON.parse(calls[0]?.body ?? '{}') as {
+    model: string
+    messages: { content: { type: string; text?: string; image_url?: { url: string } }[] }[]
+  }
+  assert.equal(body.model, 'vision-model')
+  assert.equal(body.messages[0]?.content[0]?.type, 'image_url')
+  assert.equal(body.messages[0]?.content[0]?.image_url?.url.startsWith('data:image/png;base64,'), true)
+  assert.deepEqual(body.messages[0]?.content[1], { type: 'text', text: 'look' })
+  assert.equal(result.text.includes('met'), true)
+  assert.equal(result.amount, '0')
+  assert.equal(result.mode, 'local')
+  assert.equal(calls[0]?.url.includes('openrouter.ai'), false)
+
+  await assert.rejects(
+    () => client.call(request({ tier: 'vision', exemplarSha256s: [exemplarSha], parts: [{ text: 'look' }] })),
+    (error: unknown) => error instanceof GatewayError && error.code === 'context-mismatch',
+  )
+  assert.equal(calls.length, 1)
+})
+
+test('a requeued node reports retrying before running and a held downstream waits', async () => {
+  const upstream = '00000000-0000-4000-8000-0000000000d1'
+  const downstream = '00000000-0000-4000-8000-0000000000d2'
+  const sibling = '00000000-0000-4000-8000-0000000000d3'
+  const order: string[] = []
+  let hold = true
+  await runTextNodes({
+    nodes: [upstream, downstream, sibling].map((id) => ({ id, typeId: 'game.text' })),
+    edges: [{ source: upstream, target: downstream, targetPort: 'text' }],
+    inputPorts: () => [{ id: 'text', required: false }],
+    isText: () => true,
+    localLimit: 2,
+    needsPermit: () => false,
+    isRetry: (nodeId) => nodeId === upstream,
+    holdsDownstream: (nodeId) => nodeId === upstream && hold,
+    async execute(nodeId) {
+      order.push(`execute:${nodeId}`)
+      return { ref: ref(nodeId), tokenIn: null, tokenOut: null }
+    },
+    onRetrying(nodeId) {
+      order.push(`retrying:${nodeId}`)
+    },
+    onRunning(nodeId) {
+      order.push(`running:${nodeId}`)
+    },
+    onCompleted() {},
+    onFailed() {},
+    async afterPermit(nodeId) {
+      if (nodeId === upstream) hold = false
+    },
+  })
+  assert.deepEqual(order.slice(0, 3), [`retrying:${upstream}`, `running:${upstream}`, `execute:${upstream}`])
+  assert.ok(order.includes(`execute:${sibling}`))
+  assert.ok(order.indexOf(`execute:${downstream}`) > order.indexOf(`execute:${upstream}`))
+
+  const blocked: string[] = []
+  await runTextNodes({
+    nodes: [upstream, downstream, sibling].map((id) => ({ id, typeId: 'game.text' })),
+    edges: [{ source: upstream, target: downstream, targetPort: 'text' }],
+    inputPorts: () => [{ id: 'text', required: false }],
+    isText: () => true,
+    localLimit: 1,
+    needsPermit: () => false,
+    holdsDownstream: (nodeId) => nodeId === upstream,
+    async execute(nodeId) {
+      blocked.push(nodeId)
+      return { ref: ref(nodeId), tokenIn: null, tokenOut: null }
+    },
+    onRunning() {},
+    onCompleted() {},
+    onFailed() {},
+    async afterPermit() {},
+  })
+  assert.equal(blocked.includes(downstream), false)
+  assert.equal(blocked.includes(sibling), true)
+  assert.equal(blocked.includes(upstream), true)
+})
+
 test('seeded statuses resume queued work and leave completed and failed-upstream nodes', async () => {
   const upstream = '00000000-0000-4000-8000-0000000000b1'
   const retry = '00000000-0000-4000-8000-0000000000b2'

@@ -1,9 +1,16 @@
 import type { ArtifactRef, ExecutionStatus } from '@orchestrator/contracts'
+import { CountedFailure } from './gateway.ts'
 
 export type TextOutcome = {
   ref: ArtifactRef
   tokenIn: number | null
   tokenOut: number | null
+}
+
+export type SchedulerControl = {
+  requeue(nodeId: string): void
+  markFailed(nodeId: string): void
+  complete(nodeId: string): void
 }
 
 type SchedNode = { id: string; typeId: string }
@@ -19,8 +26,17 @@ export async function runTextNodes(options: {
   needsPermit: (nodeId: string) => boolean
   execute: (nodeId: string, inputs: ArtifactRef[]) => Promise<TextOutcome>
   onRunning: (nodeId: string) => void
+  onRetrying?: (nodeId: string) => void
   onCompleted: (nodeId: string, outcome: TextOutcome) => void
   onFailed: (nodeId: string) => void
+  isRetry?: (nodeId: string) => boolean
+  holdsDownstream?: (nodeId: string) => boolean
+  afterPermit?: (
+    nodeId: string,
+    outcome: TextOutcome | null,
+    error: unknown,
+    control: SchedulerControl,
+  ) => Promise<void>
   initialStatuses?: ReadonlyMap<string, ExecutionStatus>
   initialOutputs?: ReadonlyMap<string, ArtifactRef>
 }): Promise<void> {
@@ -34,6 +50,7 @@ export async function runTextNodes(options: {
 
   let permits = options.localLimit
   let active = 0
+  let judging = 0
   let settled = false
   let resolveSettled = () => {}
   const done = new Promise<void>((resolve) => {
@@ -53,6 +70,7 @@ export async function runTextNodes(options: {
         if (port.required) return false
         continue
       }
+      if (options.holdsDownstream?.(edge.source)) return false
       if (status.get(edge.source) !== 'completed' || !outputs.has(edge.source)) return false
     }
     return true
@@ -79,27 +97,57 @@ export async function runTextNodes(options: {
       const permit = options.needsPermit(node.id)
       if (permit && permits <= 0) continue
       if (permit) permits -= 1
+      if (options.isRetry?.(node.id)) {
+        status.set(node.id, 'retrying')
+        options.onRetrying?.(node.id)
+      }
       status.set(node.id, 'running')
       active += 1
       options.onRunning(node.id)
       void finish(node.id, permit, inputsFor(node))
     }
-    if (active === 0) resolveSettled()
+    if (active === 0 && judging === 0) resolveSettled()
   }
 
   finish = async (nodeId, permit, inputs) => {
+    let outcome: TextOutcome | null = null
+    let error: unknown = null
     try {
-      const outcome = await options.execute(nodeId, inputs)
+      outcome = await options.execute(nodeId, inputs)
       status.set(nodeId, 'completed')
       outputs.set(nodeId, outcome.ref)
       options.onCompleted(nodeId, outcome)
-    } catch {
-      status.set(nodeId, 'failed')
-      options.onFailed(nodeId)
+    } catch (caught) {
+      error = caught
+      if (!(caught instanceof CountedFailure) || !options.afterPermit) {
+        status.set(nodeId, 'failed')
+        options.onFailed(nodeId)
+      }
     } finally {
       if (permit) permits += 1
       active -= 1
-      kick()
+      if (options.afterPermit) {
+        judging += 1
+        try {
+          await options.afterPermit(nodeId, outcome, error, {
+            requeue(id) {
+              status.set(id, 'queued')
+            },
+            markFailed(id) {
+              status.set(id, 'failed')
+              outputs.delete(id)
+            },
+            complete(id) {
+              status.set(id, 'completed')
+            },
+          })
+        } finally {
+          judging -= 1
+          kick()
+        }
+      } else {
+        kick()
+      }
     }
   }
 
