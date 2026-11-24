@@ -10,3 +10,7 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-8-expand-a-split-into-child-executions.md`
   summary: Unsplit idle executions remain absent from the inspector because no initial idle status event is emitted for them.
   evidence: The runner suppressed all non-queued initial events before this story and still does; the split work adds initial idle events only for the explicitly required critic clones.
+
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-12-accept-or-reject-a-passed-artifact.md`
+  summary: Accept accent chrome is asserted via stylesheet source text and class name, not computed styles on the rendered control.
+  evidence: Runtime only checks className `decision-accept`; CSS rules are matched with regex on `styles.css`. A class-wired button with cleared accent declarations, or unused rules that still match the regex, would still pass.

@@ -5204,41 +5204,275 @@ test('raise the bound updates the critic snapshot, keeps spent, and reruns the p
   }
 })
 
-test('decide refuses unknown ids and critics that are not needs decision', async () => {
+async function waitingForApprovalRun(
+  fixture: ReturnType<typeof runFixture>,
+): Promise<{ runId: string; target: { id: string; status: string }; critic: { id: string; status: string }; sha256: string; graphId: string }> {
+  await localTextRoute(fixture.app)
+  const saved = (await (
+    await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+  ).json()) as GraphDocument
+  const started = await startSaved(fixture.app, saved.id)
+  const { runId } = (await started.json()) as { runId: string }
+  await waitUntil(() => fixture.runs.settled(runId))
+  const target = executionFor(fixture.runs, runId, runNodeA)
+  const critic = executionFor(fixture.runs, runId, runCritic)
+  assert.equal(critic.status, 'waiting for approval')
+  const sha256 = fixture.runs.records(runId).filter((entry) => entry.kind === 'node-finished' && entry.executionId === target.id).at(-1)?.sha256s[0]
+  assert.ok(sha256)
+  return { runId, target, critic, sha256, graphId: saved.id }
+}
+
+test('accept appends a gate-decision and leaves statuses and the graph unchanged', async () => {
   const fixture = runFixture(async (_input, init) => {
     if (requestInstruction(init) === 'Write') return chatResponse('Draft')
     return chatResponse(metJudgment())
   })
   try {
+    const ready = await waitingForApprovalRun(fixture)
+    const before = fixture.runs.records(ready.runId)
+    const graphBefore = JSON.stringify(fixture.store.open(ready.graphId))
+    const statuses = fixture.runs.executions(ready.runId).map((execution) => [execution.id, execution.status])
+    const accepted = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'accept',
+    })
+    assert.equal(accepted.status, 200)
+    assert.deepEqual(
+      fixture.runs.executions(ready.runId).map((execution) => [execution.id, execution.status]),
+      statuses,
+    )
+    assert.equal(executionFor(fixture.runs, ready.runId, runNodeA).status, 'completed')
+    assert.equal(executionFor(fixture.runs, ready.runId, runCritic).status, 'waiting for approval')
+    const appended = fixture.runs.records(ready.runId).slice(before.length)
+    assert.equal(appended.length, 1)
+    assert.equal(appended[0]?.kind, 'gate-decision')
+    assert.equal(appended[0]?.action, 'accept')
+    assert.deepEqual(appended[0]?.sha256s, [ready.sha256])
+    assert.equal(appended[0]?.executionId, ready.target.id)
+    assert.equal(fixture.blobs.read(ready.sha256).bytes.length > 0, true)
+    assert.equal(JSON.stringify(fixture.store.open(ready.graphId)), graphBefore)
+    const duplicate = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'accept',
+    })
+    assert.equal(duplicate.status, 200)
+    assert.equal(fixture.runs.records(ready.runId).length, before.length + 1)
+    assert.deepEqual(
+      fixture.runs.executions(ready.runId).map((execution) => [execution.id, execution.status]),
+      statuses,
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('accept without an all-met pass is refused at waiting for approval', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(JSON.stringify([{ itemId: runItem, result: 'missed', reason: 'too sharp' }]))
+  })
+  try {
+    const ready = await needsDecisionRun(fixture)
+    fixture.runs.setStatus(ready.runId, ready.target.id, 'completed')
+    fixture.runs.setStatus(ready.runId, ready.critic.id, 'waiting for approval')
+    const before = fixture.runs.records(ready.runId)
+    const statuses = fixture.runs.executions(ready.runId).map((execution) => [execution.id, execution.status])
+    const accept = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'accept',
+    })
+    assert.equal(accept.status, 400)
+    assert.equal((await accept.json() as { error: { code: string } }).error.code, 'invalid-state')
+    assert.equal(fixture.runs.records(ready.runId).length, before.length)
+    assert.equal(
+      fixture.runs.records(ready.runId).some((entry) => entry.kind === 'gate-decision'),
+      false,
+    )
+    assert.deepEqual(
+      fixture.runs.executions(ready.runId).map((execution) => [execution.id, execution.status]),
+      statuses,
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('reject at waiting for approval idles the pair, and reject after accept wins', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const siblingId = '00000000-0000-4000-8000-0000000000b2'
     await localTextRoute(fixture.app)
     const saved = (await (
-      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)], edges: [] })
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(siblingId, 'Sibling'), criticNode(runNodeA, 0)],
+        edges: [],
+      })
     ).json()) as GraphDocument
     const started = await startSaved(fixture.app, saved.id)
     const { runId } = (await started.json()) as { runId: string }
     await waitUntil(() => fixture.runs.settled(runId))
     const target = executionFor(fixture.runs, runId, runNodeA)
+    const critic = executionFor(fixture.runs, runId, runCritic)
+    const sibling = executionFor(fixture.runs, runId, siblingId)
+    assert.equal(critic.status, 'waiting for approval')
+    assert.equal(sibling.status, 'completed')
     const sha256 = fixture.runs.records(runId).filter((entry) => entry.kind === 'node-finished' && entry.executionId === target.id).at(-1)?.sha256s[0]
     assert.ok(sha256)
-    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'waiting for approval')
-    const notNeeded = await decideExecution(fixture.app, runId, {
+    const accepted = await decideExecution(fixture.app, runId, {
+      executionId: target.id,
+      sha256,
+      action: 'accept',
+    })
+    assert.equal(accepted.status, 200)
+    const before = fixture.runs.records(runId)
+    const rejected = await decideExecution(fixture.app, runId, {
       executionId: target.id,
       sha256,
       action: 'reject',
     })
-    assert.equal(notNeeded.status, 400)
-    const missing = await decideExecution(fixture.app, runId, {
-      executionId: '00000000-0000-4000-8000-000000000099',
+    assert.equal(rejected.status, 200)
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'idle')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'idle')
+    assert.equal(executionFor(fixture.runs, runId, siblingId).status, 'completed')
+    const appended = fixture.runs.records(runId).slice(before.length)
+    assert.equal(appended.length, 1)
+    assert.equal(appended[0]?.kind, 'gate-decision')
+    assert.equal(appended[0]?.action, 'reject')
+    assert.equal(fixture.blobs.read(sha256).bytes.length > 0, true)
+    const refused = await decideExecution(fixture.app, runId, {
+      executionId: target.id,
       sha256,
+      action: 'accept',
+    })
+    assert.equal(refused.status, 400)
+    assert.equal((await refused.json() as { error: { code: string } }).error.code, 'invalid-state')
+    assert.equal(executionFor(fixture.runs, runId, runNodeA).status, 'idle')
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'idle')
+  } finally {
+    fixture.close()
+  }
+})
+
+test('edit and rerun from idle after gate reject keeps spent and the rejected checksum ineligible', async () => {
+  let writes = 0
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write' || instruction === 'Rewrite') {
+      writes += 1
+      return chatResponse('Draft one')
+    }
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    const rejectedHash = ready.sha256
+    const spentBefore = (fixture.runs.snapshot(ready.runId) as { spent?: Record<string, number> }).spent
+    const rejected = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'reject',
+    })
+    assert.equal(rejected.status, 200)
+    assert.equal(executionFor(fixture.runs, ready.runId, runNodeA).status, 'idle')
+    assert.equal(executionFor(fixture.runs, ready.runId, runCritic).status, 'idle')
+    const edited = await editAndRerun(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      config: { kind: 'lore', instruction: 'Rewrite' },
+      checklist: [
+        { itemId: runItem, text: 'voice revised' },
+        { itemId: runNodeC, text: 'tone revised' },
+      ],
+    })
+    assert.equal(edited.status, 200)
+    await waitUntil(() => fixture.runs.settled(ready.runId))
+    const snapshot = fixture.runs.snapshot(ready.runId) as {
+      plan: ExecutionPlan
+      spent?: Record<string, number>
+    }
+    assert.deepEqual(snapshot.plan.executions.find((execution) => execution.id === ready.target.id)?.config, {
+      kind: 'lore',
+      instruction: 'Rewrite',
+    })
+    assert.deepEqual(snapshot.spent, spentBefore)
+    assert.equal(executionFor(fixture.runs, ready.runId, runCritic).status, 'waiting for approval')
+    assert.equal(writes, 2)
+    const republished = fixture.runs
+      .records(ready.runId)
+      .filter((entry) => entry.kind === 'node-finished' && entry.executionId === ready.target.id)
+      .at(-1)?.sha256s[0]
+    assert.equal(republished, rejectedHash)
+    assert.equal(
+      fixture.runs
+        .records(ready.runId)
+        .filter(
+          (entry) =>
+            entry.kind === 'checklist-result' &&
+            entry.sha256s.includes(rejectedHash) &&
+            entry.rows?.every((row) => row.result === 'met'),
+        ).length >= 1,
+      true,
+    )
+    const beforeAccept = fixture.runs.records(ready.runId)
+    const acceptSame = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: rejectedHash,
+      action: 'accept',
+    })
+    assert.equal(acceptSame.status, 400)
+    assert.equal((await acceptSame.json() as { error: { code: string } }).error.code, 'invalid-state')
+    assert.equal(fixture.runs.records(ready.runId).length, beforeAccept.length)
+    assert.equal(
+      fixture.runs.records(ready.runId).filter((entry) => entry.kind === 'gate-decision' && entry.action === 'accept').length,
+      0,
+    )
+    const criticId = await editAndRerun(fixture.app, ready.runId, {
+      executionId: ready.critic.id,
+      config: { kind: 'lore', instruction: 'no' },
+    })
+    assert.equal(criticId.status, 400)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('decide refuses unknown ids and idle accept without a prior approval gate', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    const missing = await decideExecution(fixture.app, ready.runId, {
+      executionId: '00000000-0000-4000-8000-000000000099',
+      sha256: ready.sha256,
       action: 'reject',
     })
     assert.equal(missing.status, 404)
     const unknownRun = await decideExecution(fixture.app, '00000000-0000-4000-8000-000000000098', {
-      executionId: target.id,
-      sha256,
+      executionId: ready.target.id,
+      sha256: ready.sha256,
       action: 'reject',
     })
     assert.equal(unknownRun.status, 404)
+    await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'reject',
+    })
+    const idleAccept = await decideExecution(fixture.app, ready.runId, {
+      executionId: ready.target.id,
+      sha256: ready.sha256,
+      action: 'accept',
+    })
+    assert.equal(idleAccept.status, 400)
+    assert.equal((await idleAccept.json() as { error: { code: string } }).error.code, 'invalid-state')
   } finally {
     fixture.close()
   }

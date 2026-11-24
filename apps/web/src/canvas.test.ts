@@ -3112,6 +3112,35 @@ test('needs decision offers the cluster without Accept, and reject returns to id
       return () => {}
     },
     async openRun() {
+      const records = [
+        {
+          seq: 1,
+          kind: 'node-finished' as const,
+          at: '2026-11-24T00:00:00.000Z',
+          executionId: targetId,
+          sha256s: [sha256],
+        },
+        {
+          seq: 2,
+          kind: 'checklist-result' as const,
+          at: '2026-11-24T00:00:01.000Z',
+          executionId: criticId,
+          sha256s: [sha256],
+          rows: [{ itemId: 'item-1', result: 'missed' as const, reason: 'too sharp' }],
+        },
+        ...(decides.some((entry) => entry.action === 'reject')
+          ? [
+              {
+                seq: 3,
+                kind: 'gate-decision' as const,
+                at: '2026-11-24T00:00:02.000Z',
+                executionId: targetId,
+                sha256s: [sha256],
+                action: 'reject' as const,
+              },
+            ]
+          : []),
+      ]
       return {
         snapshot: {
           plan: {
@@ -3137,23 +3166,7 @@ test('needs decision offers the cluster without Accept, and reject returns to id
         },
         graphNodeStatuses: {},
         executions: [],
-        records: [
-          {
-            seq: 1,
-            kind: 'node-finished',
-            at: '2026-11-24T00:00:00.000Z',
-            executionId: targetId,
-            sha256s: [sha256],
-          },
-          {
-            seq: 2,
-            kind: 'checklist-result',
-            at: '2026-11-24T00:00:01.000Z',
-            executionId: criticId,
-            sha256s: [sha256],
-            rows: [{ itemId: 'item-1', result: 'missed', reason: 'too sharp' }],
-          },
-        ],
+        records,
       }
     },
     async decide(_runId, input) {
@@ -3254,19 +3267,63 @@ test('needs decision offers the cluster without Accept, and reject returns to id
   await act(async () => {
     onStatus?.(statusEvent(targetId, 'idle', { executionId: targetId }))
     onStatus?.(statusEvent(criticId, 'idle', { executionId: criticId }))
+    for (let attempt = 0; document.querySelector('[aria-label="Edit after reject"]') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
   })
   assert.equal(document.querySelector('.inspector')?.getAttribute('data-gate'), 'no')
-  assert.equal(document.querySelector('.decision-cluster'), null)
+  const idleCluster = document.querySelector('[aria-label="Edit after reject"]')
+  assert.ok(idleCluster)
+  assert.deepEqual(
+    [...idleCluster.querySelectorAll('button')].map((item) => item.textContent),
+    ['Edit and rerun'],
+  )
+  assert.equal([...document.querySelectorAll('button')].some((item) => item.textContent === 'Accept'), false)
+  assert.equal([...document.querySelectorAll('button')].some((item) => item.textContent === 'Raise the bound'), false)
+  const idleNotice = [...document.querySelectorAll('.notice')].find(
+    (item) => item.textContent === 'Returned to idle.',
+  )
+  assert.ok(idleNotice)
+  assert.equal(idleNotice.getAttribute('aria-live'), 'polite')
+  assert.notEqual(document.activeElement, idleNotice)
+  await act(async () => {
+    const idleEdit = button('Edit and rerun')
+    idleEdit.focus()
+    idleEdit.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; edits.length < 2 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(edits[1], {
+    executionId: targetId,
+    config: { kind: 'lore', instruction: 'Write' },
+    checklist: [{ itemId: 'item-1', text: 'voice' }],
+  })
   await view.cleanup()
 })
 
-test('waiting for approval does not show the needs-decision cluster', async () => {
+test('waiting for approval offers Accept and Reject with accent Accept chrome', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*background:\s*var\(--accent\)/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*color:\s*var\(--accent-foreground\)/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*padding:\s*8px/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*border-radius:\s*4px/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*font-size:\s*14px/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*font-weight:\s*600/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*min-width:\s*24px/s)
+  assert.match(css, /\.decision-accept[^{]*\{[^}]*min-height:\s*24px/s)
+  assert.match(css, /\.decision-cluster[^{]*\{[^}]*border:\s*1px solid #8A4B08/s)
+
+  const sha256 = 'ab'.repeat(32)
+  const decides: { executionId: string; sha256: string; action: string }[] = []
+  const edits: { executionId: string; config: Record<string, unknown>; checklist?: { itemId: string; text: string }[] }[] = []
+  let targetId = ''
+  let criticId = ''
   let onStatus: ((event: StatusEvent) => void) | null = null
-  const executionId = '00000000-0000-4000-8000-0000000000f2'
   const view = await render({
     ...quietClient(),
     async nodeTypes() {
-      return [criticType]
+      return [gameTextType, criticType]
     },
     async save(body) {
       return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
@@ -3279,41 +3336,170 @@ test('waiting for approval does not show the needs-decision cluster', async () =
       return () => {}
     },
     async openRun() {
+      const records = [
+        {
+          seq: 1,
+          kind: 'node-finished' as const,
+          at: '2026-11-24T00:00:00.000Z',
+          executionId: targetId,
+          sha256s: [sha256],
+        },
+        {
+          seq: 2,
+          kind: 'checklist-result' as const,
+          at: '2026-11-24T00:00:01.000Z',
+          executionId: criticId,
+          sha256s: [sha256],
+          rows: [{ itemId: 'item-1', result: 'met' as const, reason: null }],
+        },
+        ...(decides.some((entry) => entry.action === 'accept')
+          ? [
+              {
+                seq: 3,
+                kind: 'gate-decision' as const,
+                at: '2026-11-24T00:00:02.000Z',
+                executionId: targetId,
+                sha256s: [sha256],
+                action: 'accept' as const,
+              },
+            ]
+          : []),
+        ...(decides.some((entry) => entry.action === 'reject')
+          ? [
+              {
+                seq: 4,
+                kind: 'gate-decision' as const,
+                at: '2026-11-24T00:00:03.000Z',
+                executionId: targetId,
+                sha256s: [sha256],
+                action: 'reject' as const,
+              },
+            ]
+          : []),
+      ]
       return {
-        snapshot: {},
+        snapshot: {
+          plan: {
+            executions: [
+              {
+                id: targetId,
+                graphNodeId: targetId,
+                typeId: 'game.text',
+                config: { kind: 'lore', instruction: 'Write' },
+              },
+              {
+                id: criticId,
+                graphNodeId: criticId,
+                typeId: 'core.critic-text',
+                config: {
+                  checklist: [{ itemId: 'item-1', text: 'voice' }],
+                  targetNodeId: targetId,
+                  bound: 0,
+                },
+              },
+            ],
+          },
+        },
         graphNodeStatuses: {},
         executions: [],
-        records: [
-          {
-            seq: 1,
-            kind: 'checklist-result',
-            at: '2026-11-24T00:00:00.000Z',
-            executionId,
-            sha256s: ['ab'.repeat(32)],
-            rows: [{ itemId: 'item-1', result: 'met', reason: null }],
-          },
-        ],
+        records,
       }
     },
+    async decide(_runId, input) {
+      decides.push(input)
+      return { runId: '00000000-0000-4000-8000-0000000000f1', executionId: input.executionId }
+    },
+    async editAndRerun(_runId, input) {
+      edits.push(input)
+      return { runId: '00000000-0000-4000-8000-0000000000f1', executionId: input.executionId }
+    },
   })
+  await place('game.text')
   await place('core.critic-text')
+  const [targetNode, criticNode] = graphNodes()
+  assert.ok(targetNode && criticNode)
+  targetId = targetNode.getAttribute('data-id') ?? ''
+  criticId = criticNode.getAttribute('data-id') ?? ''
+  await act(async () => {
+    criticNode.click()
+  })
+  await act(async () => {
+    setControlValue(targetField(), targetId)
+  })
   await act(async () => {
     button('Save').click()
   })
-  const node = graphNodes()[0]
-  assert.ok(node)
-  const nodeId = node.getAttribute('data-id') ?? ''
   await act(async () => {
     button('Start').click()
   })
+  assert.ok(onStatus)
   await act(async () => {
-    onStatus?.(statusEvent(nodeId, 'waiting for approval', { executionId }))
-    for (let attempt = 0; document.querySelector('.checklist-item-id') === null && attempt < 20; attempt += 1) {
+    onStatus?.(statusEvent(targetId, 'completed', { executionId: targetId, artifacts: [artifactFor('draft')] }))
+    onStatus?.(statusEvent(criticId, 'waiting for approval', { executionId: criticId, delta: null }))
+    criticNode.click()
+    for (let attempt = 0; document.querySelector('[aria-label="Waiting for approval"]') === null && attempt < 40; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 0))
     }
   })
   assert.equal(document.querySelector('.inspector')?.getAttribute('data-gate'), 'yes')
-  assert.equal(document.querySelector('.decision-cluster'), null)
-  assert.equal([...document.querySelectorAll('button')].some((item) => item.textContent === 'Accept'), false)
+  assert.equal(document.querySelector('.checklist-item-result')?.textContent, 'met')
+  const approval = document.querySelector('[aria-label="Waiting for approval"]')
+  assert.ok(approval)
+  const labels = [...approval.querySelectorAll('button')].map((item) => item.textContent)
+  assert.deepEqual(labels, ['Accept', 'Reject'])
+  assert.equal(document.querySelector('[aria-label="Needs decision"]'), null)
+  const accept = button('Accept')
+  assert.equal(accept.className, 'decision-accept')
+  assert.equal(button('Reject').className, 'decision-action')
+  accept.focus()
+  assert.equal(document.activeElement, accept)
+  await act(async () => {
+    accept.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; decides.length === 0 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(decides, [{ executionId: targetId, sha256, action: 'accept' }])
+  const reject = button('Reject')
+  reject.focus()
+  assert.equal(document.activeElement, reject)
+  await act(async () => {
+    reject.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; decides.length < 2 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(decides[1], { executionId: targetId, sha256, action: 'reject' })
+  const idleNotice = [...document.querySelectorAll('.notice')].find(
+    (item) => item.textContent === 'Returned to idle.',
+  )
+  assert.ok(idleNotice)
+  assert.equal(idleNotice.getAttribute('aria-live'), 'polite')
+  assert.notEqual(document.activeElement, idleNotice)
+  await act(async () => {
+    onStatus?.(statusEvent(targetId, 'idle', { executionId: targetId }))
+    onStatus?.(statusEvent(criticId, 'idle', { executionId: criticId }))
+    for (let attempt = 0; document.querySelector('[aria-label="Edit after reject"]') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.inspector')?.getAttribute('data-gate'), 'no')
+  assert.equal(document.querySelector('[aria-label="Waiting for approval"]'), null)
+  assert.ok(document.querySelector('[aria-label="Edit after reject"]'))
+  await act(async () => {
+    const idleEdit = button('Edit and rerun')
+    idleEdit.focus()
+    idleEdit.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    for (let attempt = 0; edits.length === 0 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(edits, [
+    {
+      executionId: targetId,
+      config: { kind: 'lore', instruction: 'Write' },
+      checklist: [{ itemId: 'item-1', text: 'voice' }],
+    },
+  ])
   await view.cleanup()
 })

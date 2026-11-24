@@ -453,20 +453,27 @@ test('decide, edit and rerun, and raise the bound use the shared commands', asyn
   assert.equal(calls[0]?.url, `http://127.0.0.1:8787${decideRunPath(runId)}`)
   assert.deepEqual(JSON.parse(String(calls[0]?.body)), { executionId, sha256, action: 'reject' })
 
+  assert.deepEqual(
+    await client.decide(runId, { executionId, sha256, action: 'accept' }),
+    { runId, executionId },
+  )
+  assert.equal(calls[1]?.method, graphCommands.decide.method)
+  assert.deepEqual(JSON.parse(String(calls[1]?.body)), { executionId, sha256, action: 'accept' })
+
   const config = { kind: 'lore', instruction: 'Rewrite' }
   const checklist = [{ itemId: 'item-1', text: 'voice' }]
   assert.deepEqual(
     await client.editAndRerun(runId, { executionId, config, checklist }),
     { runId, executionId },
   )
-  assert.equal(calls[1]?.method, graphCommands.editAndRerun.method)
-  assert.equal(calls[1]?.url, `http://127.0.0.1:8787${editAndRerunPath(runId)}`)
-  assert.deepEqual(JSON.parse(String(calls[1]?.body)), { executionId, config, checklist })
+  assert.equal(calls[2]?.method, graphCommands.editAndRerun.method)
+  assert.equal(calls[2]?.url, `http://127.0.0.1:8787${editAndRerunPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[2]?.body)), { executionId, config, checklist })
 
   assert.deepEqual(await client.raiseTheBound(runId, { executionId, bound: 2 }), { runId, executionId })
-  assert.equal(calls[2]?.method, graphCommands.raiseTheBound.method)
-  assert.equal(calls[2]?.url, `http://127.0.0.1:8787${raiseTheBoundPath(runId)}`)
-  assert.deepEqual(JSON.parse(String(calls[2]?.body)), { executionId, bound: 2 })
+  assert.equal(calls[3]?.method, graphCommands.raiseTheBound.method)
+  assert.equal(calls[3]?.url, `http://127.0.0.1:8787${raiseTheBoundPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[3]?.body)), { executionId, bound: 2 })
 
   const refused = createRunnerClient(async () =>
     jsonResponse(400, { error: { code: 'invalid-state', message: 'Accept is refused at needs decision.' } }),

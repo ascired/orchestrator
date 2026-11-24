@@ -415,6 +415,32 @@ export function Canvas({ client }: { client: GraphClient }) {
     })
   }
 
+  async function admitAccept() {
+    const runId = activeRunId.current
+    const draft = gateDraft
+    if (!runId || !draft || pendingGate.current) return
+    if (!draft.sha256) {
+      setStartNotice('That decision is not ready.')
+      return
+    }
+    pendingGate.current = true
+    try {
+      await client.decide(runId, {
+        executionId: draft.targetExecutionId,
+        sha256: draft.sha256,
+        action: 'accept',
+      })
+      setNotice(null)
+      setStartNotice(null)
+      if (activeRunId.current !== runId) return
+      resubscribe(runId)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    } finally {
+      pendingGate.current = false
+    }
+  }
+
   async function admitReject() {
     const runId = activeRunId.current
     const draft = gateDraft
@@ -979,11 +1005,17 @@ export function Canvas({ client }: { client: GraphClient }) {
   const selectedGate =
     selectedType?.targetMediaType != null &&
     (selectedStatus === 'waiting for approval' || selectedStatus === 'needs decision')
+  const selectedWaitingApproval =
+    selectedType?.targetMediaType != null && selectedStatus === 'waiting for approval'
   const selectedNeedsDecision =
     selectedType?.targetMediaType != null && selectedStatus === 'needs decision'
+  const selectedIdleAfterReject =
+    selectedType?.targetMediaType != null && selectedStatus === 'idle' && gateDraft !== null
   const selectedRunKey = selectedRuns.map((run) => `${run.executionId}:${run.status}`).join('|')
+  const shouldLoadGateDraft =
+    selectedGate || (selectedType?.targetMediaType != null && selectedStatus === 'idle')
   useEffect(() => {
-    if (!selectedGate) {
+    if (!shouldLoadGateDraft) {
       setChecklistRows((current) => (current.length === 0 ? current : []))
       setGateDraft((current) => (current === null ? current : null))
       return
@@ -998,20 +1030,24 @@ export function Canvas({ client }: { client: GraphClient }) {
       .openRun(runId)
       .then((result) => {
         if (cancelled) return
-        const match = result.records
-          .filter(
-            (record) =>
-              record.kind === 'checklist-result' && record.executionId !== null && ids.has(record.executionId),
-          )
-          .at(-1)
-        setChecklistRows(match?.rows ?? [])
-        if (selectedStatus !== 'needs decision') {
-          setGateDraft(null)
-          return
+        if (selectedGate) {
+          const match = result.records
+            .filter(
+              (record) =>
+                record.kind === 'checklist-result' &&
+                record.executionId !== null &&
+                ids.has(record.executionId),
+            )
+            .at(-1)
+          setChecklistRows(match?.rows ?? [])
+        } else {
+          setChecklistRows([])
         }
         const refuseGateDraft = () => {
           setGateDraft(null)
-          setStartNotice('Decision controls could not be loaded.')
+          if (selectedStatus === 'needs decision' || selectedStatus === 'waiting for approval') {
+            setStartNotice('Decision controls could not be loaded.')
+          }
         }
         const criticId = [...ids][0]
         if (!criticId) {
@@ -1040,6 +1076,22 @@ export function Canvas({ client }: { client: GraphClient }) {
           .filter((record) => record.kind === 'node-finished' && record.executionId === target.id)
           .at(-1)
         const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
+        if (selectedStatus === 'idle') {
+          if (!sha256) {
+            setGateDraft(null)
+            return
+          }
+          const latestGate = result.records
+            .filter(
+              (record) =>
+                record.kind === 'gate-decision' && record.sha256s.includes(sha256),
+            )
+            .at(-1)
+          if (latestGate?.action !== 'reject') {
+            setGateDraft(null)
+            return
+          }
+        }
         const bound = typeof critic.config.bound === 'number' ? critic.config.bound : undefined
         setStartNotice((current) =>
           current === 'Decision controls could not be loaded.' ? null : current,
@@ -1058,7 +1110,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         if (!cancelled) {
           setChecklistRows([])
           setGateDraft(null)
-          if (selectedStatus === 'needs decision') {
+          if (selectedStatus === 'needs decision' || selectedStatus === 'waiting for approval') {
             setStartNotice('Decision controls could not be loaded.')
           }
         }
@@ -1066,7 +1118,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => {
       cancelled = true
     }
-  }, [client, selectedGate, selectedRunKey, selectedStatus])
+  }, [client, selectedGate, selectedRunKey, selectedStatus, shouldLoadGateDraft])
   const selectedSchema = selectedType?.configSchema
   const fields = schemaFields(selectedSchema)
   const gateTargetType = gateDraft ? types.find((entry) => entry.typeId === gateDraft.targetTypeId) : undefined
@@ -1314,7 +1366,11 @@ export function Canvas({ client }: { client: GraphClient }) {
         {typeRefusal ? (
           <p className="notice" role="alert" data-type-refusal>That Node type is not registered.</p>
         ) : null}
-        {startNotice ? <p className="notice">{startNotice}</p> : null}
+        {startNotice ? (
+          <p className="notice" aria-live="polite">
+            {startNotice}
+          </p>
+        ) : null}
         {notice ? (
           <p className="notice" role="alert">
             {notice.code} {notice.message}
@@ -1539,7 +1595,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         data-edit-generation={editGeneration}
         data-gate={selectedGate ? 'yes' : 'no'}
       >
-        {selectedNeedsDecision && gateDraft
+        {(selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
           ? gateTargetFields.map((field) => {
               const stored = gateDraft.targetConfig[field.key]
               const value = typeof stored === 'string' ? stored : ''
@@ -1584,8 +1640,9 @@ export function Canvas({ client }: { client: GraphClient }) {
           : null}
         {selected
           ? fields.map((field) => {
-              if (gateDraft && field.key === 'targetNodeId') return null
-              const stored = gateDraft
+              const editingGate = (selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
+              if (editingGate && field.key === 'targetNodeId') return null
+              const stored = editingGate
                 ? field.key === 'checklist'
                   ? gateDraft.checklist
                   : field.key === 'bound'
@@ -1654,7 +1711,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   </label>
                 )
               }
-              if (gateDraft) return null
+              if (editingGate) return null
               return (
                 <label className="field-label" key={field.key}>
                   {field.title}
@@ -1733,6 +1790,34 @@ export function Canvas({ client }: { client: GraphClient }) {
             ))}
           </ol>
         ) : null}
+        {selectedWaitingApproval && gateDraft ? (
+          <div className="decision-cluster" role="group" aria-label="Waiting for approval">
+            <button
+              type="button"
+              className="decision-accept"
+              onClick={() => void admitAccept()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitAccept()
+              }}
+            >
+              Accept
+            </button>
+            <button
+              type="button"
+              className="decision-action"
+              onClick={() => void admitReject()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitReject()
+              }}
+            >
+              Reject
+            </button>
+          </div>
+        ) : null}
         {selectedNeedsDecision && gateDraft ? (
           <div className="decision-cluster" role="group" aria-label="Needs decision">
             <button
@@ -1770,6 +1855,22 @@ export function Canvas({ client }: { client: GraphClient }) {
               }}
             >
               Raise the bound
+            </button>
+          </div>
+        ) : null}
+        {selectedIdleAfterReject && gateDraft ? (
+          <div className="decision-cluster" role="group" aria-label="Edit after reject">
+            <button
+              type="button"
+              className="decision-action"
+              onClick={() => void admitEditAndRerun()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void admitEditAndRerun()
+              }}
+            >
+              Edit and rerun
             </button>
           </div>
         ) : null}

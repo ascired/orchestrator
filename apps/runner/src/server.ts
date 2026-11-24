@@ -492,28 +492,62 @@ export function createApp(options: {
     if (!critic) return c.json(errorBody(errorCodes.invalidState, 'That execution cannot decide.'), 400)
     const statuses = runs.executions(runId)
     const criticStatus = statuses.find((execution) => execution.id === critic.id)?.status
-    if (criticStatus !== 'needs decision') {
-      return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
-    }
-    if (parsed.data.action === 'accept') {
-      return c.json(errorBody(errorCodes.invalidState, 'Accept is refused at needs decision.'), 400)
-    }
-    const published = latestFinishedHash(runs.records(runId), target.id)
+    const records = runs.records(runId)
+    const published = latestFinishedHash(records, target.id)
     if (published !== parsed.data.sha256) {
       return c.json(errorBody(errorCodes.checksumMismatch, 'That checksum is not that execution output.'), 400)
     }
-    runs.append(runId, {
-      kind: 'gate-decision',
-      at: new Date().toISOString(),
-      executionId: target.id,
-      sha256s: [parsed.data.sha256],
-      action: 'reject',
-    })
-    runs.setStatus(runId, target.id, 'idle')
-    runs.setStatus(runId, critic.id, 'idle')
-    runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'idle', null, null, null, null))
-    runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'idle', null, null, null, null))
-    return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
+    if (criticStatus === 'needs decision') {
+      if (parsed.data.action === 'accept') {
+        return c.json(errorBody(errorCodes.invalidState, 'Accept is refused at needs decision.'), 400)
+      }
+      runs.append(runId, {
+        kind: 'gate-decision',
+        at: new Date().toISOString(),
+        executionId: target.id,
+        sha256s: [parsed.data.sha256],
+        action: 'reject',
+      })
+      runs.setStatus(runId, target.id, 'idle')
+      runs.setStatus(runId, critic.id, 'idle')
+      runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'idle', null, null, null, null))
+      runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'idle', null, null, null, null))
+      return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
+    }
+    if (criticStatus === 'waiting for approval') {
+      if (parsed.data.action === 'accept') {
+        if (!hasPassForChecksum(records, parsed.data.sha256)) {
+          return c.json(errorBody(errorCodes.invalidState, 'Accept is refused without a pass.'), 400)
+        }
+        const latest = latestGateDecision(records, parsed.data.sha256)
+        if (latest === 'reject') {
+          return c.json(errorBody(errorCodes.invalidState, 'Accept is refused after a reject.'), 400)
+        }
+        if (latest !== 'accept') {
+          runs.append(runId, {
+            kind: 'gate-decision',
+            at: new Date().toISOString(),
+            executionId: target.id,
+            sha256s: [parsed.data.sha256],
+            action: 'accept',
+          })
+        }
+        return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
+      }
+      runs.append(runId, {
+        kind: 'gate-decision',
+        at: new Date().toISOString(),
+        executionId: target.id,
+        sha256s: [parsed.data.sha256],
+        action: 'reject',
+      })
+      runs.setStatus(runId, target.id, 'idle')
+      runs.setStatus(runId, critic.id, 'idle')
+      runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'idle', null, null, null, null))
+      runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'idle', null, null, null, null))
+      return c.json(decideResultSchema.parse({ runId, executionId: target.id }))
+    }
+    return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
   })
 
   app.on(graphCommands.editAndRerun.method, graphCommands.editAndRerun.path, async (c) => {
@@ -543,8 +577,17 @@ export function createApp(options: {
     }
     const critic = criticForTarget(snapshot.plan, target)
     if (!critic) return c.json(errorBody(errorCodes.invalidState, 'That execution cannot edit and rerun.'), 400)
-    const criticStatus = runs.executions(runId).find((execution) => execution.id === critic.id)?.status
-    if (criticStatus !== 'needs decision') {
+    const statuses = runs.executions(runId)
+    const criticStatus = statuses.find((execution) => execution.id === critic.id)?.status
+    const targetStatus = statuses.find((execution) => execution.id === target.id)?.status
+    const records = runs.records(runId)
+    const published = latestFinishedHash(records, target.id)
+    const rejectedIdle =
+      criticStatus === 'idle' &&
+      targetStatus === 'idle' &&
+      published !== null &&
+      latestGateDecision(records, published) === 'reject'
+    if (criticStatus !== 'needs decision' && !rejectedIdle) {
       return c.json(errorBody(errorCodes.invalidState, 'That critic is not waiting for a decision.'), 400)
     }
     const type = options.registry.list().find((entry) => entry.typeId === target.typeId)
@@ -1605,6 +1648,28 @@ function latestFinishedHash(records: readonly RecordEntry[], executionId: string
     hash = candidate !== undefined && /^[0-9a-f]{64}$/.test(candidate) ? candidate : null
   }
   return hash
+}
+
+function hasPassForChecksum(records: readonly RecordEntry[], sha256: string): boolean {
+  return records.some(
+    (record) =>
+      record.kind === 'checklist-result' &&
+      record.sha256s.includes(sha256) &&
+      Array.isArray(record.rows) &&
+      record.rows.every((row) => row.result === 'met'),
+  )
+}
+
+function latestGateDecision(
+  records: readonly RecordEntry[],
+  sha256: string,
+): 'accept' | 'reject' | null {
+  let action: 'accept' | 'reject' | null = null
+  for (const record of records) {
+    if (record.kind !== 'gate-decision' || !record.sha256s.includes(sha256)) continue
+    if (record.action === 'accept' || record.action === 'reject') action = record.action
+  }
+  return action
 }
 
 function lacksCompletedInput(

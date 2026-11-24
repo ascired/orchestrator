@@ -123,6 +123,7 @@ select:focus,
 .checklist-remove,
 .execution-retry,
 .decision-action,
+.decision-accept,
 .row-open,
 .name-field,
 .node-type-field {
@@ -161,6 +162,17 @@ select:focus,
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--line);
+}
+
+.decision-accept {
+  padding: 8px;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
 }
 
 .start {
