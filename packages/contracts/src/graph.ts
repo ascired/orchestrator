@@ -444,16 +444,39 @@ export const openRunResultSchema = z
   })
   .strict()
 
+export const runSummarySchema = z
+  .object({
+    id: lowercaseUuid,
+    at: z.string(),
+    routes: z.string(),
+    hostedCost: z.string(),
+  })
+  .strict()
+
+export const runListSchema = z
+  .object({
+    runs: z.array(runSummarySchema),
+  })
+  .strict()
+
+export const deleteArtifactResultSchema = z
+  .object({
+    ok: z.literal(true),
+  })
+  .strict()
+
 export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
   openGraph: { method: 'GET', path: '/graphs/:id' },
+  listRuns: { method: 'GET', path: '/graphs/:graphId/runs' },
   listNodeTypes: { method: 'GET', path: '/node-types' },
   storeBibleVersion: { method: 'POST', path: '/bible-versions' },
   listBibleVersions: { method: 'GET', path: '/bible-versions' },
   storeExemplar: { method: 'POST', path: '/exemplars' },
   listExemplars: { method: 'GET', path: '/exemplars' },
   readBlob: { method: 'GET', path: '/blobs/:sha256' },
+  deleteArtifact: { method: 'DELETE', path: '/blobs/:sha256' },
   setTierRoute: { method: 'POST', path: '/tier-routes' },
   listTierRoutes: { method: 'GET', path: '/tier-routes' },
   setOpenRouterCredential: { method: 'POST', path: '/openrouter-credential' },
@@ -470,6 +493,10 @@ export const graphCommands = {
 
 export function openGraphPath(id: string): string {
   return graphCommands.openGraph.path.replace(':id', encodeURIComponent(id))
+}
+
+export function listRunsPath(graphId: string): string {
+  return graphCommands.listRuns.path.replace(':graphId', encodeURIComponent(graphId))
 }
 
 export function openRunPath(runId: string): string {
@@ -533,6 +560,9 @@ export type ExecutionStatus = z.infer<typeof executionStatusSchema>
 export type OpenRunExecution = z.infer<typeof openRunExecutionSchema>
 export type OpenRunRecord = z.infer<typeof openRunRecordSchema>
 export type OpenRunResult = z.infer<typeof openRunResultSchema>
+export type RunSummary = z.infer<typeof runSummarySchema>
+export type RunList = z.infer<typeof runListSchema>
+export type DeleteArtifactResult = z.infer<typeof deleteArtifactResultSchema>
 export type ArtifactRef = z.infer<typeof artifactRefSchema>
 export type ChecklistRow = z.infer<typeof checklistRowSchema>
 export type GatewayPart = z.infer<typeof gatewayPartSchema>

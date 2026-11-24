@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorCodes, pngMediaType, textMediaType, type BibleVersion, type ExemplarRef } from '@orchestrator/contracts'
 import Database from 'better-sqlite3'
@@ -30,6 +30,7 @@ export type BlobStore = {
   writeText(text: string): { sha256: string; byteLength: number }
   writeBytes(bytes: Uint8Array): { sha256: string; byteLength: number }
   read(sha256: string): { bytes: Buffer; mediaType: string }
+  delete(sha256: string): void
 }
 
 export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore {
@@ -108,6 +109,12 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
       if (digestOf(bytes) !== sha256) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
       const exemplar = readExemplar.get(sha256) as ExemplarRef | undefined
       return { bytes, mediaType: exemplar?.mediaType ?? textMediaType }
+    },
+    delete(sha256) {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) return
+      const file = join(dataDir, 'blobs', sha256)
+      if (!existsSync(file)) return
+      unlinkSync(file)
     },
   }
 }

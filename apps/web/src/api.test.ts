@@ -7,6 +7,7 @@ import {
   errorCodes,
   exportRunPath,
   graphCommands,
+  listRunsPath,
   pngMediaType,
   raiseTheBoundPath,
   retryRunPath,
@@ -138,6 +139,44 @@ test('bible and exemplar calls use the command table and ignore a client hash', 
     assert.ok(error instanceof GraphRequestError)
     assert.equal(error.code, 'checksum-mismatch')
     assert.equal(error.message, 'Checksum did not match.')
+    return true
+  })
+})
+
+test('listRuns and deleteArtifact use the shared commands', async () => {
+  const graphId = '00000000-0000-4000-8000-0000000000aa'
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const sha256 = 'ab'.repeat(32)
+  const runs = {
+    runs: [
+      {
+        id: runId,
+        at: '2026-11-24T18:01:02.000Z',
+        routes: 'text openrouter · image local · vision openrouter',
+        hostedCost: '1.75',
+      },
+    ],
+  }
+  const calls: { url: string; method: string | undefined }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method })
+    if (init?.method === 'DELETE') return jsonResponse(200, { ok: true })
+    return jsonResponse(200, runs)
+  })
+  assert.deepEqual(await client.listRuns(graphId), runs.runs)
+  assert.equal(calls[0]?.method, graphCommands.listRuns.method)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${listRunsPath(graphId)}`)
+  await client.deleteArtifact(sha256)
+  assert.equal(calls[1]?.method, graphCommands.deleteArtifact.method)
+  assert.equal(calls[1]?.url, `http://127.0.0.1:8787${blobPath(sha256)}`)
+
+  const failed = createRunnerClient(async () =>
+    jsonResponse(500, { error: { code: 'list-failed', message: "Couldn't read the list." } }),
+  )
+  await assert.rejects(failed.listRuns(graphId), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, 'list-failed')
+    assert.equal(error.message, "Couldn't read the list.")
     return true
   })
 })

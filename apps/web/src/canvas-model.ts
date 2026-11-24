@@ -2,9 +2,13 @@ import type { GraphDocument, GraphSave } from '@orchestrator/contracts'
 
 export type ListPhase = 'unread' | 'loading' | 'ready' | 'failed'
 
-export function listMessage(phase: ListPhase, count: number): string | null {
+export function listMessage(
+  phase: ListPhase,
+  count: number,
+  empty: 'No saved Graphs.' | 'No prior Runs.' = 'No saved Graphs.',
+): string | null {
   if (phase === 'failed') return "Couldn't read the list."
-  if (phase === 'ready' && count === 0) return 'No saved Graphs.'
+  if (phase === 'ready' && count === 0) return empty
   return null
 }
 

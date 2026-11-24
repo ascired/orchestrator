@@ -24,6 +24,9 @@ test('the list stays withheld until the read returns', () => {
   assert.equal(listMessage('ready', 0), 'No saved Graphs.')
   assert.equal(listMessage('failed', 0), "Couldn't read the list.")
   assert.notEqual(listMessage('failed', 0), 'No saved Graphs.')
+  assert.equal(listMessage('ready', 0, 'No prior Runs.'), 'No prior Runs.')
+  assert.equal(listMessage('failed', 0, 'No prior Runs.'), "Couldn't read the list.")
+  assert.notEqual(listMessage('failed', 0, 'No prior Runs.'), 'No prior Runs.')
 })
 
 test('the first save omits id and name, and a rename keeps the same id', () => {

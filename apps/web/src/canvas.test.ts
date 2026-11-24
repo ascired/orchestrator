@@ -109,6 +109,8 @@ type CanvasClient = Omit<
   | 'listExemplars'
   | 'storeExemplar'
   | 'readBlob'
+  | 'listRuns'
+  | 'deleteArtifact'
   | 'listTierRoutes'
   | 'setTierRoute'
   | 'setOpenRouterCredential'
@@ -128,6 +130,8 @@ type CanvasClient = Omit<
   listExemplars?: GraphClient['listExemplars']
   storeExemplar?: GraphClient['storeExemplar']
   readBlob?: GraphClient['readBlob']
+  listRuns?: GraphClient['listRuns']
+  deleteArtifact?: GraphClient['deleteArtifact']
   listTierRoutes?: GraphClient['listTierRoutes']
   setTierRoute?: GraphClient['setTierRoute']
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
@@ -164,6 +168,16 @@ async function render(client: CanvasClient) {
       client.readBlob ??
       (async () => {
         throw new Error('read should not run')
+      }),
+    listRuns:
+      client.listRuns ??
+      (async () => {
+        throw new Error('list runs should not run')
+      }),
+    deleteArtifact:
+      client.deleteArtifact ??
+      (async () => {
+        throw new Error('delete should not run')
       }),
     listTierRoutes:
       client.listTierRoutes ??
@@ -4017,5 +4031,435 @@ test('export focuses, Esc returns focus, and export-failed keeps the dialog open
   })
   assert.equal(document.querySelector('.export-failure')?.textContent, 'Nothing was copied.')
   assert.equal(document.querySelector('.export-dialog') !== null, true)
+  await view.cleanup()
+})
+
+test('Prior runs stays inert without a saved graph id', async () => {
+  let listed = false
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async listRuns() {
+      listed = true
+      return []
+    },
+  })
+  const control = button('Prior runs')
+  assert.equal(control.disabled, true)
+  assert.equal(control.classList.contains('prior-runs-open'), true)
+  await act(async () => {
+    control.click()
+  })
+  assert.equal(listed, false)
+  assert.equal(document.querySelector('.prior-runs-panel'), null)
+  await view.cleanup()
+})
+
+test('Prior runs withholds until ready, shows empty and failed copies, and focuses Esc Enter', async () => {
+  const runId = 'a1b2c3d4-0000-4000-8000-0000000000f1'
+  const at = '2026-11-24T18:01:02.000Z'
+  let resolveList: (runs: { id: string; at: string; routes: string; hostedCost: string }[]) => void = () => {}
+  let subscribed = false
+  let openedRun = false
+  const view = await render({
+    async save() {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: [], edges: [] }
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    listRuns: () =>
+      new Promise((resolve) => {
+        resolveList = resolve
+      }),
+    async openRun() {
+      openedRun = true
+      return {
+        snapshot: {},
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'pin',
+            at,
+            executionId: null,
+            sha256s: [],
+            bibleVersionId: null,
+            exemplarSha256s: [],
+          },
+          {
+            seq: 2,
+            kind: 'model-call',
+            at,
+            executionId: nodeId,
+            sha256s: ['cd'.repeat(32)],
+            tier: 'text',
+            mode: 'openrouter',
+            amount: '1.25',
+          },
+        ],
+      }
+    },
+    subscribeRun() {
+      subscribed = true
+      return () => {}
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  assert.equal(
+    document.querySelector('.prior-runs-panel')?.getAttribute('data-list-phase'),
+    'loading',
+  )
+  assert.equal(text().includes('No prior Runs.'), false)
+  assert.equal(text().includes("Couldn't read the list."), false)
+  await act(async () => {
+    resolveList([])
+  })
+  assert.match(text(), /No prior Runs\./)
+  await act(async () => {
+    document.querySelector<HTMLElement>('.prior-runs-panel')?.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    )
+  })
+  assert.equal(document.activeElement, button('Prior runs'))
+  await view.cleanup()
+
+  const failed = await render({
+    async save() {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: [], edges: [] }
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async listRuns() {
+      throw new Error('disk')
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  assert.match(text(), /Couldn't read the list\./)
+  assert.equal(text().includes('No prior Runs.'), false)
+  await failed.cleanup()
+
+  let resolveReady: (runs: { id: string; at: string; routes: string; hostedCost: string }[]) => void = () => {}
+  const bibleId = 'd4e5f607-0000-4000-8000-0000000000b1'
+  const exemplarSha = 'ef'.repeat(32)
+  const ready = await render({
+    async save() {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: [], edges: [] }
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async listBibleVersions() {
+      return [{ id: bibleId, label: 'Lore', sha256: 'aa'.repeat(32) }]
+    },
+    listRuns: () =>
+      new Promise((resolve) => {
+        resolveReady = resolve
+      }),
+    async openRun() {
+      openedRun = true
+      return {
+        snapshot: {},
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'pin',
+            at,
+            executionId: null,
+            sha256s: [exemplarSha],
+            bibleVersionId: bibleId,
+            exemplarSha256s: [exemplarSha],
+          },
+          {
+            seq: 2,
+            kind: 'model-call',
+            at,
+            executionId: nodeId,
+            sha256s: ['cd'.repeat(32)],
+            tier: 'text',
+            mode: 'openrouter',
+            amount: '1.25',
+          },
+          {
+            seq: 3,
+            kind: 'cache-hit',
+            at,
+            executionId: nodeId,
+            sha256s: ['cd'.repeat(32)],
+            amount: '0',
+          },
+        ],
+      }
+    },
+    subscribeRun() {
+      subscribed = true
+      return () => {}
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  await act(async () => {
+    resolveReady([
+      {
+        id: runId,
+        at,
+        routes: 'text openrouter · image local · vision openrouter',
+        hostedCost: '1.75',
+      },
+    ])
+  })
+  const row = document.querySelector<HTMLButtonElement>('[data-prior-run-row]')
+  assert.ok(row)
+  assert.equal(document.activeElement, row)
+  assert.match(row.textContent ?? '', /a1b2c3d4 2026-11-24T18:01:02\.000Z/)
+  assert.match(row.textContent ?? '', /text openrouter · image local · vision openrouter/)
+  assert.match(row.textContent ?? '', /1\.75/)
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.prior-run-row\s*\{[^}]*padding:\s*12px/s)
+  assert.match(css, /\.prior-run-row\s*\{[^}]*border-radius:\s*2px/s)
+  assert.match(css, /\.run-record\s*\{[^}]*padding:\s*16px/s)
+  assert.match(css, /\.artifact-delete\s*\{/)
+  assert.equal(button('Prior runs').className.includes('start'), false)
+  await act(async () => {
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  assert.equal(openedRun, true)
+  assert.equal(subscribed, false)
+  const sheet = document.querySelector('.run-record')
+  assert.ok(sheet)
+  const sheetText = sheet.textContent ?? ''
+  assert.match(sheetText, new RegExp(`Bible Lore ${bibleId}`))
+  assert.match(sheetText, new RegExp(`style exemplar ${exemplarSha}`))
+  assert.match(sheetText, /Hosted cost 1\.25\./)
+  assert.match(sheetText, /Hosted cost 0\./)
+  assert.equal(sheet.querySelectorAll('.run-record-artifact').length, 2)
+  await act(async () => {
+    document.querySelector<HTMLElement>('.run-record')?.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    )
+  })
+  assert.equal(document.querySelector('.run-record'), null)
+  await ready.cleanup()
+})
+
+test('Prior run sheet opens an artifact in the inspector and refuses a bad read', async () => {
+  const bytes = new TextEncoder().encode('Draft')
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const at = '2026-11-24T18:01:02.000Z'
+  const runId = 'a1b2c3d4-0000-4000-8000-000000000015'
+  const executionId = 'b2c3d4e5-0000-4000-8000-000000000016'
+  const nodeId = 'c3d4e5f6-0000-4000-8000-000000000017'
+  let readCalls = 0
+  const view = await render({
+    async save() {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: [], edges: [] }
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async listRuns() {
+      return [{ id: runId, at, routes: 'text openrouter', hostedCost: '0' }]
+    },
+    async openRun() {
+      return {
+        snapshot: {},
+        graphNodeStatuses: { [nodeId]: 'completed' },
+        executions: [{ id: executionId, graphNodeId: nodeId, status: 'completed' }],
+        records: [
+          {
+            seq: 1,
+            kind: 'pin',
+            at,
+            executionId: null,
+            sha256s: [],
+            bibleVersionId: null,
+            exemplarSha256s: [],
+          },
+          {
+            seq: 2,
+            kind: 'node-finished',
+            at,
+            executionId,
+            sha256s: [sha256],
+          },
+        ],
+      }
+    },
+    async readBlob() {
+      readCalls += 1
+      if (readCalls === 1) return bytes
+      throw new Error('missing')
+    },
+    subscribeRun() {
+      throw new Error('subscribeRun should not run')
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-prior-run-row]')?.click()
+  })
+  assert.equal(document.querySelector('.run-record') !== null, true)
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.run-record-artifact')?.click()
+    for (let attempt = 0; document.querySelector('.artifact-text') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.artifact-text')?.textContent, 'Draft')
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.run-record-artifact')?.click()
+    for (
+      let attempt = 0;
+      document.querySelector('.artifact-read') === null && attempt < 40;
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.match(document.querySelector('.artifact-read')?.textContent ?? '', /Checksum did not match\./)
+  assert.equal(document.querySelector('.artifact-text'), null)
+  await view.cleanup()
+})
+
+test('inspector Delete removes the open artifact without a confirm dialog', async () => {
+  const bytes = new TextEncoder().encode('Draft')
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  let deleted: string | null = null
+  const view = await render({
+    async save() {
+      return {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: [
+          {
+            id: nodeId,
+            typeId: 'game.text',
+            position: { x: 0, y: 0 },
+            config: { kind: 'lore', instruction: 'Write' },
+          },
+        ],
+        edges: [],
+      }
+    },
+    async list() {
+      return []
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async nodeTypes() {
+      return [
+        {
+          typeId: 'game.text',
+          configSchema: {
+            $schema: schemaDialect,
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['lore'], title: 'Kind' },
+              instruction: { type: 'string', title: 'Instruction' },
+            },
+          },
+          ports: [{ id: 'out', direction: 'out', mediaType: 'text', required: true }],
+          targetMediaType: null,
+        },
+      ]
+    },
+    async readBlob() {
+      return bytes
+    },
+    async deleteArtifact(hash) {
+      deleted = hash
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, onStatus) {
+      void Promise.resolve().then(() => {
+        onStatus({
+          runId: '00000000-0000-4000-8000-0000000000f1',
+          executionId: nodeId,
+          graphNodeId: nodeId,
+          status: 'completed',
+          delta: null,
+          artifacts: [
+            {
+              sha256,
+              mediaType: textMediaType,
+              byteLength: bytes.length,
+              meta: { kind: 'lore', canonChecked: 'no' },
+            },
+          ],
+          tokenIn: 1,
+          tokenOut: 1,
+        })
+      })
+      return () => {}
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Start').click()
+    for (let attempt = 0; document.querySelector('.node-artifact') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.node-artifact')?.click()
+    for (let attempt = 0; document.querySelector('.artifact-text') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector('.artifact-text')?.textContent, 'Draft')
+  assert.equal(document.querySelector('.artifact-delete') !== null, true)
+  await act(async () => {
+    button('Delete').click()
+  })
+  assert.equal(deleted, sha256)
+  assert.equal(document.querySelector('.artifact-text'), null)
   await view.cleanup()
 })

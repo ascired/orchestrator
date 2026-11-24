@@ -5,6 +5,7 @@ import {
   credentialPresenceSchema,
   decideResultSchema,
   decideRunPath,
+  deleteArtifactResultSchema,
   exportResultSchema,
   exportRunPath,
   editAndRerunPath,
@@ -15,6 +16,7 @@ import {
   graphCommands,
   graphDocumentSchema,
   graphListSchema,
+  listRunsPath,
   nodeTypeListSchema,
   openGraphPath,
   openRunPath,
@@ -24,6 +26,7 @@ import {
   retryExecutionResultSchema,
   retryRunPath,
   runEventsPath,
+  runListSchema,
   startRunResultSchema,
   statusEventSchema,
   tierRouteListSchema,
@@ -37,6 +40,7 @@ import {
   type GraphSummary,
   type NodeTypeEntry,
   type OpenRunResult,
+  type RunSummary,
   type StartRunBody,
   type StatusEvent,
   type TierRoute,
@@ -67,6 +71,8 @@ export type GraphClient = {
   listExemplars(): Promise<ExemplarRef[]>
   storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
   readBlob(sha256: string): Promise<Uint8Array>
+  listRuns(graphId: string): Promise<RunSummary[]>
+  deleteArtifact(sha256: string): Promise<void>
   listTierRoutes(): Promise<TierRouteList>
   setTierRoute(input: {
     tier: string
@@ -185,6 +191,29 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       })
       if (!response.ok) throw errorFrom(await readJson(response))
       return new Uint8Array(await response.arrayBuffer())
+    },
+    async listRuns(graphId) {
+      const response = await fetchImpl(`${baseUrl}${listRunsPath(graphId)}`, {
+        method: graphCommands.listRuns.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = runListSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('list-failed', "Couldn't read the list.")
+      }
+      return parsed.data.runs
+    },
+    async deleteArtifact(sha256) {
+      const response = await fetchImpl(`${baseUrl}${blobPath(sha256)}`, {
+        method: graphCommands.deleteArtifact.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = deleteArtifactResultSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      }
     },
     async listTierRoutes() {
       const response = await fetchImpl(`${baseUrl}${graphCommands.listTierRoutes.path}`, {

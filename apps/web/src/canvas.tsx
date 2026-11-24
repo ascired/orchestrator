@@ -16,6 +16,8 @@ import {
   type GraphSummary,
   type NodeTypeEntry,
   type OpenRunRecord,
+  type OpenRunResult,
+  type RunSummary,
   type StatusEvent,
   type TierName,
   type TierRoute,
@@ -46,6 +48,7 @@ type NodeRun = {
 type OpenArtifact = {
   executionId: string
   nodeId: string
+  sha256: string
   text: string
   refused: boolean
   canonChecked: 'yes' | 'no'
@@ -210,13 +213,23 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exportPath, setExportPath] = useState('')
   const [exportFailure, setExportFailure] = useState<string | null>(null)
   const [exportConfirming, setExportConfirming] = useState(false)
+  const [priorRunsOpen, setPriorRunsOpen] = useState(false)
+  const [priorRunsPhase, setPriorRunsPhase] = useState<ListPhase>('unread')
+  const [priorRuns, setPriorRuns] = useState<RunSummary[]>([])
+  const [historySheet, setHistorySheet] = useState<OpenRunResult | null>(null)
   const exportButtonRef = useRef<HTMLButtonElement>(null)
   const exportPanelRef = useRef<HTMLDivElement>(null)
   const exportWasOpen = useRef(false)
   const exportRunId = useRef<string | null>(null)
   const graphsButtonRef = useRef<HTMLButtonElement>(null)
+  const priorRunsButtonRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const priorRunsPanelRef = useRef<HTMLDivElement>(null)
+  const historySheetRef = useRef<HTMLDivElement>(null)
   const listWasOpen = useRef(false)
+  const priorRunsWasOpen = useRef(false)
+  const historySheetWasOpen = useRef(false)
+  const stashedNodeRuns = useRef<Record<string, NodeRun> | null>(null)
   const tierRoutesButtonRef = useRef<HTMLButtonElement>(null)
   const routesPanelRef = useRef<HTMLDivElement>(null)
   const routesWasOpen = useRef(false)
@@ -257,6 +270,29 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (listWasOpen.current && !listOpen) graphsButtonRef.current?.focus()
     listWasOpen.current = listOpen
   }, [listOpen])
+
+  useEffect(() => {
+    if (!priorRunsOpen) return
+    const panel = priorRunsPanelRef.current
+    if (!panel) return
+    const row = panel.querySelector<HTMLElement>('[data-prior-run-row]')
+    ;(row ?? panel).focus()
+  }, [priorRunsOpen, priorRunsPhase])
+
+  useEffect(() => {
+    if (priorRunsWasOpen.current && !priorRunsOpen) priorRunsButtonRef.current?.focus()
+    priorRunsWasOpen.current = priorRunsOpen
+  }, [priorRunsOpen])
+
+  useEffect(() => {
+    if (!historySheet) return
+    historySheetRef.current?.focus()
+  }, [historySheet])
+
+  useEffect(() => {
+    if (historySheetWasOpen.current && !historySheet) priorRunsButtonRef.current?.focus()
+    historySheetWasOpen.current = historySheet !== null
+  }, [historySheet])
 
   useEffect(() => {
     if (!routesOpen) return
@@ -573,30 +609,85 @@ export function Canvas({ client }: { client: GraphClient }) {
     const run = nodeRuns[executionId]
     const artifact = run?.artifact
     if (!artifact || !run) return
+    await publishArtifact({
+      executionId,
+      nodeId: run.graphNodeId,
+      sha256: artifact.sha256,
+      canonChecked: artifact.mediaType === textMediaType ? artifact.meta.canonChecked : 'no',
+    })
+  }
+
+  async function publishArtifact(input: {
+    executionId: string
+    nodeId: string
+    sha256: string
+    canonChecked: 'yes' | 'no'
+  }) {
     const request = ++artifactRequest.current
-    if (run.graphNodeId !== selectedId) armed.current = null
-    setSelectedId(run.graphNodeId)
+    if (input.nodeId !== selectedId) armed.current = null
+    if (input.nodeId) setSelectedId(input.nodeId)
     setOpened(null)
     const publish = (text: string, refused: boolean) => {
       if (request !== artifactRequest.current) return
       setOpened({
-        executionId,
-        nodeId: run.graphNodeId,
+        executionId: input.executionId,
+        nodeId: input.nodeId,
+        sha256: input.sha256,
         text,
         refused,
-        canonChecked: artifact.mediaType === textMediaType ? artifact.meta.canonChecked : 'no',
+        canonChecked: input.canonChecked,
       })
     }
     try {
-      const bytes = await client.readBlob(artifact.sha256)
+      const bytes = await client.readBlob(input.sha256)
       const hash = await digestHex(bytes)
-      if (hash !== artifact.sha256) {
+      if (hash !== input.sha256) {
         publish('', true)
         return
       }
       publish(new TextDecoder('utf-8', { fatal: true }).decode(bytes), false)
     } catch {
       publish('', true)
+    }
+  }
+
+  async function openSheetArtifact(sha256: string) {
+    if (!historySheet) return
+    const record = historySheet.records.find((entry) => entry.sha256s.includes(sha256))
+    const execution = record?.executionId
+      ? historySheet.executions.find((item) => item.id === record.executionId)
+      : undefined
+    const pin = historySheet.records.find((entry) => entry.kind === 'pin')
+    const canonChecked: 'yes' | 'no' = pin?.bibleVersionId ? 'yes' : 'no'
+    await publishArtifact({
+      executionId: record?.executionId ?? '',
+      nodeId: execution?.graphNodeId ?? selectedId ?? '',
+      sha256,
+      canonChecked,
+    })
+  }
+
+  async function deleteOpenedArtifact() {
+    if (!opened?.sha256) return
+    const sha256 = opened.sha256
+    try {
+      await client.deleteArtifact(sha256)
+      setOpened(null)
+      setNodeRuns((current) => {
+        let changed = false
+        const next: Record<string, NodeRun> = {}
+        for (const [id, run] of Object.entries(current)) {
+          if (run.artifact?.sha256 === sha256) {
+            next[id] = { ...run, artifact: null }
+            changed = true
+          } else {
+            next[id] = run
+          }
+        }
+        return changed ? next : current
+      })
+    } catch (error) {
+      setNotice(noticeFrom(error))
     }
   }
 
@@ -631,6 +722,46 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   function closeList() {
     setListOpen(false)
+  }
+
+  async function openPriorRuns() {
+    const graphId = documentRef.current.id
+    if (!graphId) return
+    setPriorRunsOpen(true)
+    setPriorRunsPhase('loading')
+    try {
+      const next = await client.listRuns(graphId)
+      setPriorRuns(next)
+      setPriorRunsPhase('ready')
+    } catch {
+      setPriorRunsPhase('failed')
+    }
+  }
+
+  function closePriorRuns() {
+    setPriorRunsOpen(false)
+  }
+
+  async function openPriorRun(runId: string) {
+    const liveRuns = nodeRuns
+    try {
+      const result = await client.openRun(runId)
+      stashedNodeRuns.current = liveRuns
+      setHistorySheet(result)
+      setPriorRunsOpen(false)
+      setNodeRuns(nodeRunsFromOpenRun(result))
+      setOpened(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  function closeHistorySheet() {
+    if (stashedNodeRuns.current !== null) {
+      setNodeRuns(stashedNodeRuns.current)
+      stashedNodeRuns.current = null
+    }
+    setHistorySheet(null)
   }
 
   async function openRoutes() {
@@ -1107,6 +1238,14 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   const message = listOpen ? listMessage(listPhase, graphs.length) : null
+  const priorRunsMessage = priorRunsOpen
+    ? listMessage(priorRunsPhase, priorRuns.length, 'No prior Runs.')
+    : null
+  const historyPin = historySheet?.records.find((entry) => entry.kind === 'pin') ?? null
+  const historyBible =
+    historyPin?.bibleVersionId != null
+      ? versions.find((version) => version.id === historyPin.bibleVersionId) ?? null
+      : null
   const typeIds = types.map((entry) => entry.typeId)
   const selected = document.nodes.find((node) => node.id === selectedId) ?? null
   const runsByNode = new Map<string, NodeRun[]>()
@@ -1454,6 +1593,15 @@ export function Canvas({ client }: { client: GraphClient }) {
           </button>
           <button
             type="button"
+            className="prior-runs-open"
+            ref={priorRunsButtonRef}
+            disabled={!document.id}
+            onClick={() => void openPriorRuns()}
+          >
+            Prior runs
+          </button>
+          <button
+            type="button"
             className="tier-routes-open"
             ref={tierRoutesButtonRef}
             onClick={() => void openRoutes()}
@@ -1570,6 +1718,104 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ))}
               </ul>
             ) : null}
+          </div>
+        ) : null}
+        {priorRunsOpen ? (
+          <div
+            className="prior-runs-panel"
+            role="dialog"
+            aria-label="Prior runs"
+            tabIndex={-1}
+            ref={priorRunsPanelRef}
+            data-list-phase={priorRunsPhase}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              closePriorRuns()
+            }}
+          >
+            {priorRunsMessage ? <p className="graphs-message">{priorRunsMessage}</p> : null}
+            {priorRunsPhase === 'ready' && priorRuns.length > 0 ? (
+              <ul className="prior-run-list">
+                {priorRuns.map((run) => (
+                  <li className="prior-run-row" key={run.id}>
+                    <button
+                      type="button"
+                      className="row-open"
+                      data-prior-run-row
+                      onClick={() => void openPriorRun(run.id)}
+                      onKeyDown={(event) => {
+                        const action = rowKey(event.key)
+                        if (action === 'reopen') {
+                          event.preventDefault()
+                          void openPriorRun(run.id)
+                        }
+                        if (action === 'close-list') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          closePriorRuns()
+                        }
+                      }}
+                    >
+                      <span className="prior-run-title">{priorRunTitle(run)}</span>
+                      <span className="prior-run-meta">{run.routes}</span>
+                      <span className="prior-run-meta">{run.hostedCost}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+        {historySheet ? (
+          <div
+            className="run-record"
+            role="dialog"
+            aria-label="Prior run"
+            tabIndex={-1}
+            ref={historySheetRef}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              closeHistorySheet()
+            }}
+          >
+            {historyPin ? (
+              <p className="run-record-line">
+                {historyPin.bibleVersionId == null
+                  ? 'Not canon-checked.'
+                  : `Bible ${historyBible?.label ?? ''} ${historyPin.bibleVersionId}`.trim()}
+              </p>
+            ) : null}
+            {historyPin?.exemplarSha256s?.map((sha256) => (
+              <p className="run-record-line run-record-muted" key={sha256}>
+                style exemplar {sha256}
+              </p>
+            ))}
+            {historySheet.records.map((record) => (
+              <div className="run-record-entry" key={`${record.seq}-${record.kind}`}>
+                {recordLines(record).map((line) => (
+                  <p
+                    className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
+                    key={line.text}
+                  >
+                    {line.text}
+                  </p>
+                ))}
+                {record.kind !== 'pin'
+                  ? record.sha256s.map((sha256) => (
+                      <button
+                        type="button"
+                        className="run-record-artifact"
+                        key={sha256}
+                        onClick={() => void openSheetArtifact(sha256)}
+                      >
+                        {sha256}
+                      </button>
+                    ))
+                  : null}
+              </div>
+            ))}
           </div>
         ) : null}
         {exportOpen ? (
@@ -1934,6 +2180,15 @@ export function Canvas({ client }: { client: GraphClient }) {
                     Run this Node again
                   </button>
                 ) : null}
+                {opened?.sha256 && opened.executionId === run.executionId ? (
+                  <button
+                    type="button"
+                    className="artifact-delete"
+                    onClick={() => void deleteOpenedArtifact()}
+                  >
+                    Delete
+                  </button>
+                ) : null}
               </li>
             ))}
           </ol>
@@ -2033,7 +2288,8 @@ export function Canvas({ client }: { client: GraphClient }) {
             </button>
           </div>
         ) : null}
-        {opened && selected && opened.nodeId === selected.id ? (
+        {opened &&
+        (historySheet || !opened.nodeId || (selected && opened.nodeId === selected.id)) ? (
           <>
             {opened.refused ? (
               <p className="artifact-read">Checksum did not match.</p>
@@ -2041,6 +2297,17 @@ export function Canvas({ client }: { client: GraphClient }) {
               <p className="artifact-text">{opened.text}</p>
             )}
             {opened.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
+            {opened.sha256 &&
+            (historySheet ||
+              !selectedRuns.some((run) => run.executionId === opened.executionId)) ? (
+              <button
+                type="button"
+                className="artifact-delete"
+                onClick={() => void deleteOpenedArtifact()}
+              >
+                Delete
+              </button>
+            ) : null}
           </>
         ) : null}
         {selected?.typeId === 'game.text'
@@ -2053,6 +2320,54 @@ export function Canvas({ client }: { client: GraphClient }) {
       </aside>
     </div>
   )
+}
+
+function priorRunTitle(run: RunSummary): string {
+  return `${run.id.slice(0, 8)} ${run.at}`
+}
+
+function nodeRunsFromOpenRun(result: OpenRunResult): Record<string, NodeRun> {
+  const deltaByExecution = new Map<string, string | null>()
+  for (const record of result.records) {
+    if (record.kind === 'checklist-result' && record.executionId) {
+      const missed = record.rows?.find((row) => row.result === 'missed')
+      deltaByExecution.set(record.executionId, missed?.reason ?? null)
+    }
+  }
+  const next: Record<string, NodeRun> = {}
+  for (const execution of result.executions) {
+    next[execution.id] = {
+      executionId: execution.id,
+      graphNodeId: execution.graphNodeId,
+      status: execution.status,
+      delta: deltaByExecution.get(execution.id) ?? null,
+      tokenIn: null,
+      tokenOut: null,
+      artifact: null,
+    }
+  }
+  return next
+}
+
+function recordLines(record: OpenRunRecord): { text: string; muted: boolean }[] {
+  if (record.kind === 'pin') return []
+  if (record.kind === 'model-call') {
+    const mode = record.mode === 'openrouter' || record.mode === 'local' ? record.mode : ''
+    const hosted =
+      record.mode === 'local' || record.mode === undefined
+        ? 'Hosted cost 0.'
+        : `Hosted cost ${record.amount ?? '0'}.`
+    return [
+      {
+        text: [record.tier, mode, hosted].filter((part) => part !== '').join(' · '),
+        muted: false,
+      },
+    ]
+  }
+  if (record.kind === 'cache-hit') {
+    return [{ text: 'Hosted cost 0.', muted: false }]
+  }
+  return [{ text: record.kind, muted: true }]
 }
 
 function blankTierDrafts(): Record<TierName, TierDraft> {

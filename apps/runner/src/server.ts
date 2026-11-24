@@ -30,6 +30,7 @@ import {
   bibleVersionStoreSchema,
   decideBodySchema,
   decideResultSchema,
+  deleteArtifactResultSchema,
   exportBodySchema,
   exportResultSchema,
   editAndRerunBodySchema,
@@ -50,6 +51,7 @@ import {
   refusedDataEdge,
   retryExecutionBodySchema,
   retryExecutionResultSchema,
+  runListSchema,
   startRunBodySchema,
   startRunResultSchema,
   statusEventSchema,
@@ -198,6 +200,19 @@ export function createApp(options: {
     }
   })
 
+  app.on(graphCommands.listRuns.method, graphCommands.listRuns.path, (c) => {
+    const graphId = c.req.param('graphId') ?? ''
+    const document = options.store.open(graphId)
+    if (!document) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    const runs = options.runs
+    if (!runs) return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    try {
+      return c.json(runListSchema.parse({ runs: runs.list(graphId) }))
+    } catch {
+      return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
   app.on(graphCommands.listNodeTypes.method, graphCommands.listNodeTypes.path, (c) => {
     try {
       return c.json({ nodeTypes: options.registry.list() })
@@ -273,6 +288,19 @@ export function createApp(options: {
     } catch (error) {
       if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
       return c.json(errorBody(errorCodes.checksumMismatch, 'Checksum did not match.'), 400)
+    }
+  })
+
+  app.on(graphCommands.deleteArtifact.method, graphCommands.deleteArtifact.path, (c) => {
+    const blobs = options.blobs
+    const sha256 = c.req.param('sha256') ?? ''
+    if (!blobs) return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    try {
+      blobs.delete(sha256)
+      options.cache?.dropRefsIncluding(sha256)
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    } catch {
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
     }
   })
 

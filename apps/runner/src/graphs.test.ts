@@ -6,16 +6,20 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  blobPath,
   decideRunPath,
+  deleteArtifactResultSchema,
   editAndRerunPath,
   errorCodes,
   exportRunPath,
   graphCommands,
+  listRunsPath,
   openRunResultSchema,
   pngMediaType,
   raiseTheBoundPath,
   retryRunPath,
   runEventsPath,
+  runListSchema,
   textMediaType,
   untitledGraphName,
   type BibleVersion,
@@ -1411,6 +1415,9 @@ test('a failed bible or exemplar list is not an empty list', async () => {
       throw new Error('disk')
     },
     read() {
+      throw new Error('no')
+    },
+    delete() {
       throw new Error('no')
     },
     bible() {
@@ -6248,6 +6255,166 @@ test('export returns export-failed for an unwritable directory path', async () =
     const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: blocked })
     assert.equal(failed.status, 500)
     assert.equal(((await failed.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('list runs is empty for a saved graph with no runs and notFound without a graph', async () => {
+  const fixture = runFixture(async () => chatResponse('Draft'))
+  try {
+    const saved = (await (await post(fixture.app, { schemaVersion: 1, nodes: [], edges: [] })).json()) as GraphDocument
+    const empty = await fixture.app.request(listRunsPath(saved.id))
+    assert.equal(empty.status, 200)
+    assert.deepEqual(runListSchema.parse(await empty.json()), { runs: [] })
+    const missing = await fixture.app.request(listRunsPath('00000000-0000-4000-8000-000000000099'))
+    assert.equal(missing.status, 404)
+    assert.equal(((await missing.json()) as { error: { code: string } }).error.code, errorCodes.notFound)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('list runs is newest first with route display and hosted cost sum', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') {
+      return chatResponse('Draft', { prompt_tokens: 1, completion_tokens: 1, cost: 1.25 })
+    }
+    return chatResponse(metJudgment(), { prompt_tokens: 1, completion_tokens: 1, cost: 0.5 })
+  })
+  try {
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'text',
+      mode: 'openrouter',
+      target: 'openai/gpt-test',
+    })
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:9/v1',
+    })
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'vision',
+      mode: 'openrouter',
+      target: 'openai/vision-test',
+    })
+    await postCommand(fixture.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-list' })
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 0)],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const first = await startSaved(fixture.app, saved.id)
+    const { runId: olderId } = (await first.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(olderId))
+    const second = await startSaved(fixture.app, saved.id)
+    const { runId: newerId } = (await second.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(newerId))
+    const listed = await fixture.app.request(listRunsPath(saved.id))
+    assert.equal(listed.status, 200)
+    const body = runListSchema.parse(await listed.json())
+    assert.deepEqual(
+      body.runs.map((run) => run.id),
+      [newerId, olderId],
+    )
+    assert.equal(body.runs[0]?.routes, 'text openrouter · image local · vision openrouter')
+    const older = body.runs.find((run) => run.id === olderId)
+    assert.equal(older?.hostedCost, '1.75')
+    assert.match(older?.at ?? '', /^\d{4}-\d{2}-\d{2}T/)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('list runs fails distinctly when the run store is missing', async () => {
+  const db = new Database(':memory:')
+  const store = createGraphStore(db)
+  const app = createApp({ store, origin, registry: loadPacks() })
+  const saved = (await (await post(app, { schemaVersion: 1, nodes: [], edges: [] })).json()) as GraphDocument
+  const failed = await app.request(listRunsPath(saved.id))
+  assert.equal(failed.status, 500)
+  assert.deepEqual(await failed.json(), {
+    error: { code: errorCodes.listFailed, message: "Couldn't read the list." },
+  })
+})
+
+test('delete artifact unlinks the blob, drops cache rows, and keeps records bible exemplar and export copies', async () => {
+  const fixture = runFixture(async (_input, init) => {
+    if (requestInstruction(init) === 'Write') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await waitingForApprovalRun(fixture)
+    assert.equal(
+      (await decideExecution(fixture.app, ready.runId, {
+        executionId: ready.target.id,
+        sha256: ready.sha256,
+        action: 'accept',
+      })).status,
+      200,
+    )
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-keep-'))
+    assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+    const exportFiles = readdirSync(exportDir)
+    assert.equal(exportFiles.includes(`${ready.sha256}.txt`), true)
+    const bible = fixture.blobs.storeBible({ label: 'Keep', text: 'still here' })
+    const exemplar = fixture.blobs.storeExemplar(Buffer.from('style keep', 'utf8'))
+    fixture.cache.put('hit-key', {
+      kind: 'generator',
+      refs: [
+        {
+          sha256: ready.sha256,
+          mediaType: textMediaType,
+          byteLength: 5,
+          meta: { kind: 'lore', canonChecked: 'no' },
+        },
+      ],
+    })
+    fixture.cache.put('other-key', {
+      kind: 'generator',
+      refs: [
+        {
+          sha256: exemplar.sha256,
+          mediaType: textMediaType,
+          byteLength: 10,
+          meta: { kind: 'lore', canonChecked: 'no' },
+        },
+      ],
+    })
+    const recordsBefore = fixture.runs.records(ready.runId)
+    const deleted = await fixture.app.request(blobPath(ready.sha256), { method: graphCommands.deleteArtifact.method })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await deleted.json()), { ok: true })
+    assert.equal(existsSync(join(fixture.dataDir, 'blobs', ready.sha256)), false)
+    assert.equal(fixture.cache.get('hit-key'), null)
+    assert.ok(fixture.cache.get('other-key'))
+    assert.deepEqual(fixture.runs.records(ready.runId), recordsBefore)
+    assert.equal(fixture.blobs.bible(bible.id)?.label, 'Keep')
+    assert.equal(fixture.blobs.exemplar(exemplar.sha256)?.sha256, exemplar.sha256)
+    assert.equal(existsSync(join(exportDir, `${ready.sha256}.txt`)), true)
+    const reread = await fixture.app.request(blobPath(ready.sha256))
+    assert.equal(reread.status, 400)
+    const mismatch = (await reread.json()) as { error: { code: string; message: string } }
+    assert.equal(mismatch.error.code, errorCodes.checksumMismatch)
+    assert.equal(mismatch.error.message, 'Checksum did not match.')
+    fixture.cache.put('again-key', {
+      kind: 'generator',
+      refs: [
+        {
+          sha256: ready.sha256,
+          mediaType: textMediaType,
+          byteLength: 5,
+          meta: { kind: 'lore', canonChecked: 'no' },
+        },
+      ],
+    })
+    const again = await fixture.app.request(blobPath(ready.sha256), { method: graphCommands.deleteArtifact.method })
+    assert.equal(again.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await again.json()), { ok: true })
+    assert.equal(fixture.cache.get('again-key'), null)
+    rmSync(exportDir, { recursive: true, force: true })
   } finally {
     fixture.close()
   }

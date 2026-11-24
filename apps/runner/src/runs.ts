@@ -47,6 +47,13 @@ type LiveRun = {
   settled: boolean
 }
 
+export type RunSummaryRow = {
+  id: string
+  at: string
+  routes: string
+  hostedCost: string
+}
+
 export type RunStore = {
   create(input: {
     id: string
@@ -59,6 +66,7 @@ export type RunStore = {
   }): void
   append(runId: string, entry: NewRecord): RecordEntry
   records(runId: string): RecordEntry[]
+  list(graphId: string): RunSummaryRow[]
   setStatus(runId: string, executionId: string, status: string): void
   count(): number
   has(id: string): boolean
@@ -153,6 +161,9 @@ export function createRunStore(db: SqliteDatabase): RunStore {
   const readExecutions = db.prepare(
     'SELECT id, graph_node_id AS graphNodeId, status FROM executions WHERE run_id = ? ORDER BY rowid ASC',
   )
+  const listByGraph = db.prepare(
+    'SELECT id, snapshot FROM runs WHERE graph_id = ? ORDER BY rowid DESC',
+  )
 
   const createAll = db.transaction(
     (input: {
@@ -191,6 +202,38 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     return created
   }
 
+  function recordsFor(runId: string): RecordEntry[] {
+    const rows = readRecords.all(runId) as {
+      seq: number
+      kind: RecordKind
+      at: string
+      executionId: string | null
+      body: string
+    }[]
+    return rows.map((row) => {
+      const body = JSON.parse(row.body) as Record<string, unknown>
+      const entry: RecordEntry = {
+        seq: row.seq,
+        kind: row.kind,
+        at: row.at,
+        executionId: row.executionId,
+        sha256s: stringList(body.sha256s),
+      }
+      const checklist = checklistRows(body.rows)
+      if (checklist) entry.rows = checklist
+      if (body.action === 'reject' || body.action === 'accept') entry.action = body.action
+      if ('bibleVersionId' in body) entry.bibleVersionId = body.bibleVersionId as string | null
+      if ('exemplarSha256s' in body) entry.exemplarSha256s = stringList(body.exemplarSha256s)
+      if (typeof body.tier === 'string') entry.tier = body.tier
+      if (typeof body.mode === 'string') entry.mode = body.mode
+      if (typeof body.amount === 'string') entry.amount = body.amount
+      if ('currency' in body) entry.currency = (body.currency as string | null) ?? null
+      if ('tokenIn' in body) entry.tokenIn = integerOrNull(body.tokenIn)
+      if ('tokenOut' in body) entry.tokenOut = integerOrNull(body.tokenOut)
+      return entry
+    })
+  }
+
   return {
     create(input) {
       createAll(input)
@@ -213,34 +256,33 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       return { ...entry, seq }
     },
     records(runId) {
-      const rows = readRecords.all(runId) as {
-        seq: number
-        kind: RecordKind
-        at: string
-        executionId: string | null
-        body: string
-      }[]
+      return recordsFor(runId)
+    },
+    list(graphId) {
+      const rows = listByGraph.all(graphId) as { id: string; snapshot: string }[]
       return rows.map((row) => {
-        const body = JSON.parse(row.body) as Record<string, unknown>
-        const entry: RecordEntry = {
-          seq: row.seq,
-          kind: row.kind,
-          at: row.at,
-          executionId: row.executionId,
-          sha256s: stringList(body.sha256s),
+        let entries: RecordEntry[] = []
+        try {
+          entries = recordsFor(row.id)
+        } catch {
+          entries = []
         }
-        const rows = checklistRows(body.rows)
-        if (rows) entry.rows = rows
-        if (body.action === 'reject' || body.action === 'accept') entry.action = body.action
-        if ('bibleVersionId' in body) entry.bibleVersionId = body.bibleVersionId as string | null
-        if ('exemplarSha256s' in body) entry.exemplarSha256s = stringList(body.exemplarSha256s)
-        if (typeof body.tier === 'string') entry.tier = body.tier
-        if (typeof body.mode === 'string') entry.mode = body.mode
-        if (typeof body.amount === 'string') entry.amount = body.amount
-        if ('currency' in body) entry.currency = (body.currency as string | null) ?? null
-        if ('tokenIn' in body) entry.tokenIn = integerOrNull(body.tokenIn)
-        if ('tokenOut' in body) entry.tokenOut = integerOrNull(body.tokenOut)
-        return entry
+        const pin = entries.find((entry) => entry.kind === 'pin')
+        const amounts = entries
+          .filter((entry) => entry.kind === 'model-call' || entry.kind === 'cache-hit')
+          .map((entry) => entry.amount ?? '0')
+        let snapshot: unknown
+        try {
+          snapshot = JSON.parse(row.snapshot) as unknown
+        } catch {
+          snapshot = null
+        }
+        return {
+          id: row.id,
+          at: pin?.at ?? '',
+          routes: formatRoutes(snapshot),
+          hostedCost: sumAmounts(amounts),
+        }
       })
     },
     setStatus(runId, executionId, status) {
@@ -338,4 +380,53 @@ function stringList(value: unknown): string[] {
 
 function integerOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) ? value : null
+}
+
+function formatRoutes(snapshot: unknown): string {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return ''
+  const routes = (snapshot as { routes?: unknown }).routes
+  if (!Array.isArray(routes)) return ''
+  return routes
+    .filter(
+      (route): route is { tier: string; mode: string } =>
+        !!route &&
+        typeof route === 'object' &&
+        typeof (route as { tier?: unknown }).tier === 'string' &&
+        typeof (route as { mode?: unknown }).mode === 'string',
+    )
+    .map((route) => `${route.tier} ${route.mode}`)
+    .join(' · ')
+}
+
+function sumAmounts(amounts: readonly string[]): string {
+  let total = '0'
+  for (const amount of amounts) total = addDecimal(total, amount)
+  return total
+}
+
+function addDecimal(left: string, right: string): string {
+  const a = parseDecimal(left)
+  const b = parseDecimal(right)
+  if (!a || !b) return left
+  const scale = Math.max(a.frac.length, b.frac.length)
+  const aDigits = BigInt(`${a.sign < 0 ? '-' : ''}${a.whole}${a.frac.padEnd(scale, '0') || '0'}`)
+  const bDigits = BigInt(`${b.sign < 0 ? '-' : ''}${b.whole}${b.frac.padEnd(scale, '0') || '0'}`)
+  const sum = aDigits + bDigits
+  const negative = sum < 0n
+  const abs = negative ? -sum : sum
+  const raw = abs.toString().padStart(scale + 1, '0')
+  const whole = scale === 0 ? raw : raw.slice(0, -scale) || '0'
+  const frac = scale === 0 ? '' : raw.slice(-scale).replace(/0+$/, '')
+  const body = frac === '' ? whole : `${whole}.${frac}`
+  return negative && body !== '0' ? `-${body}` : body
+}
+
+function parseDecimal(value: string): { sign: 1 | -1; whole: string; frac: string } | null {
+  const match = /^(-)?(\d+)(?:\.(\d+))?$/.exec(value)
+  if (!match) return null
+  return {
+    sign: match[1] === '-' ? -1 : 1,
+    whole: match[2] ?? '0',
+    frac: match[3] ?? '',
+  }
 }
