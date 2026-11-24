@@ -306,6 +306,7 @@ test('the default bind is loopback and the data directory holds one sqlite file'
     port: 8787,
     dataDir: './data',
     origin,
+    workerBaseUrl: '',
   })
   const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-'))
   const running = await start({ dataDir, port: 0 })

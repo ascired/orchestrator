@@ -84,6 +84,7 @@ export type RunnerConfig = {
   port: number
   dataDir: string
   origin: string
+  workerBaseUrl: string
 }
 
 export function resolveConfig(env: Record<string, string | undefined> = process.env): RunnerConfig {
@@ -92,6 +93,7 @@ export function resolveConfig(env: Record<string, string | undefined> = process.
     port: portFrom(env.ORCHESTRATOR_PORT),
     dataDir: env.ORCHESTRATOR_DATA || './data',
     origin: env.ORCHESTRATOR_ORIGIN || 'http://127.0.0.1:5173',
+    workerBaseUrl: env.ORCHESTRATOR_WORKER_BASE_URL || '',
   }
 }
 

@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-19-2026 15:01
-last_updated: 11-24-2026 21:50
+last_updated: 11-24-2026 22:20
 project: orchestrator
 project_key: NOKEY
 tracking_system: file-system
@@ -51,7 +51,7 @@ development_status:
   1-13-rerun-finished-work-from-cache: review
   1-14-export-accepted-artifacts: review
   1-15-open-a-prior-run-and-delete-a-stored-artifact: review
-  1-16-pass-an-empty-geometry-list-through-without-the-worker: backlog
+  1-16-pass-an-empty-geometry-list-through-without-the-worker: review
   epic-1-retrospective: optional
 
   epic-2: backlog

@@ -80,6 +80,71 @@ export const graphListSchema = z
 
 const jsonSchemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
+const integerSchema = { type: 'integer' } as const
+
+export const geometrySettingsSchema = {
+  $schema: jsonSchemaDialect,
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    'remove-background': { type: 'boolean' },
+    crop: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y', 'width', 'height'],
+      properties: {
+        x: integerSchema,
+        y: integerSchema,
+        width: integerSchema,
+        height: integerSchema,
+      },
+    },
+    center: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['width', 'height'],
+      properties: {
+        width: integerSchema,
+        height: integerSchema,
+      },
+    },
+    resize: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['width', 'height'],
+      properties: {
+        width: integerSchema,
+        height: integerSchema,
+      },
+    },
+    palette: {
+      type: 'array',
+      items: {
+        type: 'string',
+        pattern: '^#[0-9a-f]{6}$',
+      },
+    },
+    'pixel-grid': {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cellSize'],
+      properties: {
+        cellSize: integerSchema,
+      },
+    },
+    atlas: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['columns', 'cellWidth', 'cellHeight'],
+      properties: {
+        columns: integerSchema,
+        cellWidth: integerSchema,
+        cellHeight: integerSchema,
+      },
+    },
+  },
+} as const
+
 export const nodeTypePortSchema = z
   .object({
     id: z.string().min(1),

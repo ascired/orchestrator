@@ -29,6 +29,7 @@ export {
   exemplarRefSchema,
   gatewayPartSchema,
   gatewayRequestSchema,
+  geometrySettingsSchema,
   refusedCriticTarget,
   refusedDataEdge,
   graphCommands,
