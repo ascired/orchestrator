@@ -121,6 +121,7 @@ select:focus,
 .tier-clear,
 .checklist-add,
 .checklist-remove,
+.execution-retry,
 .row-open,
 .name-field,
 .node-type-field {
@@ -137,7 +138,8 @@ select:focus,
 .tier-routes-open,
 .tier-clear,
 .checklist-add,
-.checklist-remove {
+.checklist-remove,
+.execution-retry {
   padding: 4px 12px;
   background: var(--raised);
   border: 1px solid var(--line);

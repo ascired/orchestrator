@@ -114,6 +114,7 @@ type CanvasClient = Omit<
   | 'setOpenRouterCredential'
   | 'clearOpenRouterCredential'
   | 'startRun'
+  | 'retryExecution'
   | 'openRun'
   | 'subscribeRun'
 > & {
@@ -128,6 +129,7 @@ type CanvasClient = Omit<
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
   clearOpenRouterCredential?: GraphClient['clearOpenRouterCredential']
   startRun?: GraphClient['startRun']
+  retryExecution?: GraphClient['retryExecution']
   openRun?: GraphClient['openRun']
   subscribeRun?: GraphClient['subscribeRun']
 }
@@ -177,6 +179,11 @@ async function render(client: CanvasClient) {
       client.startRun ??
       (async () => {
         throw new Error('start should not run')
+      }),
+    retryExecution:
+      client.retryExecution ??
+      (async () => {
+        throw new Error('retry should not run')
       }),
     openRun:
       client.openRun ??
@@ -2753,5 +2760,179 @@ test('only the latest child artifact selection can publish an asynchronous read'
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   assert.equal(document.querySelector('.artifact-text')?.textContent, 'second read')
+  await view.cleanup()
+})
+
+test('Run this Node again submits only the failed row and keeps the guard until it leaves failed', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.execution-retry[^{]*\{[^}]*min-width:\s*24px/s)
+  assert.match(css, /\.execution-retry[^{]*\{[^}]*min-height:\s*24px/s)
+  assert.match(css, /\.execution-retry[^{]*\{[^}]*background:\s*var\(--raised\)/s)
+  assert.match(css, /\.execution-retry[^{]*\{[^}]*border:\s*1px solid var\(--line\)/s)
+  const retryRules = css.match(/[^{}]*\.execution-retry[^{]*\{[^}]*\}/gs) ?? []
+  assert.equal(retryRules.some((rule) => rule.includes('var(--accent)')), false)
+  assert.match(css, /button:focus[\s\S]*?outline:\s*2px solid var\(--ink\)/)
+  const listeners: ((event: StatusEvent) => void)[] = []
+  let unsubscribed = 0
+  const retried: { runId: string; executionId: string }[] = []
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      listeners.push(listener)
+      return () => {
+        unsubscribed += 1
+      }
+    },
+    async retryExecution(id, executionId) {
+      retried.push({ runId: id, executionId })
+      return { runId: id, executionId }
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  const failedId = `${parentId}.0`
+  const siblingId = `${parentId}.1`
+  await act(async () => {
+    listeners[0]?.(statusEvent(parentId, 'failed', { runId, executionId: failedId }))
+    listeners[0]?.(statusEvent(parentId, 'completed', {
+      runId,
+      executionId: siblingId,
+      artifacts: [artifactFor('kept')],
+    }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'failed')
+  assert.equal(nodeCount(), '1')
+  assert.equal(graphNodes().length, 1)
+  assert.deepEqual(
+    executionRows().map((row) => row.getAttribute('data-execution-id')),
+    [failedId, siblingId],
+  )
+  const retryButtons = [...document.querySelectorAll('button')].filter((item) => item.textContent === 'Run this Node again')
+  assert.equal(retryButtons.length, 1)
+  const retryButton = retryButtons[0]
+  assert.ok(retryButton instanceof HTMLButtonElement)
+  assert.equal(retryButton.className, 'execution-retry')
+  assert.equal(document.querySelector(`[data-execution-id="${siblingId}"] .execution-retry`), null)
+  assert.equal(retryButton.tabIndex >= 0, true)
+  retryButton.focus()
+  assert.equal(document.activeElement, retryButton)
+  await act(async () => {
+    retryButton.click()
+  })
+  assert.deepEqual(retried, [{ runId, executionId: failedId }])
+  assert.equal(listeners.length, 2)
+  assert.equal(unsubscribed, 1)
+  await act(async () => {
+    button('Run this Node again').click()
+    button('Run this Node again').dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+  })
+  assert.equal(retried.length, 1)
+  await act(async () => {
+    listeners[1]?.(statusEvent(parentId, 'queued', { runId, executionId: failedId }))
+    listeners[1]?.(statusEvent(parentId, 'running', { runId, executionId: failedId }))
+    listeners[1]?.(statusEvent(parentId, 'failed', { runId, executionId: failedId }))
+  })
+  await act(async () => {
+    button('Run this Node again').click()
+  })
+  assert.equal(retried.length, 2)
+  await act(async () => {
+    listeners.at(-1)?.(statusEvent(parentId, 'queued', { runId, executionId: failedId }))
+    listeners.at(-1)?.(statusEvent(parentId, 'running', { runId, executionId: failedId }))
+    listeners.at(-1)?.(statusEvent(parentId, 'completed', {
+      runId,
+      executionId: failedId,
+      artifacts: [artifactFor('again')],
+      tokenIn: 4,
+      tokenOut: 6,
+    }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'completed')
+  assert.deepEqual(
+    executionRows().map((row) => row.getAttribute('data-execution-id')),
+    [failedId, siblingId],
+  )
+  assert.deepEqual(
+    executionRows().map((row) => row.querySelector('.execution-status')?.textContent),
+    ['completed', 'completed'],
+  )
+  assert.equal(document.querySelector('.execution-retry'), null)
+  assert.equal(nodeCount(), '1')
+  assert.equal(graphNodes().length, 1)
+  await view.cleanup()
+})
+
+test('Enter on Run this Node again submits that execution and a refusal can be tried again', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  let refuse = true
+  const retried: string[] = []
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async retryExecution(_runId, executionId) {
+      retried.push(executionId)
+      if (refuse) throw new GraphRequestError('invalid-state', 'That execution is not failed.')
+      return { runId, executionId }
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  const failedId = `${parentId}.0`
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'failed', { runId, executionId: failedId }))
+    onStatus?.(statusEvent(parentId, 'completed', { runId, executionId: `${parentId}.1` }))
+  })
+  const retryButton = button('Run this Node again')
+  retryButton.focus()
+  await act(async () => {
+    retryButton.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.deepEqual(retried, [failedId])
+  assert.match(text(), /invalid-state That execution is not failed\./)
+  refuse = false
+  await act(async () => {
+    button('Run this Node again').dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+  })
+  assert.deepEqual(retried, [failedId, failedId])
+  assert.equal(nodeCount(), '1')
   await view.cleanup()
 })

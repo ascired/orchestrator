@@ -1,4 +1,4 @@
-import type { ArtifactRef } from '@orchestrator/contracts'
+import type { ArtifactRef, ExecutionStatus } from '@orchestrator/contracts'
 
 export type TextOutcome = {
   ref: ArtifactRef
@@ -21,11 +21,16 @@ export async function runTextNodes(options: {
   onRunning: (nodeId: string) => void
   onCompleted: (nodeId: string, outcome: TextOutcome) => void
   onFailed: (nodeId: string) => void
+  initialStatuses?: ReadonlyMap<string, ExecutionStatus>
+  initialOutputs?: ReadonlyMap<string, ArtifactRef>
 }): Promise<void> {
-  const status = new Map<string, 'queued' | 'running' | 'completed' | 'failed'>()
+  const status = new Map<string, ExecutionStatus>()
   const outputs = new Map<string, ArtifactRef>()
   const textNodes = options.nodes.filter((node) => options.isText(node.typeId))
-  for (const node of textNodes) status.set(node.id, 'queued')
+  for (const node of textNodes) status.set(node.id, options.initialStatuses?.get(node.id) ?? 'queued')
+  if (options.initialOutputs) {
+    for (const [nodeId, ref] of options.initialOutputs) outputs.set(nodeId, ref)
+  }
 
   let permits = options.localLimit
   let active = 0

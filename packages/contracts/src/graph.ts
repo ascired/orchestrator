@@ -17,6 +17,7 @@ export const errorCodes = {
   checklistMissing: 'checklist-missing',
   boundMissing: 'bound-missing',
   credentialMissing: 'credential-missing',
+  invalidState: 'invalid-state',
 } as const
 
 export const textMediaType = 'text/plain; charset=utf-8'
@@ -279,6 +280,19 @@ export const startRunResultSchema = z
   })
   .strict()
 
+export const retryExecutionBodySchema = z
+  .object({
+    executionId: executionIdSchema,
+  })
+  .strict()
+
+export const retryExecutionResultSchema = z
+  .object({
+    runId: lowercaseUuid,
+    executionId: executionIdSchema,
+  })
+  .strict()
+
 export const statusEventSchema = z
   .object({
     runId: lowercaseUuid,
@@ -342,6 +356,7 @@ export const graphCommands = {
   setOpenRouterCredential: { method: 'POST', path: '/openrouter-credential' },
   clearOpenRouterCredential: { method: 'POST', path: '/openrouter-credential/clear' },
   startRun: { method: 'POST', path: '/runs' },
+  retryExecution: { method: 'POST', path: '/runs/:runId/retry' },
   openRun: { method: 'GET', path: '/runs/:runId' },
   subscribeRun: { method: 'GET', path: '/runs/:runId/events' },
 } as const
@@ -352,6 +367,10 @@ export function openGraphPath(id: string): string {
 
 export function openRunPath(runId: string): string {
   return graphCommands.openRun.path.replace(':runId', encodeURIComponent(runId))
+}
+
+export function retryRunPath(runId: string): string {
+  return graphCommands.retryExecution.path.replace(':runId', encodeURIComponent(runId))
 }
 
 export function runEventsPath(runId: string): string {
@@ -396,6 +415,8 @@ export type GatewayPart = z.infer<typeof gatewayPartSchema>
 export type GatewayRequest = z.infer<typeof gatewayRequestSchema>
 export type StartRunBody = z.infer<typeof startRunBodySchema>
 export type StartRunResult = z.infer<typeof startRunResultSchema>
+export type RetryExecutionBody = z.infer<typeof retryExecutionBodySchema>
+export type RetryExecutionResult = z.infer<typeof retryExecutionResultSchema>
 export type StatusEvent = z.infer<typeof statusEventSchema>
 
 export type GatewayText = {

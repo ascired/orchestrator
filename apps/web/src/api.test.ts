@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { blobPath, graphCommands, pngMediaType, textMediaType } from '@orchestrator/contracts'
+import { blobPath, graphCommands, pngMediaType, retryRunPath, textMediaType } from '@orchestrator/contracts'
 import { createRunnerClient, GraphRequestError } from './api.ts'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -333,6 +333,37 @@ test('open run uses the shared command and parses aggregate and execution status
   await assert.rejects(missing.openRun(runId), (error: unknown) => {
     assert.ok(error instanceof GraphRequestError)
     assert.equal(error.code, 'not-found')
+    return true
+  })
+})
+
+test('retry uses the shared command and error envelope', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const executionId = '00000000-0000-4000-8000-0000000000c1.0'
+  const calls: { url: string; method: string | undefined; body: unknown }[] = []
+  const client = createRunnerClient(async (input, init) => {
+    calls.push({ url: String(input), method: init?.method, body: init?.body })
+    return jsonResponse(200, { runId, executionId })
+  })
+  assert.deepEqual(await client.retryExecution(runId, executionId), { runId, executionId })
+  assert.equal(calls[0]?.method, graphCommands.retryExecution.method)
+  assert.equal(calls[0]?.url, `http://127.0.0.1:8787${retryRunPath(runId)}`)
+  assert.deepEqual(JSON.parse(String(calls[0]?.body)), { executionId })
+
+  const refused = createRunnerClient(async () =>
+    jsonResponse(400, { error: { code: 'invalid-state', message: 'That execution is not failed.' } }),
+  )
+  await assert.rejects(refused.retryExecution(runId, executionId), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, 'invalid-state')
+    assert.equal(error.message, 'That execution is not failed.')
+    return true
+  })
+
+  const unreadable = createRunnerClient(async () => jsonResponse(200, { runId }))
+  await assert.rejects(unreadable.retryExecution(runId, executionId), (error: unknown) => {
+    assert.ok(error instanceof GraphRequestError)
+    assert.equal(error.code, 'invalid-graph')
     return true
   })
 })

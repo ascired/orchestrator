@@ -264,3 +264,52 @@ test('a local permit of 1 holds the second call and an OpenRouter call does not 
   assert.equal(completed.includes(hosted), true)
   assert.equal(completed.includes(downstream), false)
 })
+
+test('seeded statuses resume queued work and leave completed and failed-upstream nodes', async () => {
+  const upstream = '00000000-0000-4000-8000-0000000000b1'
+  const retry = '00000000-0000-4000-8000-0000000000b2'
+  const sibling = '00000000-0000-4000-8000-0000000000b3'
+  const downstream = '00000000-0000-4000-8000-0000000000b4'
+  const blocked = '00000000-0000-4000-8000-0000000000b5'
+  const blocker = '00000000-0000-4000-8000-0000000000b6'
+  const started: string[] = []
+  const inputsSeen: string[][] = []
+  await runTextNodes({
+    nodes: [upstream, retry, sibling, downstream, blocked, blocker].map((id) => ({ id, typeId: 'game.text' })),
+    edges: [
+      { source: upstream, target: retry, targetPort: 'text' },
+      { source: retry, target: downstream, targetPort: 'text' },
+      { source: blocker, target: blocked, targetPort: 'text' },
+    ],
+    inputPorts: () => [{ id: 'text', required: true }],
+    isText: (typeId) => typeId === 'game.text',
+    localLimit: 1,
+    needsPermit: () => true,
+    initialStatuses: new Map([
+      [upstream, 'completed'],
+      [retry, 'queued'],
+      [sibling, 'completed'],
+      [downstream, 'queued'],
+      [blocked, 'queued'],
+      [blocker, 'failed'],
+    ]),
+    initialOutputs: new Map([
+      [upstream, ref('upstream-text')],
+      [sibling, ref('sibling-text')],
+    ]),
+    async execute(nodeId, inputs) {
+      started.push(nodeId)
+      inputsSeen.push(inputs.map((item) => item.sha256))
+      return { ref: ref(nodeId), tokenIn: 1, tokenOut: 1 }
+    },
+    onRunning() {},
+    onCompleted() {},
+    onFailed() {},
+  })
+  assert.deepEqual(started, [retry, downstream])
+  assert.deepEqual(inputsSeen[0], [ref('upstream-text').sha256])
+  assert.equal(started.includes(upstream), false)
+  assert.equal(started.includes(sibling), false)
+  assert.equal(started.includes(blocker), false)
+  assert.equal(started.includes(blocked), false)
+})

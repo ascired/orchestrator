@@ -55,6 +55,15 @@ export type RunStore = {
   settle(runId: string): void
   settled(runId: string): boolean
   onSettled(runId: string, listener: () => void): () => void
+  reopen(runId: string): void
+  claimFailed(
+    runId: string,
+    executionId: string,
+  ):
+    | { result: 'claimed'; graphNodeId: string }
+    | { result: 'missing-run' }
+    | { result: 'missing-execution' }
+    | { result: 'not-failed' }
 }
 
 export function createRunStore(db: SqliteDatabase): RunStore {
@@ -113,6 +122,12 @@ export function createRunStore(db: SqliteDatabase): RunStore {
   )
   const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM record_entries WHERE run_id = ?')
   const updateStatus = db.prepare('UPDATE executions SET status = ? WHERE run_id = ? AND id = ?')
+  const claimFailedStatus = db.prepare(
+    'UPDATE executions SET status = ? WHERE run_id = ? AND id = ? AND status = ?',
+  )
+  const readExecution = db.prepare(
+    'SELECT graph_node_id AS graphNodeId FROM executions WHERE run_id = ? AND id = ?',
+  )
   const countRuns = db.prepare('SELECT COUNT(*) AS n FROM runs')
   const readRun = db.prepare('SELECT snapshot FROM runs WHERE id = ?')
   const readRecords = db.prepare(
@@ -257,6 +272,17 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       return () => {
         run.done.delete(listener)
       }
+    },
+    reopen(runId) {
+      ensure(runId).settled = false
+    },
+    claimFailed(runId, executionId) {
+      if (readRun.get(runId) === undefined) return { result: 'missing-run' }
+      const row = readExecution.get(runId, executionId) as { graphNodeId: string } | undefined
+      if (!row) return { result: 'missing-execution' }
+      const changed = claimFailedStatus.run('queued', runId, executionId, 'failed')
+      if (changed.changes !== 1) return { result: 'not-failed' }
+      return { result: 'claimed', graphNodeId: row.graphNodeId }
     },
   }
 }

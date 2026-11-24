@@ -13,6 +13,8 @@ import {
   openGraphPath,
   openRunPath,
   openRunResultSchema,
+  retryExecutionResultSchema,
+  retryRunPath,
   runEventsPath,
   startRunResultSchema,
   statusEventSchema,
@@ -67,6 +69,7 @@ export type GraphClient = {
   setOpenRouterCredential(secret: string): Promise<CredentialPresence>
   clearOpenRouterCredential(): Promise<CredentialPresence>
   startRun(input: StartRunBody): Promise<{ runId: string }>
+  retryExecution(runId: string, executionId: string): Promise<{ runId: string; executionId: string }>
   openRun(runId: string): Promise<OpenRunResult>
   subscribeRun(runId: string, onStatus: (event: StatusEvent) => void): () => void
 }
@@ -225,6 +228,18 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)
       const parsed = startRunResultSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      return parsed.data
+    },
+    async retryExecution(runId, executionId) {
+      const response = await fetchImpl(`${baseUrl}${retryRunPath(runId)}`, {
+        method: graphCommands.retryExecution.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ executionId }),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = retryExecutionResultSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
       return parsed.data
     },

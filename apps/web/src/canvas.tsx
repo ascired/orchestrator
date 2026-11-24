@@ -170,6 +170,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const starting = useRef(false)
   const stopRun = useRef<(() => void) | null>(null)
   const activeRunId = useRef<string | null>(null)
+  const pendingRetries = useRef(new Set<string>())
   const artifactRequest = useRef(0)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
@@ -332,6 +333,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         stopRun.current?.()
         activeRunId.current = started.runId
         artifactRequest.current += 1
+        pendingRetries.current.clear()
         setNodeRuns({})
         setOpened(null)
         stopRun.current = client.subscribeRun(started.runId, (event) => {
@@ -357,6 +359,7 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   function applyStatus(event: StatusEvent) {
     if (event.runId !== activeRunId.current) return
+    if (event.status !== 'failed') pendingRetries.current.delete(event.executionId)
     setNodeRuns((current) => ({
       ...current,
       [event.executionId]: {
@@ -368,6 +371,24 @@ export function Canvas({ client }: { client: GraphClient }) {
         artifact: event.artifacts.length === 1 ? event.artifacts[0] : null,
       },
     }))
+  }
+
+  async function admitRetry(executionId: string) {
+    const runId = activeRunId.current
+    if (!runId || pendingRetries.current.has(executionId)) return
+    pendingRetries.current.add(executionId)
+    try {
+      await client.retryExecution(runId, executionId)
+      setNotice(null)
+      if (activeRunId.current !== runId) return
+      stopRun.current?.()
+      stopRun.current = client.subscribeRun(runId, (event) => {
+        applyStatus(event)
+      })
+    } catch (error) {
+      pendingRetries.current.delete(executionId)
+      setNotice(noticeFrom(error))
+    }
   }
 
   async function openArtifact(executionId: string) {
@@ -1412,6 +1433,20 @@ export function Canvas({ client }: { client: GraphClient }) {
                     onClick={() => void openArtifact(run.executionId)}
                   >
                     {run.artifact.sha256}
+                  </button>
+                ) : null}
+                {run.status === 'failed' ? (
+                  <button
+                    type="button"
+                    className="execution-retry"
+                    onClick={() => void admitRetry(run.executionId)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitRetry(run.executionId)
+                    }}
+                  >
+                    Run this Node again
                   </button>
                 ) : null}
               </li>
