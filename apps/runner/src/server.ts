@@ -24,6 +24,7 @@ import {
   type TextRoute,
 } from '@orchestrator/core'
 import { register as registerGamePack, runGameIcon, runGamePortrait, runGameText } from '@orchestrator/pack-game'
+import { runGeometry } from './geometry.ts'
 import {
   aggregateExecutionStatus,
   artifactRefSchema,
@@ -114,10 +115,12 @@ export function createApp(options: {
   runs?: RunStore
   cache?: CacheStore
   fetchImpl?: typeof fetch
+  workerBaseUrl?: string
 }): Hono {
   if (options.origin === '*' || options.origin.trim() === '') {
     throw new Error('The runner allows one origin.')
   }
+  const workerBaseUrl = options.workerBaseUrl ?? ''
 
   const launchTails = new Map<string, Promise<void>>()
   const enqueueLaunch = (runId: string, runs: RunStore, work: () => Promise<void>) => {
@@ -474,6 +477,7 @@ export function createApp(options: {
         cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
+        workerBaseUrl,
       }),
     )
     return c.json(startRunResultSchema.parse({ runId }))
@@ -517,6 +521,7 @@ export function createApp(options: {
         cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
+        workerBaseUrl,
       }),
     )
     return c.json(
@@ -720,6 +725,7 @@ export function createApp(options: {
         cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
+        workerBaseUrl,
       }),
     )
     return c.json(editAndRerunResultSchema.parse({ runId, executionId: target.id }))
@@ -787,6 +793,7 @@ export function createApp(options: {
         cache: options.cache,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
+        workerBaseUrl,
       }),
     )
     return c.json(raiseTheBoundResultSchema.parse({ runId, executionId: critic.id }))
@@ -858,6 +865,7 @@ export async function start(
       tierRoutes: createTierRouteStore(db),
       runs: createRunStore(db),
       cache: createCacheStore(db),
+      workerBaseUrl: config.workerBaseUrl,
     })
     server = serve({
       fetch: app.fetch,
@@ -945,6 +953,16 @@ function configSatisfies(schema: Record<string, unknown>, config: Record<string,
 
 function propertySatisfies(schema: Record<string, unknown>, value: unknown): boolean {
   if (schema.type === 'string' && typeof value !== 'string') return false
+  if (schema.type === 'string' && typeof value === 'string' && typeof schema.pattern === 'string') {
+    let pattern: RegExp
+    try {
+      pattern = new RegExp(schema.pattern)
+    } catch {
+      return false
+    }
+    if (!pattern.test(value)) return false
+  }
+  if (schema.type === 'boolean' && typeof value !== 'boolean') return false
   if (schema.type === 'integer' && !integerFits(schema, value)) return false
   if (schema.type === 'array' && !arrayFits(schema, value)) return false
   if (schema.type === 'object' && (!isPlainObject(value) || !configSatisfies(schema, value))) return false
@@ -1095,6 +1113,7 @@ function launchTextRun(input: {
   cache?: CacheStore
   registry: Registry
   fetchImpl: typeof fetch
+  workerBaseUrl: string
 }): Promise<void> {
   const snapshot = storedSnapshot(input.runs.snapshot(input.runId))
   if (!snapshot) {
@@ -1362,6 +1381,55 @@ function launchTextRun(input: {
           throw error
         }
       }
+      if (execution.typeId === 'game.pixel') {
+        const pixelKey = cacheKey({
+          typeId: execution.typeId,
+          config: execution.config,
+          inputSha256s,
+          bibleVersionId: '',
+          exemplarSha256s: [],
+          binding: '',
+        })
+        if (input.cache && !shouldSkipLookup(nodeId)) {
+          const hit = input.cache.get(pixelKey)
+          const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
+          if (stored) {
+            try {
+              input.blobs.read(stored.sha256)
+              cacheHits.add(nodeId)
+              return { ref: stored, tokenIn: null, tokenOut: null }
+            } catch {
+              // Missing blob: treat as a miss and run live.
+            }
+          }
+        }
+        const inputRef = inputs[0]
+        if (!inputRef) throw new Error('The geometry input is missing.')
+        const sha256 = await runGeometry({
+          config: execution.config,
+          inputRef: inputRef.sha256,
+          readBytes(hash) {
+            const read = input.blobs.read(hash)
+            return { bytes: read.bytes, mediaType: read.mediaType }
+          },
+          writeBytes(bytes) {
+            return input.blobs.writeBytes(bytes)
+          },
+          baseUrl: input.workerBaseUrl,
+          fetchImpl: input.fetchImpl,
+        })
+        const stored = input.blobs.read(sha256)
+        return {
+          ref: {
+            sha256,
+            mediaType: pngMediaType,
+            byteLength: stored.bytes.length,
+            meta: { ...execution.meta },
+          },
+          tokenIn: null,
+          tokenOut: null,
+        }
+      }
       if (imageOutput(execution.typeId, input.registry)) {
         const stored = input.blobs.writeBytes(testPng)
         return {
@@ -1471,15 +1539,16 @@ function launchTextRun(input: {
       if (!execution) return
       latestRef.set(nodeId, outcome.ref)
       const isPackImage = execution.typeId === 'game.icon' || execution.typeId === 'game.portrait'
-      if (input.cache && (isPackImage || !imageOutput(execution.typeId, input.registry))) {
+      const isPixel = execution.typeId === 'game.pixel'
+      if (input.cache && (isPackImage || isPixel || !imageOutput(execution.typeId, input.registry))) {
         input.cache.put(
           cacheKey({
             typeId: execution.typeId,
             config: execution.config,
             inputSha256s: inputHashesByNode.get(nodeId) ?? [],
-            bibleVersionId,
-            exemplarSha256s: isPackImage ? pngExemplars : textExemplars,
-            binding: isPackImage ? imageBinding : textBinding,
+            bibleVersionId: isPixel ? '' : bibleVersionId,
+            exemplarSha256s: isPixel ? [] : isPackImage ? pngExemplars : textExemplars,
+            binding: isPixel ? '' : isPackImage ? imageBinding : textBinding,
           }),
           { kind: 'generator', refs: [outcome.ref] },
         )

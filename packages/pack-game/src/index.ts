@@ -1,4 +1,5 @@
 import {
+  geometrySettingsSchema,
   pngMediaType,
   textMediaType,
   type ArtifactRef,
@@ -118,6 +119,16 @@ export function register(registrar: TypeRegistrar): void {
     ],
     targetMediaType: null,
     split: splitPortrait,
+  })
+
+  registrar.register({
+    typeId: 'game.pixel',
+    configSchema: geometrySettingsSchema as unknown as Record<string, unknown>,
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: true },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
   })
 }
 

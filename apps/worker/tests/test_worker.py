@@ -1,0 +1,169 @@
+import io
+import json
+import socket
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from worker.app import GEOMETRY_SETTINGS_SCHEMA, app
+
+client = TestClient(app)
+
+
+def _png(image: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _solid(width: int, height: int, color: tuple[int, ...], mode: str = "RGBA") -> Image.Image:
+    return Image.new(mode, (width, height), color)
+
+
+def _paint(image: Image.Image, box: tuple[int, int, int, int], color: tuple[int, ...]) -> None:
+    overlay = Image.new(image.mode, (box[2] - box[0], box[3] - box[1]), color)
+    image.paste(overlay, (box[0], box[1]))
+
+
+def _post(image: Image.Image, ops: list[dict]) -> bytes:
+    response = client.post(
+        "/run",
+        files={"source": ("source.png", _png(image), "image/png")},
+        data={"ops": json.dumps(ops)},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("image/png")
+    return response.content
+
+
+def _open(body: bytes) -> Image.Image:
+    image = Image.open(io.BytesIO(body))
+    image.load()
+    return image
+
+
+def test_schema_copy_matches_the_geometry_contract():
+    assert GEOMETRY_SETTINGS_SCHEMA["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert list(GEOMETRY_SETTINGS_SCHEMA["properties"]) == [
+        "remove-background",
+        "crop",
+        "center",
+        "resize",
+        "palette",
+        "pixel-grid",
+        "atlas",
+    ]
+
+
+def test_the_same_source_and_ops_are_byte_identical_and_open_no_socket():
+    image = _solid(4, 4, (255, 255, 255), "RGB")
+    _paint(image, (1, 1, 3, 3), (200, 10, 10))
+    ops = [
+        {"op": "remove-background"},
+        {"op": "crop", "x": 0, "y": 0, "width": 4, "height": 4},
+        {"op": "center", "width": 6, "height": 6},
+        {"op": "resize", "width": 4, "height": 4},
+        {"op": "palette", "colors": ["#000000", "#ff0000", "#ffffff"]},
+        {"op": "pixel-grid", "cellSize": 2},
+        {"op": "atlas", "columns": 2, "cellWidth": 2, "cellHeight": 2},
+    ]
+
+    original = socket.socket.connect
+
+    def refuse(self, address, *args, **kwargs):
+        host = address[0] if isinstance(address, tuple) else address
+        if host in {"127.0.0.1", "::1", "localhost"}:
+            return original(self, address, *args, **kwargs)
+        raise AssertionError(f"outbound socket {host}")
+
+    socket.socket.connect = refuse
+    try:
+        first = _post(image, ops)
+        second = _post(image, ops)
+    finally:
+        socket.socket.connect = original
+    assert first == second
+
+
+def test_each_op_has_its_geometry():
+    source = _solid(4, 4, (0, 0, 255, 255))
+    _paint(source, (1, 1, 3, 3), (255, 0, 0, 255))
+    cropped = _open(_post(source, [{"op": "crop", "x": 1, "y": 1, "width": 2, "height": 2}]))
+    assert cropped.size == (2, 2)
+    assert list(cropped.getdata()) == [(255, 0, 0, 255)] * 4
+
+    resized = _open(_post(cropped, [{"op": "resize", "width": 4, "height": 2}]))
+    assert resized.size == (4, 2)
+    assert resized.getpixel((0, 0))[:3] == (255, 0, 0)
+
+    centered = _open(_post(source.crop((0, 0, 2, 2)), [{"op": "center", "width": 4, "height": 4}]))
+    assert centered.size == (4, 4)
+    assert centered.getpixel((0, 0))[3] == 0
+    assert centered.getpixel((1, 1)) == source.getpixel((0, 0))
+    assert centered.getpixel((2, 2)) == source.getpixel((1, 1))
+
+    rgb = _solid(4, 4, (255, 255, 255), "RGB")
+    _paint(rgb, (1, 1, 3, 3), (180, 0, 0))
+    removed = _open(_post(rgb, [{"op": "remove-background"}]))
+    assert removed.mode == "RGBA"
+    assert removed.getpixel((0, 0))[3] == 0
+    assert removed.getpixel((1, 1))[3] == 255
+
+    mixed = _solid(2, 2, (255, 0, 0, 255))
+    mixed.putpixel((1, 0), (0, 0, 255, 255))
+    mixed.putpixel((0, 1), (0, 0, 0, 0))
+    paletted = _open(_post(mixed, [{"op": "palette", "colors": ["#000000", "#ffffff"]}]))
+    assert paletted.getpixel((0, 0))[:3] in {(0, 0, 0), (255, 255, 255)}
+    assert paletted.getpixel((1, 0))[:3] in {(0, 0, 0), (255, 255, 255)}
+    assert paletted.getpixel((0, 1))[3] == 0
+
+    grid = _solid(3, 3, (10, 20, 30, 255))
+    gridded = _open(_post(grid, [{"op": "pixel-grid", "cellSize": 2}]))
+    assert gridded.size == (4, 4)
+    assert gridded.size[0] % 2 == 0 and gridded.size[1] % 2 == 0
+    cell = [gridded.getpixel((x, y)) for y in range(2) for x in range(2)]
+    assert cell == [cell[0]] * 4
+
+    strip = _solid(4, 2, (0, 255, 0, 255))
+    _paint(strip, (2, 0, 4, 2), (0, 0, 255, 255))
+    packed = _open(_post(strip, [{"op": "atlas", "columns": 1, "cellWidth": 2, "cellHeight": 2}]))
+    assert packed.size == (2, 4)
+    assert packed.size[1] % 2 == 0
+
+
+def test_ops_run_in_received_order():
+    image = _solid(4, 2, (255, 0, 0, 255))
+    body = _post(
+        image,
+        [
+            {"op": "resize", "width": 8, "height": 4},
+            {"op": "crop", "x": 0, "y": 0, "width": 2, "height": 2},
+        ],
+    )
+    assert _open(body).size == (2, 2)
+
+
+def test_invalid_ops_and_bad_dimensions_are_rejected():
+    image = _png(_solid(2, 2, (1, 2, 3, 255)))
+    cases = [
+        "{",
+        json.dumps({"resize": {"width": 1, "height": 1}}),
+        json.dumps([{"op": "resize", "width": 1.5, "height": 2}]),
+        json.dumps([{"op": "palette", "colors": ["#FF00AA"]}]),
+        json.dumps([{"op": "crop", "x": 0, "y": 0, "width": 0, "height": 1}]),
+        json.dumps([{"op": "nope"}]),
+        json.dumps([{"op": "resize", "width": 1, "height": 1, "extra": 1}]),
+    ]
+    for ops in cases:
+        response = client.post(
+            "/run",
+            files={"source": ("source.png", image, "image/png")},
+            data={"ops": ops},
+        )
+        assert response.status_code == 400, ops
+    response = client.post(
+        "/run",
+        files={"source": ("source.png", b"not-a-png", "image/png")},
+        data={"ops": json.dumps([{"op": "resize", "width": 1, "height": 1}])},
+    )
+    assert response.status_code == 400

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -76,22 +76,38 @@ test('workerBaseUrl comes from ORCHESTRATOR_WORKER_BASE_URL and defaults blank',
   )
 })
 
-test('game.pixel stays unregistered and the worker does not listen', () => {
-  const listed = loadPacks().list().map((entry) => entry.typeId)
-  assert.equal(listed.includes('game.pixel'), false)
-  assert.deepEqual(listed, ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait'])
+test('game.pixel is registered and the worker is the Python geometry app', () => {
+  const listed = loadPacks().list()
+  assert.deepEqual(
+    listed.map((entry) => entry.typeId),
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel'],
+  )
+  const pixel = listed.find((entry) => entry.typeId === 'game.pixel')
+  assert.ok(pixel)
+  assert.equal(pixel.targetMediaType, null)
+  assert.equal(pixel.split, undefined)
+  assert.deepEqual(pixel.configSchema, geometrySettingsSchema)
+  assert.deepEqual(pixel.ports, [
+    { id: 'image', direction: 'in', mediaType: 'image', required: true },
+    { id: 'image', direction: 'out', mediaType: 'image', required: true },
+  ])
 
   const workerRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'worker')
-  const workerFiles = listFiles(workerRoot)
-  assert.ok(workerFiles.includes('package.json'))
-  assert.ok(workerFiles.includes('pyproject.toml'))
-  const sources = workerFiles.filter((path) => path.endsWith('.py') || path.endsWith('.ts'))
-  assert.deepEqual(sources, [])
+  assert.equal(existsSync(join(workerRoot, 'src', 'worker', 'app.py')), true)
+  assert.equal(existsSync(join(workerRoot, 'tests', 'test_worker.py')), true)
   const packageJson = JSON.parse(readFileSync(join(workerRoot, 'package.json'), 'utf8')) as {
     scripts?: Record<string, string>
+    dependencies?: Record<string, string>
   }
   assert.equal(packageJson.scripts, undefined)
-  assert.equal(existsSync(join(workerRoot, 'src')), false)
+  assert.equal(packageJson.dependencies, undefined)
+  const pyproject = readFileSync(join(workerRoot, 'pyproject.toml'), 'utf8')
+  assert.match(pyproject, /fastapi==0\.164\.0/)
+  assert.match(pyproject, /rembg==2\.0\.87/)
+  const appSource = readFileSync(join(workerRoot, 'src', 'worker', 'app.py'), 'utf8')
+  assert.equal(appSource.includes('hashlib'), false)
+  assert.equal(appSource.includes('engineering-record'), false)
+  assert.equal(appSource.includes('sqlite'), false)
 })
 
 test('empty ops return the input ref with no blob write and no fetch', async () => {
@@ -416,19 +432,4 @@ test('injected fetch stub answers /run without hashing or calling back', async (
 
 function pngBytes(suffix: string): Buffer {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(suffix)])
-}
-
-function listFiles(root: string): string[] {
-  const entries = readdirSync(root, { withFileTypes: true })
-  const files: string[] = []
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      for (const nested of listFiles(join(root, entry.name))) {
-        files.push(join(entry.name, nested))
-      }
-    } else {
-      files.push(entry.name)
-    }
-  }
-  return files.sort()
 }

@@ -122,6 +122,8 @@ type SchemaField =
   | { key: string; title: string; kind: 'integer' }
   | { key: string; title: string; kind: 'checklist' }
   | { key: string; title: string; kind: 'string-array' }
+  | { key: string; title: string; kind: 'boolean' }
+  | { key: string; title: string; kind: 'integer-object'; properties: { key: string; title: string }[] }
 type ChecklistItem = { itemId: string; text: string }
 type ArmedPort = { nodeId: string; portId: string }
 
@@ -1507,7 +1509,53 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (!selectedId) return
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
     if (!node) return
-    commitConfig(selectedId, { ...node.config, [key]: items })
+    const schema = types.find((entry) => entry.typeId === node.typeId)?.configSchema
+    const required = Array.isArray(schema?.required) ? schema.required : []
+    const next = { ...node.config }
+    if (items.length === 0 && !required.includes(key)) delete next[key]
+    else next[key] = items
+    commitConfig(selectedId, next)
+  }
+
+  function writeBoolean(key: string, checked: boolean) {
+    const apply = (config: Record<string, unknown>) => {
+      const next = { ...config }
+      if (checked) next[key] = true
+      else delete next[key]
+      return next
+    }
+    if (gateDraft) {
+      setGateDraft({ ...gateDraft, targetConfig: apply(gateDraft.targetConfig) })
+      return
+    }
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    commitConfig(selectedId, apply(node.config))
+  }
+
+  function writeIntegerProperty(key: string, property: string, text: string, properties: readonly string[]) {
+    if (text !== '' && text !== '0' && !/^-?(?:0|[1-9]\d*)$/.test(text)) {
+      setEditGeneration((generation) => generation + 1)
+      return
+    }
+    const apply = (config: Record<string, unknown>) => {
+      const current = isRecord(config[key]) ? { ...config[key] } : {}
+      if (text === '') delete current[property]
+      else current[property] = Number(text)
+      const next = { ...config }
+      if (properties.some((name) => Object.hasOwn(current, name))) next[key] = current
+      else delete next[key]
+      return next
+    }
+    if (gateDraft) {
+      setGateDraft({ ...gateDraft, targetConfig: apply(gateDraft.targetConfig) })
+      return
+    }
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    commitConfig(selectedId, apply(node.config))
   }
 
   const message = listOpen ? listMessage(listPhase, graphs.length) : null
@@ -2685,6 +2733,52 @@ export function Canvas({ client }: { client: GraphClient }) {
                       </div>
                     )
                   }
+                  if (field.kind === 'boolean') {
+                    return (
+                      <label className="field-label" key={field.key}>
+                        {field.title}
+                        <input
+                          className="field-control"
+                          type="checkbox"
+                          aria-label={field.title}
+                          checked={stored === true}
+                          onChange={(event) => {
+                            writeBoolean(field.key, event.target.checked)
+                          }}
+                        />
+                      </label>
+                    )
+                  }
+                  if (field.kind === 'integer-object') {
+                    const record = isRecord(stored) ? stored : {}
+                    return (
+                      <div className="field-label" key={field.key}>
+                        {field.title}
+                        {field.properties.map((property) => {
+                          const current = record[property.key]
+                          return (
+                            <label className="field-label" key={property.key}>
+                              {property.title}
+                              <input
+                                className="field-control"
+                                aria-label={`${field.title} ${property.title}`}
+                                value={typeof current === 'number' ? String(current) : ''}
+                                onChange={(event) => {
+                                  writeIntegerProperty(
+                                    field.key,
+                                    property.key,
+                                    event.target.value,
+                                    field.properties.map((item) => item.key),
+                                  )
+                                }}
+                                onKeyDown={onFieldKeyDown}
+                              />
+                            </label>
+                          )
+                        })}
+                      </div>
+                    )
+                  }
                   if (field.kind === 'integer') {
                     const boundValue = typeof stored === 'number' ? String(stored) : ''
                     return (
@@ -3327,6 +3421,21 @@ function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[
       fields.push({ key, title, kind: 'enum', options })
       continue
     }
+    if (value.type === 'boolean') {
+      fields.push({ key, title, kind: 'boolean' })
+      continue
+    }
+    if (value.type === 'object' && isRecord(value.properties)) {
+      const properties = Object.entries(value.properties).flatMap(([propertyKey, property]) => {
+        if (!isRecord(property) || property.type !== 'integer') return []
+        const propertyTitle = typeof property.title === 'string' ? property.title : propertyKey
+        return [{ key: propertyKey, title: propertyTitle }]
+      })
+      if (properties.length > 0 && properties.length === Object.keys(value.properties).length) {
+        fields.push({ key, title, kind: 'integer-object', properties })
+      }
+      continue
+    }
     if (value.type === 'string') fields.push({ key, title, kind: 'string' })
     else if (value.type === 'integer') fields.push({ key, title, kind: 'integer' })
     else if (value.type === 'array') {
@@ -3347,10 +3456,22 @@ function stringEnum(value: unknown): string[] | null {
 
 function defaultConfig(schema: Record<string, unknown>): Record<string, unknown> {
   const config: Record<string, unknown> = {}
+  const required = new Set(
+    Array.isArray(schema.required) ? schema.required.filter((key): key is string => typeof key === 'string') : [],
+  )
   for (const field of schemaFields(schema)) {
+    const omitUntilSet =
+      !required.has(field.key) &&
+      (field.kind === 'boolean' || field.kind === 'integer-object' || field.kind === 'string-array')
+    if (omitUntilSet) continue
     if (field.kind === 'enum') config[field.key] = field.options[0]
     else if (field.kind === 'string') config[field.key] = ''
-    else if (field.kind === 'checklist' || field.kind === 'string-array') config[field.key] = []
+    else if (field.kind === 'boolean') config[field.key] = false
+    else if (field.kind === 'integer-object') {
+      const value: Record<string, number> = {}
+      for (const property of field.properties) value[property.key] = 0
+      config[field.key] = value
+    } else if (field.kind === 'checklist' || field.kind === 'string-array') config[field.key] = []
   }
   return config
 }

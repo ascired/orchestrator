@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
+  geometrySettingsSchema,
   pngMediaType,
   textMediaType,
   type ArtifactRef,
@@ -12,7 +13,7 @@ import { register, runGameIcon, runGamePortrait, runGameText } from './index.ts'
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
-test('register adds game.text, game.icon, and game.portrait', () => {
+test('register adds game.text, game.icon, game.portrait, and game.pixel', () => {
   const seen: {
     typeId: string
     targetMediaType: 'text' | 'image' | null
@@ -28,7 +29,7 @@ test('register adds game.text, game.icon, and game.portrait', () => {
       seen.push(definition)
     },
   })
-  assert.equal(seen.length, 3)
+  assert.equal(seen.length, 4)
   const entry = seen[0]
   assert.ok(entry)
   assert.equal(entry.typeId, 'game.text')
@@ -109,6 +110,17 @@ test('register adds game.text, game.icon, and game.portrait', () => {
     { config: { character: 'Kai', emotions: ['calm'] }, meta: { character: 'Kai', emotion: 'calm' } },
     { config: { character: 'Kai', emotions: ['angry'] }, meta: { character: 'Kai', emotion: 'angry' } },
   ])
+
+  const pixel = seen[3]
+  assert.ok(pixel)
+  assert.equal(pixel.typeId, 'game.pixel')
+  assert.equal(pixel.targetMediaType, null)
+  assert.equal(pixel.split, undefined)
+  assert.deepEqual(pixel.ports, [
+    { id: 'image', direction: 'in', mediaType: 'image', required: true },
+    { id: 'image', direction: 'out', mediaType: 'image', required: true },
+  ])
+  assert.deepEqual(pixel.configSchema, geometrySettingsSchema)
 })
 
 const inputSha = 'a'.repeat(64)

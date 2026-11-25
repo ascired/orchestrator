@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { errorCodes, pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry, type StatusEvent } from '@orchestrator/contracts'
+import { errorCodes, geometrySettingsSchema, pngMediaType, textMediaType, type BibleVersion, type ExemplarRef, type GraphDocument, type GraphSummary, type NodeTypeEntry, type StatusEvent } from '@orchestrator/contracts'
 import { GraphRequestError, type GraphClient } from './api.ts'
 
 GlobalRegistrator.register({ url: 'http://127.0.0.1:5173/' })
@@ -5630,5 +5630,88 @@ test('grouped portrait gate omits Accept when waiting for approval child fails c
   assert.equal(child.querySelector('.artifact-read')?.textContent, 'Checksum did not match.')
   const buttons = [...child.querySelectorAll<HTMLButtonElement>('.decision-cluster button')].map((btn) => btn.textContent)
   assert.deepEqual(buttons, ['Reject'])
+  await view.cleanup()
+})
+
+test('a game.pixel inspector renders geometry fields and a new node saves empty ops', async () => {
+  const pixelType: NodeTypeEntry = {
+    typeId: 'game.pixel',
+    configSchema: geometrySettingsSchema as unknown as NodeTypeEntry['configSchema'],
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: true },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const saves: { nodes: { typeId: string; config: Record<string, unknown> }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: body.nodes,
+        edges: body.edges,
+      }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [pixelType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('game.pixel')
+  const labels = [...document.querySelectorAll('.inspector .field-control')].map((item) => item.getAttribute('aria-label'))
+  assert.deepEqual(labels, [
+    'remove-background',
+    'crop x',
+    'crop y',
+    'crop width',
+    'crop height',
+    'center width',
+    'center height',
+    'resize width',
+    'resize height',
+    'pixel-grid cellSize',
+    'atlas columns',
+    'atlas cellWidth',
+    'atlas cellHeight',
+  ])
+  assert.equal((document.querySelector('.inspector')?.textContent ?? '').includes('palette'), true)
+  const checkbox = document.querySelector('.inspector input[type="checkbox"]')
+  assert.ok(checkbox instanceof HTMLInputElement)
+  assert.equal(checkbox.checked, false)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves[0]?.nodes[0]?.config, {})
+  await act(async () => {
+    checkbox.click()
+  })
+  for (const [label, value] of [
+    ['crop x', '1'],
+    ['crop y', '2'],
+    ['crop width', '3'],
+    ['crop height', '4'],
+  ] as const) {
+    const field = document.querySelector(`.inspector input[aria-label="${label}"]`)
+    assert.ok(field instanceof HTMLInputElement)
+    await act(async () => {
+      setInputValue(field, value)
+    })
+  }
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves[1]?.nodes[0]?.config, {
+    'remove-background': true,
+    crop: { x: 1, y: 2, width: 3, height: 4 },
+  })
+  assert.equal(Object.hasOwn(saves[1]?.nodes[0]?.config ?? {}, 'palette'), false)
   await view.cleanup()
 })
