@@ -86,6 +86,7 @@ type CardData = {
   typeId: string
   name: string
   instruction: string
+  emotions: string[]
   ports: PortView[]
   status: ExecutionStatus
   delta: string | null
@@ -102,6 +103,7 @@ type SchemaField =
   | { key: string; title: string; kind: 'string' }
   | { key: string; title: string; kind: 'integer' }
   | { key: string; title: string; kind: 'checklist' }
+  | { key: string; title: string; kind: 'string-array' }
 type ChecklistItem = { itemId: string; text: string }
 type ArmedPort = { nodeId: string; portId: string }
 
@@ -150,6 +152,13 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
       <p className="node-type">{data.typeId}</p>
       <p className="node-name">{data.name}</p>
       <p className="node-instruction">{data.instruction}</p>
+      {data.emotions.length > 0 ? (
+        <ul className="node-emotions">
+          {data.emotions.map((emotion, index) => (
+            <li key={`${index}-${emotion}`}>{emotion}</li>
+          ))}
+        </ul>
+      ) : null}
       <div className="node-live" aria-live={data.status === 'failed' ? 'assertive' : 'polite'}>
         <p className="node-status" data-status={data.status}>
           {data.status}
@@ -439,11 +448,12 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   useEffect(() => {
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
-    if (node?.typeId !== 'game.text' && node?.typeId !== 'game.icon') {
+    const imageOutput = node ? isImageOutputNode(types, node.typeId) : false
+    if (node?.typeId !== 'game.text' && !imageOutput) {
       setPreviews([])
       return
     }
-    const wantedMediaType = node.typeId === 'game.icon' ? pngMediaType : textMediaType
+    const wantedMediaType = imageOutput ? pngMediaType : textMediaType
     const ids = chosen.filter((sha256) =>
       exemplars.some((item) => item.sha256 === sha256 && item.mediaType === wantedMediaType),
     )
@@ -489,7 +499,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => {
       cancelled = true
     }
-  }, [client, selectedId, chosen, exemplars])
+  }, [client, selectedId, chosen, exemplars, types])
 
   useEffect(() => {
     if (!focusFields.current) return
@@ -1471,6 +1481,17 @@ export function Canvas({ client }: { client: GraphClient }) {
     commitConfig(selectedId, { ...node.config, checklist: items })
   }
 
+  function writeStringArray(key: string, items: string[]) {
+    if (gateDraft) {
+      setGateDraft({ ...gateDraft, targetConfig: { ...gateDraft.targetConfig, [key]: items } })
+      return
+    }
+    if (!selectedId) return
+    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+    if (!node) return
+    commitConfig(selectedId, { ...node.config, [key]: items })
+  }
+
   const message = listOpen ? listMessage(listPhase, graphs.length) : null
   const priorRunsMessage = priorRunsOpen
     ? listMessage(priorRunsPhase, priorRuns.length, 'No prior Runs.')
@@ -1482,6 +1503,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       : null
   const typeIds = types.map((entry) => entry.typeId)
   const selected = document.nodes.find((node) => node.id === selectedId) ?? null
+  const selectedIsImageOutput = selected !== null && isImageOutputNode(types, selected.typeId)
   const runsByNode = new Map<string, NodeRun[]>()
   for (const run of Object.values(nodeRuns)) {
     const runs = runsByNode.get(run.graphNodeId)
@@ -2515,6 +2537,53 @@ export function Canvas({ client }: { client: GraphClient }) {
                     )
                   }
                   if (editingGate) return null
+                  if (field.kind === 'string-array') {
+                    const items = Array.isArray(stored)
+                      ? stored.filter((entry): entry is string => typeof entry === 'string')
+                      : []
+                    return (
+                      <div className="field-label" key={field.key}>
+                        {field.title}
+                        {items.map((item, index) => (
+                          <div className="checklist-row" key={index}>
+                            <input
+                              className="field-control"
+                              aria-label={field.title}
+                              value={item}
+                              onChange={(event) => {
+                                writeStringArray(
+                                  field.key,
+                                  items.map((row, rowIndex) => (rowIndex === index ? event.target.value : row)),
+                                )
+                              }}
+                              onKeyDown={onFieldKeyDown}
+                            />
+                            <button
+                              type="button"
+                              className="checklist-remove"
+                              onClick={() => {
+                                writeStringArray(
+                                  field.key,
+                                  items.filter((_, rowIndex) => rowIndex !== index),
+                                )
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          className="checklist-add"
+                          onClick={() => {
+                            writeStringArray(field.key, [...items, ''])
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )
+                  }
                   return (
                     <label className="field-label" key={field.key}>
                       {field.title}
@@ -2651,7 +2720,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         </div>
                       </div>
                     </div>
-                    {selected?.typeId === 'game.icon' && previews.length > 0 ? (
+                    {selectedIsImageOutput && previews.length > 0 ? (
                       <div className="image-compare-exemplars">
                         {previews.map((preview) =>
                           preview.mediaType === pngMediaType ? (
@@ -2698,7 +2767,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                     </p>
                   ) : null,
                 )
-              : selected?.typeId === 'game.icon' && (!opened || opened.refused || opened.mediaType !== 'image')
+              : selectedIsImageOutput && (!opened || opened.refused || opened.mediaType !== 'image')
                 ? previews.map((preview) =>
                     preview.mediaType === pngMediaType ? (
                       preview.url ? (
@@ -2916,7 +2985,13 @@ function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[
     }
     if (value.type === 'string') fields.push({ key, title, kind: 'string' })
     else if (value.type === 'integer') fields.push({ key, title, kind: 'integer' })
-    else if (value.type === 'array') fields.push({ key, title, kind: 'checklist' })
+    else if (value.type === 'array') {
+      if (isRecord(value.items) && value.items.type === 'string') {
+        fields.push({ key, title, kind: 'string-array' })
+      } else {
+        fields.push({ key, title, kind: 'checklist' })
+      }
+    }
   }
   return fields
 }
@@ -2931,9 +3006,15 @@ function defaultConfig(schema: Record<string, unknown>): Record<string, unknown>
   for (const field of schemaFields(schema)) {
     if (field.kind === 'enum') config[field.key] = field.options[0]
     else if (field.kind === 'string') config[field.key] = ''
-    else if (field.kind === 'checklist') config[field.key] = []
+    else if (field.kind === 'checklist' || field.kind === 'string-array') config[field.key] = []
   }
   return config
+}
+
+function isImageOutputNode(types: readonly NodeTypeEntry[], typeId: string): boolean {
+  return types.some(
+    (entry) => entry.typeId === typeId && entry.ports.some((port) => port.direction === 'out' && port.mediaType === 'image'),
+  )
 }
 
 function runsFor(nodeRuns: Record<string, NodeRun>, graphNodeId: string): NodeRun[] {
@@ -2969,6 +3050,7 @@ function cardNode(
       typeId: node.typeId,
       name: nodeName(node.config, node.id),
       instruction: instructionText(schema, node.config),
+      emotions: emotionList(schema, node.config),
       ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
         id: port.id,
         direction: port.direction,
@@ -2991,6 +3073,8 @@ function sameCardData(a: CardData, b: CardData): boolean {
     a.typeId !== b.typeId ||
     a.name !== b.name ||
     a.instruction !== b.instruction ||
+    a.emotions.length !== b.emotions.length ||
+    !a.emotions.every((item, index) => item === b.emotions[index]) ||
     a.status !== b.status ||
     a.delta !== b.delta ||
     a.tokenIn !== b.tokenIn ||
@@ -3057,6 +3141,14 @@ function instructionText(schema: Record<string, unknown> | undefined, config: Re
   if (!field) return ''
   const value = config[field.key]
   return typeof value === 'string' ? value : ''
+}
+
+function emotionList(schema: Record<string, unknown> | undefined, config: Record<string, unknown>): string[] {
+  const field = schemaFields(schema).find((item) => item.kind === 'string-array' && item.key === 'emotions')
+  if (!field) return []
+  const value = config[field.key]
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
 }
 
 function checklistItems(value: unknown): ChecklistItem[] {

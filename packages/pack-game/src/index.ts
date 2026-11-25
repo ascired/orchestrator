@@ -26,6 +26,41 @@ export type TypeRegistrar = {
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
+const portraitSchema = {
+  $schema: schemaDialect,
+  type: 'object',
+  additionalProperties: false,
+  required: ['character', 'emotions'],
+  properties: {
+    character: {
+      type: 'string',
+      minLength: 1,
+      title: 'Character',
+    },
+    emotions: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'string',
+        minLength: 1,
+      },
+      title: 'Emotions',
+    },
+  },
+}
+
+function splitPortrait(config: Record<string, unknown>): {
+  config: Record<string, unknown>
+  meta: Record<string, string>
+}[] {
+  const character = typeof config.character === 'string' ? config.character : ''
+  const emotions = Array.isArray(config.emotions) ? config.emotions : []
+  return emotions.map((emotion) => ({
+    config: { character, emotions: [emotion] },
+    meta: { character, emotion: typeof emotion === 'string' ? emotion : '' },
+  }))
+}
+
 export function register(registrar: TypeRegistrar): void {
   registrar.register({
     typeId: 'game.text',
@@ -73,6 +108,17 @@ export function register(registrar: TypeRegistrar): void {
     ],
     targetMediaType: null,
   })
+
+  registrar.register({
+    typeId: 'game.portrait',
+    configSchema: portraitSchema,
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+    split: splitPortrait,
+  })
 }
 
 const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
@@ -108,9 +154,12 @@ function isKind(value: unknown): value is (typeof textKinds)[number] {
   return textKinds.some((kind) => kind === value)
 }
 
-export async function runGameIcon(context: ExecutionContext): Promise<ArtifactRef> {
-  const instruction = typeof context.config.instruction === 'string' ? context.config.instruction : ''
-  const parts: GatewayPart[] = [{ text: instruction }]
+async function runImageGateway(
+  context: ExecutionContext,
+  textParts: readonly string[],
+  extraMeta: Record<string, string> = {},
+): Promise<ArtifactRef> {
+  const parts: GatewayPart[] = textParts.map((text) => ({ text }))
   if (context.bible) parts.push({ sha256: context.bible.sha256 })
   for (const exemplar of context.exemplars) parts.push({ sha256: exemplar.sha256 })
   for (const input of context.inputs) parts.push({ sha256: input.sha256 })
@@ -126,7 +175,22 @@ export async function runGameIcon(context: ExecutionContext): Promise<ArtifactRe
     mediaType: pngMediaType,
     byteLength: result.byteLength,
     meta: {
+      ...extraMeta,
       canonChecked: context.bible ? 'yes' : 'no',
     },
   }
+}
+
+export async function runGameIcon(context: ExecutionContext): Promise<ArtifactRef> {
+  const instruction = typeof context.config.instruction === 'string' ? context.config.instruction : ''
+  return runImageGateway(context, [instruction])
+}
+
+export async function runGamePortrait(context: ExecutionContext): Promise<ArtifactRef> {
+  const character = typeof context.config.character === 'string' ? context.config.character : ''
+  const emotion =
+    Array.isArray(context.config.emotions) && typeof context.config.emotions[0] === 'string'
+      ? context.config.emotions[0]
+      : ''
+  return runImageGateway(context, [character, emotion], { character, emotion })
 }

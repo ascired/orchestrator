@@ -23,7 +23,7 @@ import {
   type TextOutcome,
   type TextRoute,
 } from '@orchestrator/core'
-import { register as registerGamePack, runGameIcon, runGameText } from '@orchestrator/pack-game'
+import { register as registerGamePack, runGameIcon, runGamePortrait, runGameText } from '@orchestrator/pack-game'
 import {
   aggregateExecutionStatus,
   artifactRefSchema,
@@ -1267,7 +1267,7 @@ function launchTextRun(input: {
       cacheHits.delete(nodeId)
       const inputSha256s = inputs.map((item) => item.sha256)
       inputHashesByNode.set(nodeId, inputSha256s)
-      if (execution.typeId === 'game.icon') {
+      if (execution.typeId === 'game.icon' || execution.typeId === 'game.portrait') {
         const iconKey = cacheKey({
           typeId: execution.typeId,
           config: execution.config,
@@ -1314,9 +1314,10 @@ function launchTextRun(input: {
         })
         const missList = misses.get(nodeId) ?? []
         misses.delete(nodeId)
+        const runPackImage = execution.typeId === 'game.portrait' ? runGamePortrait : runGameIcon
         try {
           const ref = await runImageLimited(() =>
-            runGameIcon({
+            runPackImage({
               config: execution.config,
               inputs,
               bible: bibleSha256 === null ? null : { sha256: bibleSha256 },
@@ -1469,15 +1470,16 @@ function launchTextRun(input: {
       const execution = executionById.get(nodeId)
       if (!execution) return
       latestRef.set(nodeId, outcome.ref)
-      if (input.cache && (execution.typeId === 'game.icon' || !imageOutput(execution.typeId, input.registry))) {
+      const isPackImage = execution.typeId === 'game.icon' || execution.typeId === 'game.portrait'
+      if (input.cache && (isPackImage || !imageOutput(execution.typeId, input.registry))) {
         input.cache.put(
           cacheKey({
             typeId: execution.typeId,
             config: execution.config,
             inputSha256s: inputHashesByNode.get(nodeId) ?? [],
             bibleVersionId,
-            exemplarSha256s: execution.typeId === 'game.icon' ? pngExemplars : textExemplars,
-            binding: execution.typeId === 'game.icon' ? imageBinding : textBinding,
+            exemplarSha256s: isPackImage ? pngExemplars : textExemplars,
+            binding: isPackImage ? imageBinding : textBinding,
           }),
           { kind: 'generator', refs: [outcome.ref] },
         )
@@ -2031,7 +2033,7 @@ function recoveredOutput(
     return null
   }
   const canonChecked = bibleSha256 === null ? 'no' : 'yes'
-  if (execution.typeId === 'game.icon' && read.mediaType === pngMediaType) {
+  if ((execution.typeId === 'game.icon' || execution.typeId === 'game.portrait') && read.mediaType === pngMediaType) {
     const parsed = artifactRefSchema.safeParse({
       sha256: hash,
       mediaType: pngMediaType,

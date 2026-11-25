@@ -922,6 +922,7 @@ test('a label change keeps the measured box and the drag position', () => {
     typeId: 'fixture.sample',
     name: 'node-a',
     instruction: '',
+    emotions: [],
     ports: [],
     status: 'idle' as const,
     delta: null,
@@ -4881,5 +4882,158 @@ test('game.icon shows png style exemplars, media-type image compare, and refuses
   assert.match(css, /\.image-native-size\s*\{[^}]*font-family:\s*"IBM Plex Mono"[^}]*font-size:\s*13px[^}]*font-weight:\s*400/s)
   assert.match(css, /\.image-zoom-button\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/s)
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+  await view.cleanup()
+})
+
+test('game.portrait edits emotions, renders emotion list, shows style exemplars, and opens child image compare', async () => {
+  const pngBytes = Uint8Array.from(
+    Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    ),
+  )
+  const pngDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', pngBytes))
+  const pngSha = [...pngDigest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const portraitType: NodeTypeEntry = {
+    typeId: 'game.portrait',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['character', 'emotions'],
+      properties: {
+        character: { type: 'string', minLength: 1, title: 'Character' },
+        emotions: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, title: 'Emotions' },
+      },
+    },
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const graphId = '00000000-0000-4000-8000-0000000000fa'
+  const savedDocs: GraphDocument[] = []
+  let placedNodeId = ''
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [portraitType]
+    },
+    async listExemplars() {
+      return [{ sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length }]
+    },
+    async readBlob(sha256) {
+      if (sha256 === pngSha) return pngBytes
+      throw new Error('missing')
+    },
+    async save(document) {
+      const next = { ...document, id: graphId, name: document.name || 'Portraits' }
+      savedDocs[0] = next
+      return next
+    },
+    async list() {
+      return savedDocs[0] ? [{ id: graphId, name: savedDocs[0].name }] : []
+    },
+    async open() {
+      if (!savedDocs[0]) throw new Error('missing')
+      return savedDocs[0]
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000fb' }
+    },
+    subscribeRun(_runId, onEvent) {
+      onEvent({
+        runId: '00000000-0000-4000-8000-0000000000fb',
+        executionId: `${placedNodeId}.0`,
+        graphNodeId: placedNodeId,
+        status: 'completed',
+        delta: null,
+        artifacts: [
+          { sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length, meta: { character: 'Kai', emotion: 'calm', canonChecked: 'yes' } },
+        ],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId: '00000000-0000-4000-8000-0000000000fb',
+        executionId: `${placedNodeId}.1`,
+        graphNodeId: placedNodeId,
+        status: 'completed',
+        delta: null,
+        artifacts: [
+          { sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length, meta: { character: 'Kai', emotion: 'angry', canonChecked: 'yes' } },
+        ],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      return () => {}
+    },
+  })
+
+  await act(async () => {
+    document.querySelector<HTMLLIElement>('.node-type-ids li')?.click()
+  })
+  await act(async () => {
+    button('Place').click()
+  })
+  placedNodeId = savedDocs[0]?.nodes[0]?.id ?? document.querySelector<HTMLElement>('.react-flow__node')?.dataset.id ?? ''
+  await act(async () => {
+    document.querySelector<HTMLElement>('.react-flow__node')?.click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.exemplar-choose')?.click()
+  })
+  await act(async () => {
+    const charInput = document.querySelector<HTMLTextAreaElement>('.inspector textarea.field-control')
+    if (charInput) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(charInput, 'Kai')
+      charInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+  })
+  for (const emotion of ['calm', 'temp', 'angry']) {
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.checklist-add')?.click()
+    })
+    await act(async () => {
+      const inputs = [...document.querySelectorAll<HTMLInputElement>('input.field-control[aria-label="Emotions"]')]
+      const target = inputs.at(-1)
+      if (target) {
+        setInputValue(target, emotion)
+      }
+    })
+  }
+  await act(async () => {
+    const removeButtons = [...document.querySelectorAll<HTMLButtonElement>('.inspector .checklist-remove')]
+    removeButtons[1]?.click()
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.ok(savedDocs[0])
+  assert.deepEqual(savedDocs[0].nodes[0]?.config, { character: 'Kai', emotions: ['calm', 'angry'] })
+  placedNodeId = savedDocs[0].nodes[0]?.id ?? ''
+
+  const nodeEmotions = [...document.querySelectorAll('.react-flow__node .node-emotions li')].map((el) => el.textContent)
+  assert.deepEqual(nodeEmotions, ['calm', 'angry'])
+  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 1)
+
+  await act(async () => {
+    button('Start').click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-execution-id="${placedNodeId}.1"] .execution-artifact`)?.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.ok(document.querySelector('.image-compare-stage[data-media-type="image"]'))
+  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 1)
+
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(
+    css,
+    /\.node-emotions\s*\{[^}]*font-family:\s*"IBM Plex Sans"[^}]*font-size:\s*12px[^}]*font-weight:\s*600[^}]*line-height:\s*1\.3[^}]*letter-spacing:\s*0\.04em/s,
+  )
   await view.cleanup()
 })

@@ -8,24 +8,27 @@ import {
   type ExecutionContext,
   type GatewayRequest,
 } from '@orchestrator/contracts'
-import { register, runGameIcon, runGameText } from './index.ts'
+import { register, runGameIcon, runGamePortrait, runGameText } from './index.ts'
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
-test('register adds game.text and game.icon', () => {
+test('register adds game.text, game.icon, and game.portrait', () => {
   const seen: {
     typeId: string
     targetMediaType: 'text' | 'image' | null
     ports: { id: string; direction: string; mediaType: string; required: boolean }[]
     configSchema: Record<string, unknown>
-    split?: unknown
+    split?: (config: Record<string, unknown>) => {
+      config: Record<string, unknown>
+      meta: Record<string, string>
+    }[]
   }[] = []
   register({
     register(definition) {
       seen.push(definition)
     },
   })
-  assert.equal(seen.length, 2)
+  assert.equal(seen.length, 3)
   const entry = seen[0]
   assert.ok(entry)
   assert.equal(entry.typeId, 'game.text')
@@ -71,6 +74,41 @@ test('register adds game.text and game.icon', () => {
       title: 'Instruction',
     },
   })
+
+  const portrait = seen[2]
+  assert.ok(portrait)
+  assert.equal(portrait.typeId, 'game.portrait')
+  assert.equal(portrait.targetMediaType, null)
+  assert.equal(typeof portrait.split, 'function')
+  assert.deepEqual(portrait.ports, [
+    { id: 'image', direction: 'in', mediaType: 'image', required: false },
+    { id: 'image', direction: 'out', mediaType: 'image', required: true },
+  ])
+  assert.equal(portrait.configSchema.$schema, schemaDialect)
+  assert.equal(portrait.configSchema.type, 'object')
+  assert.equal(portrait.configSchema.additionalProperties, false)
+  assert.deepEqual(portrait.configSchema.required, ['character', 'emotions'])
+  assert.deepEqual(portrait.configSchema.properties, {
+    character: {
+      type: 'string',
+      minLength: 1,
+      title: 'Character',
+    },
+    emotions: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'string',
+        minLength: 1,
+      },
+      title: 'Emotions',
+    },
+  })
+  assert.deepEqual(portrait.split?.({ character: 'Kai', emotions: ['angry', 'calm', 'angry'] }), [
+    { config: { character: 'Kai', emotions: ['angry'] }, meta: { character: 'Kai', emotion: 'angry' } },
+    { config: { character: 'Kai', emotions: ['calm'] }, meta: { character: 'Kai', emotion: 'calm' } },
+    { config: { character: 'Kai', emotions: ['angry'] }, meta: { character: 'Kai', emotion: 'angry' } },
+  ])
 })
 
 const inputSha = 'a'.repeat(64)
@@ -245,4 +283,62 @@ test('runGameIcon sends instruction, bible, png exemplars, then input, and retur
   })
   assert.deepEqual(noBibleSeen?.parts, [{ text: 'Coin icon' }])
   assert.deepEqual(noBibleRef.meta, { canonChecked: 'no' })
+})
+
+test('runGamePortrait sends character, emotion, bible, png exemplars, input, and misses, and returns image/png ref', async () => {
+  let seen: GatewayRequest | undefined
+  const ref = await runGamePortrait({
+    config: { character: 'Kai', emotions: ['angry'] },
+    inputs: [{ sha256: inputSha, mediaType: pngMediaType, byteLength: 8, meta: { canonChecked: 'yes' } }],
+    bible: { sha256: bibleSha },
+    exemplars: [{ sha256: exemplarSha }],
+    misses: [{ itemId: 'item-1', reason: 'wrong expression' }],
+    readBlob() {
+      throw new Error('read should not run')
+    },
+    async callGateway(request) {
+      seen = request
+      return { sha256: outputSha, byteLength: 67 }
+    },
+  })
+  assert.deepEqual(seen, {
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [exemplarSha],
+    parts: [
+      { text: 'Kai' },
+      { text: 'angry' },
+      { sha256: bibleSha },
+      { sha256: exemplarSha },
+      { sha256: inputSha },
+      { text: 'item-1\nwrong expression' },
+    ],
+  })
+  for (const part of seen?.parts ?? []) {
+    assert.equal(Object.hasOwn(part, 'text') && Object.hasOwn(part, 'sha256'), false)
+  }
+  assert.deepEqual(ref, {
+    sha256: outputSha,
+    mediaType: pngMediaType,
+    byteLength: 67,
+    meta: { character: 'Kai', emotion: 'angry', canonChecked: 'yes' },
+  })
+
+  let noBibleSeen: GatewayRequest | undefined
+  const noBibleRef = await runGamePortrait({
+    config: { character: 'Kai', emotions: ['calm'] },
+    inputs: [],
+    bible: null,
+    exemplars: [],
+    misses: [],
+    readBlob() {
+      throw new Error('read should not run')
+    },
+    async callGateway(request) {
+      noBibleSeen = request
+      return { sha256: outputSha, byteLength: 67 }
+    },
+  })
+  assert.deepEqual(noBibleSeen?.parts, [{ text: 'Kai' }, { text: 'calm' }])
+  assert.deepEqual(noBibleRef.meta, { character: 'Kai', emotion: 'calm', canonChecked: 'no' })
 })

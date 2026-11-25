@@ -323,7 +323,7 @@ test('the runner lists the critics and then game.text', () => {
   const listed = loadPacks().list()
   assert.deepEqual(
     listed.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait'],
   )
   assert.equal(listed[0]?.targetMediaType, 'text')
   assert.equal(listed[1]?.targetMediaType, 'image')
@@ -341,10 +341,13 @@ test('an empty pack beside the kernel and the game pack lists the critics then g
   const response = await app.request('/node-types')
   assert.equal(response.status, 200)
   const body = (await response.json()) as { nodeTypes: NodeTypeDefinition[] }
-  assert.deepEqual(body.nodeTypes, registry.list())
+  assert.deepEqual(
+    body.nodeTypes,
+    registry.list().map(({ split: _split, ...rest }) => rest),
+  )
   assert.deepEqual(
     body.nodeTypes.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait'],
   )
   const gameText = body.nodeTypes.find((entry) => entry.typeId === 'game.text')
   assert.equal(gameText?.targetMediaType, null)
@@ -382,7 +385,9 @@ test('one fixture type is listed with its four fields', async () => {
   const app = createApp({ store: createGraphStore(db), origin, registry })
   const response = await app.request('/node-types')
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { nodeTypes: [...loadPacks().list(), entry] })
+  assert.deepEqual(await response.json(), {
+    nodeTypes: [...loadPacks().list().map(({ split: _split, ...rest }) => rest), entry],
+  })
 
   const sample = { ...node, typeId: 'fixture.sample' }
   const savedResponse = await post(app, { schemaVersion: 1, nodes: [sample], edges: [] })
@@ -498,12 +503,12 @@ test('a game.text config outside its schema is not written', async () => {
     ...saved,
     nodes: [
       { ...stored, config: { kind: 'outside', instruction: '' } },
-      { ...node, id: '00000000-0000-4000-8000-0000000000c3', typeId: 'game.portrait' },
+      { ...node, id: '00000000-0000-4000-8000-0000000000c3', typeId: 'game.pixel' },
     ],
   })
   assert.equal(mixed.status, 400)
   assert.deepEqual(await mixed.json(), {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.pixel' },
   })
   assert.equal(count(db), 1)
   const still = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
@@ -523,19 +528,19 @@ test('a game.text config outside its schema is not written', async () => {
   assert.equal(count(freshDb), 0)
 })
 
-test('game.portrait is unregistered on the composition and is not written', async () => {
+test('game.pixel is unregistered on the composition and is not written', async () => {
   const db = new Database(':memory:')
   const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
   const response = await post(app, {
     schemaVersion: 1,
-    nodes: [{ ...node, typeId: 'game.portrait' }],
+    nodes: [{ ...node, typeId: 'game.pixel' }],
     edges: [],
   })
   assert.equal(response.status, 400)
   const payload = await response.json()
   assert.equal(Array.isArray(payload), false)
   assert.deepEqual(payload, {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.pixel' },
   })
   assert.equal(count(db), 0)
 })
@@ -593,7 +598,7 @@ test('pack id core during load does not listen and names the type id', async () 
     assert.equal(running, undefined)
     assert.deepEqual(
       listed.map((entry) => entry.typeId),
-      ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
+      ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait'],
     )
     assert.equal(listed.some((entry) => entry.typeId === 'core.example'), false)
   } finally {
@@ -803,12 +808,12 @@ test('an unregistered type still wins over a bad edge, then an invalid config', 
   const { db, app } = runnerApp()
   const unregistered = await post(app, {
     schemaVersion: 1,
-    nodes: [{ ...gameTextNode(sourceId), typeId: 'game.portrait' }, gameTextNode(targetId, 40)],
+    nodes: [{ ...gameTextNode(sourceId), typeId: 'game.pixel' }, gameTextNode(targetId, 40)],
     edges: [edge],
   })
   assert.equal(unregistered.status, 400)
   assert.deepEqual(await unregistered.json(), {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.pixel' },
   })
   const invalid = await post(app, {
     schemaVersion: 1,
@@ -4911,7 +4916,8 @@ test('a split clone judges only its child, vision uses the vision tier, and retr
     )
     const png = (await (await postExemplar(vision.app, pngBytes('shot'))).json()) as ExemplarRef
     const types = (await (await vision.app.request('/node-types')).json()) as { nodeTypes: { typeId: string }[] }
-    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.portrait'), false)
+    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.pixel'), false)
+    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.portrait'), true)
     const saved = (await (
       await post(vision.app, {
         schemaVersion: 1,
@@ -6616,6 +6622,335 @@ test('game.icon retry with core.critic-vision forwards misses to the second imag
     ])
     const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
     assert.equal(opened.executions.find((item) => item.graphNodeId === criticId)?.status, 'waiting for approval')
+  } finally {
+    fixture.close()
+  }
+})
+
+test('game.portrait splits in authored order, publishes refs with meta, isolates sibling failures, and caches per child', async () => {
+  const portraitPng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  )
+  const imageRequests: { type: string; text?: string }[][] = []
+  let failAngry = false
+  const fixture = runFixture(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages: { content: { type: string; text?: string }[] }[]
+    }
+    const content = body.messages[0]?.content ?? []
+    imageRequests.push(content)
+    const emotion = content[1]?.text
+    if (failAngry && emotion === 'angry') {
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'not-an-image' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              images: [{ image_url: { url: `data:image/png;base64,${portraitPng.toString('base64')}` } }],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  try {
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'flux',
+    })
+    const portraitId = '00000000-0000-4000-8000-0000000000f7'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm', 'angry', 'calm'] },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+
+    // First run: 3 children in authored order (including duplicate 'calm')
+    const first = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(first.runId))
+    const firstEvents = fixture.runs.events(first.runId).filter((event) => event.graphNodeId === portraitId && event.status === 'completed')
+    assert.equal(firstEvents.length, 3)
+    assert.deepEqual(
+      firstEvents.map((event) => event.artifacts[0]?.meta),
+      [
+        { character: 'Kai', emotion: 'calm', canonChecked: 'no' },
+        { character: 'Kai', emotion: 'angry', canonChecked: 'no' },
+        { character: 'Kai', emotion: 'calm', canonChecked: 'no' },
+      ],
+    )
+    assert.equal(firstEvents.every((event) => event.artifacts[0]?.mediaType === pngMediaType), true)
+
+    // Rerun with same config: 'calm' and 'angry' hit cache
+    const callsBeforeRerun = imageRequests.length
+    const second = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(second.runId))
+    const secondRun = (await (await fixture.app.request(`/runs/${second.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      secondRun.executions.map((item) => item.status),
+      ['cached', 'cached', 'cached'],
+    )
+    assert.equal(imageRequests.length, callsBeforeRerun)
+    assert.equal(
+      secondRun.records.filter((record) => record.kind === 'cache-hit').every((record) => record.amount === '0'),
+      true,
+    )
+
+    // Sibling isolation: new character where 'angry' fails and 'calm' succeeds
+    failAngry = true
+    const isolated = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Mira', emotions: ['calm', 'angry'] },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const third = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: isolated.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(third.runId))
+    const thirdRun = (await (await fixture.app.request(`/runs/${third.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      thirdRun.executions.map((item) => item.status),
+      ['completed', 'failed'],
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('core.critic-vision clones per child for game.portrait without critic code changes', async () => {
+  const portraitPng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  )
+  let imageCalls = 0
+  let visionCalls = 0
+  const fixture = runFixture(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { model: string }
+    if (body.model === 'flux') {
+      imageCalls += 1
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [{ image_url: { url: `data:image/png;base64,${portraitPng.toString('base64')}` } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    visionCalls += 1
+    return chatResponse(JSON.stringify([{ itemId: 'item-1', result: 'met', reason: null }]))
+  })
+  try {
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'flux',
+    })
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'vision',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'vision-model',
+    })
+    const portraitId = '00000000-0000-4000-8000-0000000000f8'
+    const criticId = '00000000-0000-4000-8000-0000000000f9'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm', 'angry'] },
+          },
+          {
+            id: criticId,
+            typeId: 'core.critic-vision',
+            position: { x: 40, y: 0 },
+            config: { checklist: [{ itemId: 'item-1', text: 'Clear face' }], bound: 1, targetNodeId: portraitId },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    assert.equal(imageCalls, 2)
+    assert.equal(visionCalls, 2)
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    const critics = opened.executions.filter((item) => item.graphNodeId === criticId)
+    assert.equal(critics.length, 2)
+    assert.deepEqual(
+      critics.map((item) => item.status),
+      ['waiting for approval', 'waiting for approval'],
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('recoveredOutput forwards completed game.portrait ref with canonChecked yes on downstream retry', async () => {
+  const portraitPng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  )
+  const requests: { type: string; text?: string; image_url?: { url: string } }[][] = []
+  let failIcon = true
+  const fixture = runFixture(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      messages: { content: { type: string; text?: string; image_url?: { url: string } }[] }[]
+    }
+    const content = body.messages[0]?.content ?? []
+    requests.push(content)
+    if (failIcon && content[0]?.text === 'Frame') {
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'not-an-image' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              images: [{ image_url: { url: `data:image/png;base64,${portraitPng.toString('base64')}` } }],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  try {
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'flux',
+    })
+    const bible = (await (await postBible(fixture.app, { label: 'v1', text: 'Kai has silver hair.' })).json()) as {
+      id: string
+    }
+    const portraitId = '00000000-0000-4000-8000-0000000000fa'
+    const iconId = '00000000-0000-4000-8000-0000000000fb'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm'] },
+          },
+          {
+            id: iconId,
+            typeId: 'game.icon',
+            position: { x: 40, y: 0 },
+            config: { instruction: 'Frame' },
+          },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000000fc',
+            source: portraitId,
+            sourcePort: 'image',
+            target: iconId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: bible.id,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    const completedPortrait = fixture.runs
+      .events(started.runId)
+      .find((event) => event.graphNodeId === portraitId && event.status === 'completed')
+    assert.deepEqual(completedPortrait?.artifacts[0]?.meta, {
+      character: 'Kai',
+      emotion: 'calm',
+      canonChecked: 'yes',
+    })
+
+    failIcon = false
+    const retried = await postCommand(fixture.app, retryRunPath(started.runId), {
+      executionId: `${iconId}.0`,
+    })
+    assert.equal(retried.status, 200)
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    const retryIconRequest = requests.at(-1)
+    assert.ok(retryIconRequest)
+    assert.equal(retryIconRequest[0]?.text, 'Frame')
+    assert.equal(retryIconRequest.some((part) => part.type === 'image_url'), true)
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    assert.equal(opened.executions.find((item) => item.graphNodeId === iconId)?.status, 'completed')
   } finally {
     fixture.close()
   }

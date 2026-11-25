@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-19-2026 15:01
-last_updated: 11-25-2026 17:30
+last_updated: 11-25-2026 18:00
 project: orchestrator
 project_key: NOKEY
 tracking_system: file-system
@@ -56,7 +56,7 @@ development_status:
 
   epic-2: in-progress
   2-1-produce-one-icon-from-an-instruction: review
-  2-2-produce-one-portrait-per-named-emotion: backlog
+  2-2-produce-one-portrait-per-named-emotion: review
   2-3-judge-one-character-s-portraits-together: backlog
   2-4-apply-geometry-on-this-machine: backlog
   epic-2-retrospective: optional
