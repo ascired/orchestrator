@@ -1,24 +1,31 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { textMediaType, type ArtifactRef, type ExecutionContext, type GatewayRequest } from '@orchestrator/contracts'
-import { register, runGameText } from './index.ts'
+import {
+  pngMediaType,
+  textMediaType,
+  type ArtifactRef,
+  type ExecutionContext,
+  type GatewayRequest,
+} from '@orchestrator/contracts'
+import { register, runGameIcon, runGameText } from './index.ts'
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
-test('register adds game.text', () => {
+test('register adds game.text and game.icon', () => {
   const seen: {
     typeId: string
     targetMediaType: 'text' | 'image' | null
     ports: { id: string; direction: string; mediaType: string; required: boolean }[]
     configSchema: Record<string, unknown>
+    split?: unknown
   }[] = []
   register({
     register(definition) {
       seen.push(definition)
     },
   })
-  assert.equal(seen.length, 1)
+  assert.equal(seen.length, 2)
   const entry = seen[0]
   assert.ok(entry)
   assert.equal(entry.typeId, 'game.text')
@@ -39,6 +46,26 @@ test('register adds game.text', () => {
       enum: ['lore', 'dialogue', 'corporate-letter'],
       title: 'Kind',
     },
+    instruction: {
+      type: 'string',
+      title: 'Instruction',
+    },
+  })
+
+  const icon = seen[1]
+  assert.ok(icon)
+  assert.equal(icon.typeId, 'game.icon')
+  assert.equal(icon.targetMediaType, null)
+  assert.equal(icon.split, undefined)
+  assert.deepEqual(icon.ports, [
+    { id: 'image', direction: 'in', mediaType: 'image', required: false },
+    { id: 'image', direction: 'out', mediaType: 'image', required: true },
+  ])
+  assert.equal(icon.configSchema.$schema, schemaDialect)
+  assert.equal(icon.configSchema.type, 'object')
+  assert.equal(icon.configSchema.additionalProperties, false)
+  assert.deepEqual(icon.configSchema.required, ['instruction'])
+  assert.deepEqual(icon.configSchema.properties, {
     instruction: {
       type: 'string',
       title: 'Instruction',
@@ -167,4 +194,55 @@ test('a miss adds one text part and an empty list adds none', async () => {
 test('the pack does not import the kernel', () => {
   const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   assert.equal(source.includes('@orchestrator/core'), false)
+})
+
+test('runGameIcon sends instruction, bible, png exemplars, then input, and returns image/png ref', async () => {
+  let seen: GatewayRequest | undefined
+  const ref = await runGameIcon({
+    config: { instruction: 'Iron key icon' },
+    inputs: [{ sha256: inputSha, mediaType: pngMediaType, byteLength: 8, meta: { canonChecked: 'yes' } }],
+    bible: { sha256: bibleSha },
+    exemplars: [{ sha256: exemplarSha }],
+    misses: [],
+    readBlob() {
+      throw new Error('read should not run')
+    },
+    async callGateway(request) {
+      seen = request
+      return { sha256: outputSha, byteLength: 67 }
+    },
+  })
+  assert.deepEqual(seen, {
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [exemplarSha],
+    parts: [{ text: 'Iron key icon' }, { sha256: bibleSha }, { sha256: exemplarSha }, { sha256: inputSha }],
+  })
+  for (const part of seen?.parts ?? []) {
+    assert.equal(Object.hasOwn(part, 'text') && Object.hasOwn(part, 'sha256'), false)
+  }
+  assert.deepEqual(ref, {
+    sha256: outputSha,
+    mediaType: pngMediaType,
+    byteLength: 67,
+    meta: { canonChecked: 'yes' },
+  })
+
+  let noBibleSeen: GatewayRequest | undefined
+  const noBibleRef = await runGameIcon({
+    config: { instruction: 'Coin icon' },
+    inputs: [],
+    bible: null,
+    exemplars: [],
+    misses: [],
+    readBlob() {
+      throw new Error('read should not run')
+    },
+    async callGateway(request) {
+      noBibleSeen = request
+      return { sha256: outputSha, byteLength: 67 }
+    },
+  })
+  assert.deepEqual(noBibleSeen?.parts, [{ text: 'Coin icon' }])
+  assert.deepEqual(noBibleRef.meta, { canonChecked: 'no' })
 })

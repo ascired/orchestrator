@@ -14,6 +14,7 @@ import {
 import {
   aggregateExecutionStatus,
   errorCodes,
+  pngMediaType,
   refusedCriticTarget,
   refusedDataEdge,
   textMediaType,
@@ -43,7 +44,9 @@ const cardHeight = 64
 type Notice = { code: string; message: string }
 type TypePhase = 'unread' | 'ready' | 'failed'
 type BiblePhase = 'unread' | 'ready' | 'failed'
-type StylePreview = { sha256: string; text: string }
+type StylePreview =
+  | { sha256: string; mediaType: typeof textMediaType; text: string }
+  | { sha256: string; mediaType: typeof pngMediaType; url: string | null; error: string | null }
 type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
 type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string; model: string }
 type PortView = { id: string; direction: 'in' | 'out' }
@@ -60,7 +63,11 @@ type OpenArtifact = {
   executionId: string
   nodeId: string
   sha256: string
+  mediaType: 'text' | 'image'
   text: string
+  url: string | null
+  width: number
+  height: number
   refused: boolean
   canonChecked: 'yes' | 'no'
 }
@@ -218,6 +225,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
   const [chosen, setChosen] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
+  const [imageZoom, setImageZoom] = useState<number>(4)
   const [routesOpen, setRoutesOpen] = useState(false)
   const [routesPhase, setRoutesPhase] = useState<RoutesPhase>('unread')
   const [tierDrafts, setTierDrafts] = useState<Record<TierName, TierDraft>>(blankTierDrafts())
@@ -431,27 +439,48 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   useEffect(() => {
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
-    if (node?.typeId !== 'game.text') {
+    if (node?.typeId !== 'game.text' && node?.typeId !== 'game.icon') {
       setPreviews([])
       return
     }
+    const wantedMediaType = node.typeId === 'game.icon' ? pngMediaType : textMediaType
     const ids = chosen.filter((sha256) =>
-      exemplars.some((item) => item.sha256 === sha256 && item.mediaType === textMediaType),
+      exemplars.some((item) => item.sha256 === sha256 && item.mediaType === wantedMediaType),
     )
     if (ids.length === 0) {
       setPreviews([])
       return
     }
-    setPreviews((current) => current.filter((preview) => ids.includes(preview.sha256)))
+    setPreviews((current) =>
+      current.filter((preview) => preview.mediaType === wantedMediaType && ids.includes(preview.sha256)),
+    )
     let cancelled = false
     async function loadPreviews() {
       const next: StylePreview[] = []
       for (const sha256 of ids) {
         try {
           const bytes = await client.readBlob(sha256)
-          next.push({ sha256, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) })
+          if (wantedMediaType === pngMediaType) {
+            const hash = await digestHex(bytes)
+            const dims = pngDimensions(bytes)
+            if (hash !== sha256 || !dims) {
+              next.push({ sha256, mediaType: pngMediaType, url: null, error: 'Checksum did not match.' })
+            } else {
+              next.push({ sha256, mediaType: pngMediaType, url: pngDataUrl(bytes), error: null })
+            }
+          } else {
+            next.push({
+              sha256,
+              mediaType: textMediaType,
+              text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+            })
+          }
         } catch {
-          next.push({ sha256, text: 'Checksum did not match.' })
+          if (wantedMediaType === pngMediaType) {
+            next.push({ sha256, mediaType: pngMediaType, url: null, error: 'Checksum did not match.' })
+          } else {
+            next.push({ sha256, mediaType: textMediaType, text: 'Checksum did not match.' })
+          }
         }
       }
       if (!cancelled) setPreviews(next)
@@ -664,7 +693,8 @@ export function Canvas({ client }: { client: GraphClient }) {
       executionId,
       nodeId: run.graphNodeId,
       sha256: artifact.sha256,
-      canonChecked: artifact.mediaType === textMediaType ? artifact.meta.canonChecked : 'no',
+      mediaType: artifact.mediaType,
+      canonChecked: artifact.meta.canonChecked === 'yes' ? 'yes' : 'no',
     })
   }
 
@@ -672,33 +702,76 @@ export function Canvas({ client }: { client: GraphClient }) {
     executionId: string
     nodeId: string
     sha256: string
+    mediaType?: string
     canonChecked: 'yes' | 'no'
   }) {
     const request = ++artifactRequest.current
     if (input.nodeId !== selectedId) armed.current = null
     if (input.nodeId) setSelectedId(input.nodeId)
     setOpened(null)
-    const publish = (text: string, refused: boolean) => {
+    const publish = (patch: {
+      mediaType: 'text' | 'image'
+      text: string
+      url: string | null
+      width: number
+      height: number
+      refused: boolean
+    }) => {
       if (request !== artifactRequest.current) return
       setOpened({
         executionId: input.executionId,
         nodeId: input.nodeId,
         sha256: input.sha256,
-        text,
-        refused,
         canonChecked: input.canonChecked,
+        ...patch,
       })
     }
+    const publishRefused = () =>
+      publish({ mediaType: 'text', text: '', url: null, width: 0, height: 0, refused: true })
     try {
       const bytes = await client.readBlob(input.sha256)
       const hash = await digestHex(bytes)
       if (hash !== input.sha256) {
-        publish('', true)
+        publishRefused()
         return
       }
-      publish(new TextDecoder('utf-8', { fatal: true }).decode(bytes), false)
+      const dims = pngDimensions(bytes)
+      if (input.mediaType === pngMediaType) {
+        if (!dims) {
+          publishRefused()
+          return
+        }
+        publish({
+          mediaType: 'image',
+          text: '',
+          url: pngDataUrl(bytes),
+          width: dims.width,
+          height: dims.height,
+          refused: false,
+        })
+        return
+      }
+      if (dims && input.mediaType !== textMediaType) {
+        publish({
+          mediaType: 'image',
+          text: '',
+          url: pngDataUrl(bytes),
+          width: dims.width,
+          height: dims.height,
+          refused: false,
+        })
+        return
+      }
+      publish({
+        mediaType: 'text',
+        text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+        url: null,
+        width: 0,
+        height: 0,
+        refused: false,
+      })
     } catch {
-      publish('', true)
+      publishRefused()
     }
   }
 
@@ -2534,6 +2607,72 @@ export function Canvas({ client }: { client: GraphClient }) {
               <>
                 {opened.refused ? (
                   <p className="artifact-read">Checksum did not match.</p>
+                ) : opened.mediaType === 'image' ? (
+                  <div className="image-compare-stage" data-media-type="image">
+                    <div className="image-compare">
+                      <div className="image-compare-header">
+                        <span className="image-native-size">
+                          {opened.width} × {opened.height}
+                        </span>
+                        <div className="image-zoom-controls" role="group" aria-label="Magnification">
+                          {[2, 4, 8].map((factor) => (
+                            <button
+                              key={factor}
+                              type="button"
+                              className="image-zoom-button"
+                              aria-pressed={imageZoom === factor}
+                              onClick={() => setImageZoom(factor)}
+                            >
+                              {factor}x
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="image-compare-views">
+                        <div className="image-compare-pane">
+                          <span className="image-compare-label">Native</span>
+                          <img
+                            className="image-compare-native"
+                            src={opened.url ?? ''}
+                            width={opened.width}
+                            height={opened.height}
+                            alt="Generated image at native size"
+                          />
+                        </div>
+                        <div className="image-compare-pane">
+                          <span className="image-compare-label">Magnified ({imageZoom}x)</span>
+                          <img
+                            className="image-compare-magnified"
+                            src={opened.url ?? ''}
+                            width={opened.width * imageZoom}
+                            height={opened.height * imageZoom}
+                            alt={`Generated image magnified ${imageZoom}x`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    {selected?.typeId === 'game.icon' && previews.length > 0 ? (
+                      <div className="image-compare-exemplars">
+                        {previews.map((preview) =>
+                          preview.mediaType === pngMediaType ? (
+                            preview.url ? (
+                              <img
+                                key={preview.sha256}
+                                className="style-exemplar style-exemplar-image"
+                                aria-label="style exemplar"
+                                alt="style exemplar"
+                                src={preview.url}
+                              />
+                            ) : (
+                              <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                                {preview.error}
+                              </p>
+                            )
+                          ) : null,
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                 ) : (
                   <p className="artifact-text">{opened.text}</p>
                 )}
@@ -2552,12 +2691,32 @@ export function Canvas({ client }: { client: GraphClient }) {
               </>
             ) : null}
             {selected?.typeId === 'game.text'
-              ? previews.map((preview) => (
-                  <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                    {preview.text}
-                  </p>
-                ))
-              : null}
+              ? previews.map((preview) =>
+                  preview.mediaType === textMediaType ? (
+                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                      {preview.text}
+                    </p>
+                  ) : null,
+                )
+              : selected?.typeId === 'game.icon' && (!opened || opened.refused || opened.mediaType !== 'image')
+                ? previews.map((preview) =>
+                    preview.mediaType === pngMediaType ? (
+                      preview.url ? (
+                        <img
+                          key={preview.sha256}
+                          className="style-exemplar style-exemplar-image"
+                          aria-label="style exemplar"
+                          alt="style exemplar"
+                          src={preview.url}
+                        />
+                      ) : (
+                        <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                          {preview.error}
+                        </p>
+                      )
+                    ) : null,
+                  )
+                : null}
           </div>
           {/* Inspector footer — sticky decision buttons */}
           {(selectedWaitingApproval || selectedNeedsDecision || selectedIdleAfterReject) && gateDraft ? (
@@ -2956,6 +3115,27 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
   new Uint8Array(copy).set(bytes)
   const hashed = await crypto.subtle.digest('SHA-256', copy)
   return [...new Uint8Array(hashed)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+
+function pngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 24) return null
+  for (let index = 0; index < pngSignature.length; index += 1) {
+    if (bytes[index] !== pngSignature[index]) return null
+  }
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const width = view.getUint32(16, false)
+  const height = view.getUint32(20, false)
+  if (width === 0 || height === 0) return null
+  return { width, height }
+}
+
+function pngDataUrl(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return `data:image/png;base64,${btoa(binary)}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

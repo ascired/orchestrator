@@ -113,7 +113,11 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
       const bytes = readFileSync(file)
       if (digestOf(bytes) !== sha256) throw new BlobStoreError(errorCodes.checksumMismatch, checksumMismatch)
       const exemplar = readExemplar.get(sha256) as ExemplarRef | undefined
-      return { bytes, mediaType: exemplar?.mediaType ?? textMediaType }
+      const detected =
+        bytes.length >= pngSignature.length && bytes.subarray(0, pngSignature.length).equals(pngSignature)
+          ? pngMediaType
+          : textMediaType
+      return { bytes, mediaType: exemplar?.mediaType ?? detected }
     },
     delete(sha256) {
       if (!/^[0-9a-f]{64}$/.test(sha256)) return

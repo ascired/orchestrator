@@ -23,7 +23,7 @@ import {
   type TextOutcome,
   type TextRoute,
 } from '@orchestrator/core'
-import { register as registerGamePack, runGameText } from '@orchestrator/pack-game'
+import { register as registerGamePack, runGameIcon, runGameText } from '@orchestrator/pack-game'
 import {
   aggregateExecutionStatus,
   artifactRefSchema,
@@ -1106,12 +1106,17 @@ function launchTextRun(input: {
   }
   const executionById = new Map(snapshot.plan.executions.map((execution) => [execution.id, execution]))
   const textRoute = snapshot.routes.find((route) => route.tier === 'text') ?? null
+  const imageRoute = snapshot.routes.find((route) => route.tier === 'image') ?? null
   const visionRoute = snapshot.routes.find((route) => route.tier === 'vision') ?? null
   const route = gatewayRoute(textRoute)
+  const image = gatewayRoute(imageRoute)
   const vision = gatewayRoute(visionRoute)
   const textBinding = cacheBinding(textRoute)
+  const imageBinding = cacheBinding(imageRoute)
   const visionBinding = cacheBinding(visionRoute)
   const local = textRoute?.mode === 'local'
+  const imageLocal = imageRoute?.mode === 'local'
+  const runImageLimited = imageLocal ? createLimiter(imageRoute?.concurrency ?? 1) : <T>(fn: () => Promise<T>) => fn()
   const bibleVersionId = snapshot.bibleVersionId ?? ''
   const bibleSha256 =
     snapshot.bibleVersionId === null ? null : input.blobs.bible(snapshot.bibleVersionId)?.sha256 ?? null
@@ -1262,6 +1267,100 @@ function launchTextRun(input: {
       cacheHits.delete(nodeId)
       const inputSha256s = inputs.map((item) => item.sha256)
       inputHashesByNode.set(nodeId, inputSha256s)
+      if (execution.typeId === 'game.icon') {
+        const iconKey = cacheKey({
+          typeId: execution.typeId,
+          config: execution.config,
+          inputSha256s,
+          bibleVersionId,
+          exemplarSha256s: pngExemplars,
+          binding: imageBinding,
+        })
+        if (input.cache && !shouldSkipLookup(nodeId)) {
+          const hit = input.cache.get(iconKey)
+          const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
+          if (stored) {
+            try {
+              input.blobs.read(stored.sha256)
+              cacheHits.add(nodeId)
+              return { ref: stored, tokenIn: null, tokenOut: null }
+            } catch {
+              // Missing blob: treat as a miss and run live.
+            }
+          }
+        }
+        if (!image) throw new Error('The image route is unset.')
+        const executionId = execution.id
+        let tokenIn: number | null = null
+        let tokenOut: number | null = null
+        const gateway = createGateway({
+          fetch: input.fetchImpl,
+          readBlob(hash) {
+            try {
+              return input.blobs.read(hash).bytes
+            } catch {
+              return null
+            }
+          },
+          writeBlob(bytes) {
+            return input.blobs.writeBytes(bytes)
+          },
+          bibleSha256,
+          exemplarSha256s: textExemplars,
+          pngExemplarSha256s: pngExemplars,
+          route,
+          imageRoute: image,
+          credential: input.tierRoutes.readCredential(),
+        })
+        const missList = misses.get(nodeId) ?? []
+        misses.delete(nodeId)
+        try {
+          const ref = await runImageLimited(() =>
+            runGameIcon({
+              config: execution.config,
+              inputs,
+              bible: bibleSha256 === null ? null : { sha256: bibleSha256 },
+              exemplars: pngExemplars.map((sha256) => ({ sha256 })),
+              misses: missList,
+              readBlob(hash) {
+                return input.blobs.read(hash).bytes
+              },
+              async callGateway(request) {
+                const result = await gateway.call(request)
+                tokenIn = result.tokenIn
+                tokenOut = result.tokenOut
+                input.runs.append(input.runId, {
+                  kind: 'model-call',
+                  at: new Date().toISOString(),
+                  executionId,
+                  sha256s: [result.sha256],
+                  tier: 'image',
+                  mode: result.mode,
+                  amount: result.amount,
+                  currency: result.currency,
+                  tokenIn: result.tokenIn,
+                  tokenOut: result.tokenOut,
+                })
+                return { text: result.text, sha256: result.sha256, byteLength: result.byteLength }
+              },
+            }),
+          )
+          if (ref.mediaType !== pngMediaType) throw new Error('The model result is not an image.')
+          const published: ArtifactRef = {
+            sha256: ref.sha256,
+            mediaType: pngMediaType,
+            byteLength: ref.byteLength,
+            meta: {
+              ...execution.meta,
+              canonChecked: bibleSha256 === null ? 'no' : 'yes',
+            },
+          }
+          return { ref: published, tokenIn, tokenOut }
+        } catch (error) {
+          if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure()
+          throw error
+        }
+      }
       if (imageOutput(execution.typeId, input.registry)) {
         const stored = input.blobs.writeBytes(testPng)
         return {
@@ -1370,15 +1469,15 @@ function launchTextRun(input: {
       const execution = executionById.get(nodeId)
       if (!execution) return
       latestRef.set(nodeId, outcome.ref)
-      if (input.cache && !imageOutput(execution.typeId, input.registry)) {
+      if (input.cache && (execution.typeId === 'game.icon' || !imageOutput(execution.typeId, input.registry))) {
         input.cache.put(
           cacheKey({
             typeId: execution.typeId,
             config: execution.config,
             inputSha256s: inputHashesByNode.get(nodeId) ?? [],
             bibleVersionId,
-            exemplarSha256s: textExemplars,
-            binding: textBinding,
+            exemplarSha256s: execution.typeId === 'game.icon' ? pngExemplars : textExemplars,
+            binding: execution.typeId === 'game.icon' ? imageBinding : textBinding,
           }),
           { kind: 'generator', refs: [outcome.ref] },
         )
@@ -1714,7 +1813,7 @@ async function judgeTarget(options: {
     tokenIn: result.tokenIn,
     tokenOut: result.tokenOut,
   })
-  const rows = judgmentRows(result.text, checklistOf(critic.config))
+  const rows = typeof result.text === 'string' ? judgmentRows(result.text, checklistOf(critic.config)) : null
   if (!rows) {
     countedCritic(options, result.tokenIn, result.tokenOut)
     return
@@ -1931,6 +2030,19 @@ function recoveredOutput(
   } catch {
     return null
   }
+  const canonChecked = bibleSha256 === null ? 'no' : 'yes'
+  if (execution.typeId === 'game.icon' && read.mediaType === pngMediaType) {
+    const parsed = artifactRefSchema.safeParse({
+      sha256: hash,
+      mediaType: pngMediaType,
+      byteLength: read.bytes.length,
+      meta: {
+        ...execution.meta,
+        canonChecked,
+      },
+    })
+    return parsed.success ? parsed.data : null
+  }
   if (read.mediaType !== textMediaType) return null
   const kind = execution.config.kind
   if (!isTextKind(kind)) return null
@@ -1941,7 +2053,7 @@ function recoveredOutput(
     meta: {
       ...execution.meta,
       kind,
-      canonChecked: bibleSha256 === null ? 'no' : 'yes',
+      canonChecked,
     },
   })
   return parsed.success ? parsed.data : null
@@ -2029,6 +2141,25 @@ function storedSnapshot(value: unknown): {
     bibleVersionId: value.bibleVersionId as string | null,
     exemplarSha256s: value.exemplarSha256s as string[],
     routes: value.routes as TierRoute[],
+  }
+}
+
+function createLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let available = Math.max(1, limit)
+  const waiters: (() => void)[] = []
+  return async (fn) => {
+    if (available <= 0) {
+      await new Promise<void>((resolve) => waiters.push(resolve))
+    } else {
+      available -= 1
+    }
+    try {
+      return await fn()
+    } finally {
+      const next = waiters.shift()
+      if (next) next()
+      else available += 1
+    }
   }
 }
 

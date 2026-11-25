@@ -336,7 +336,7 @@ export const gatewayPartSchema = z.union([
 
 export const gatewayRequestSchema = z
   .object({
-    tier: z.enum(['text', 'vision']),
+    tier: z.enum(['text', 'vision', 'image']),
     bibleSha256: sha256Hex.nullable(),
     exemplarSha256s: z.array(sha256Hex),
     parts: z.array(gatewayPartSchema),
@@ -653,7 +653,7 @@ export type RaiseTheBoundResult = z.infer<typeof raiseTheBoundResultSchema>
 export type StatusEvent = z.infer<typeof statusEventSchema>
 
 export type GatewayText = {
-  text: string
+  text?: string | null
   sha256: string
   byteLength: number
 }

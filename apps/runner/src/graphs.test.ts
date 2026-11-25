@@ -323,7 +323,7 @@ test('the runner lists the critics and then game.text', () => {
   const listed = loadPacks().list()
   assert.deepEqual(
     listed.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
   )
   assert.equal(listed[0]?.targetMediaType, 'text')
   assert.equal(listed[1]?.targetMediaType, 'image')
@@ -344,7 +344,7 @@ test('an empty pack beside the kernel and the game pack lists the critics then g
   assert.deepEqual(body.nodeTypes, registry.list())
   assert.deepEqual(
     body.nodeTypes.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
   )
   const gameText = body.nodeTypes.find((entry) => entry.typeId === 'game.text')
   assert.equal(gameText?.targetMediaType, null)
@@ -498,12 +498,12 @@ test('a game.text config outside its schema is not written', async () => {
     ...saved,
     nodes: [
       { ...stored, config: { kind: 'outside', instruction: '' } },
-      { ...node, id: '00000000-0000-4000-8000-0000000000c3', typeId: 'game.icon' },
+      { ...node, id: '00000000-0000-4000-8000-0000000000c3', typeId: 'game.portrait' },
     ],
   })
   assert.equal(mixed.status, 400)
   assert.deepEqual(await mixed.json(), {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
   })
   assert.equal(count(db), 1)
   const still = (await (await app.request(`/graphs/${saved.id}`)).json()) as GraphDocument
@@ -523,19 +523,19 @@ test('a game.text config outside its schema is not written', async () => {
   assert.equal(count(freshDb), 0)
 })
 
-test('game.icon is unregistered on the composition and is not written', async () => {
+test('game.portrait is unregistered on the composition and is not written', async () => {
   const db = new Database(':memory:')
   const app = createApp({ store: createGraphStore(db), origin, registry: loadPacks() })
   const response = await post(app, {
     schemaVersion: 1,
-    nodes: [{ ...node, typeId: 'game.icon' }],
+    nodes: [{ ...node, typeId: 'game.portrait' }],
     edges: [],
   })
   assert.equal(response.status, 400)
   const payload = await response.json()
   assert.equal(Array.isArray(payload), false)
   assert.deepEqual(payload, {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
   })
   assert.equal(count(db), 0)
 })
@@ -593,7 +593,7 @@ test('pack id core during load does not listen and names the type id', async () 
     assert.equal(running, undefined)
     assert.deepEqual(
       listed.map((entry) => entry.typeId),
-      ['core.critic-text', 'core.critic-vision', 'game.text'],
+      ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'],
     )
     assert.equal(listed.some((entry) => entry.typeId === 'core.example'), false)
   } finally {
@@ -803,12 +803,12 @@ test('an unregistered type still wins over a bad edge, then an invalid config', 
   const { db, app } = runnerApp()
   const unregistered = await post(app, {
     schemaVersion: 1,
-    nodes: [{ ...gameTextNode(sourceId), typeId: 'game.icon' }, gameTextNode(targetId, 40)],
+    nodes: [{ ...gameTextNode(sourceId), typeId: 'game.portrait' }, gameTextNode(targetId, 40)],
     edges: [edge],
   })
   assert.equal(unregistered.status, 400)
   assert.deepEqual(await unregistered.json(), {
-    error: { code: 'type-unregistered', message: 'Type is not registered: game.icon' },
+    error: { code: 'type-unregistered', message: 'Type is not registered: game.portrait' },
   })
   const invalid = await post(app, {
     schemaVersion: 1,
@@ -4911,7 +4911,7 @@ test('a split clone judges only its child, vision uses the vision tier, and retr
     )
     const png = (await (await postExemplar(vision.app, pngBytes('shot'))).json()) as ExemplarRef
     const types = (await (await vision.app.request('/node-types')).json()) as { nodeTypes: { typeId: string }[] }
-    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.icon'), false)
+    assert.equal(types.nodeTypes.some((entry) => entry.typeId === 'game.portrait'), false)
     const saved = (await (
       await post(vision.app, {
         schemaVersion: 1,
@@ -6419,6 +6419,203 @@ test('delete artifact unlinks the blob, drops cache rows, and keeps records bibl
     assert.deepEqual(deleteArtifactResultSchema.parse(await again.json()), { ok: true })
     assert.equal(fixture.cache.get('again-key'), null)
     rmSync(exportDir, { recursive: true, force: true })
+  } finally {
+    fixture.close()
+  }
+})
+
+test('blobs.read detects pngMediaType for generated PNGs and game.icon executes, caches, and respects image concurrency', async () => {
+  const iconPng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  )
+  let activeCalls = 0
+  let maxConcurrent = 0
+  let totalCalls = 0
+  const fixture = runFixture(async () => {
+    totalCalls += 1
+    activeCalls += 1
+    maxConcurrent = Math.max(maxConcurrent, activeCalls)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    activeCalls -= 1
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              images: [{ image_url: { url: `data:image/png;base64,${iconPng.toString('base64')}` } }],
+            },
+          },
+        ],
+        usage: { prompt_tokens: 2, completion_tokens: 1, cost: 0 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  try {
+    const written = fixture.blobs.writeBytes(iconPng)
+    assert.equal(fixture.blobs.read(written.sha256).mediaType, pngMediaType)
+
+    await fixture.app.request(graphCommands.setTierRoute.path, {
+      method: graphCommands.setTierRoute.method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tier: 'image',
+        mode: 'local',
+        target: 'http://127.0.0.1:11434/v1',
+        concurrency: 1,
+        model: 'flux',
+      }),
+    })
+
+    const nodeA = '00000000-0000-4000-8000-0000000000e1'
+    const nodeB = '00000000-0000-4000-8000-0000000000e2'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: nodeA, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } },
+          { id: nodeB, typeId: 'game.icon', position: { x: 40, y: 0 }, config: { instruction: 'Sapphire' } },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+
+    const started = (await (
+      await fixture.app.request(graphCommands.startRun.path, {
+        method: graphCommands.startRun.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ graphId: saved.id, bibleVersionId: null, exemplarSha256s: [] }),
+      })
+    ).json()) as { runId: string }
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+      if (opened.executions.every((item) => item.status === 'completed')) break
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+
+    const firstRun = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      firstRun.executions.map((item) => item.status),
+      ['completed', 'completed'],
+    )
+    assert.equal(maxConcurrent, 1)
+    assert.equal(totalCalls, 2)
+    const modelCalls = firstRun.records.filter((record) => record.kind === 'model-call')
+    assert.equal(modelCalls.length, 2)
+    assert.equal(modelCalls[0]?.tier, 'image')
+    assert.equal(modelCalls[0]?.mode, 'local')
+    assert.equal(modelCalls[0]?.amount, '0')
+
+    const second = (await (
+      await fixture.app.request(graphCommands.startRun.path, {
+        method: graphCommands.startRun.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ graphId: saved.id, bibleVersionId: null, exemplarSha256s: [] }),
+      })
+    ).json()) as { runId: string }
+
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const opened = (await (await fixture.app.request(`/runs/${second.runId}`)).json()) as OpenRunResult
+      if (opened.executions.every((item) => item.status === 'cached')) break
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+
+    const secondRun = (await (await fixture.app.request(`/runs/${second.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      secondRun.executions.map((item) => item.status),
+      ['cached', 'cached'],
+    )
+    assert.equal(totalCalls, 2)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('game.icon retry with core.critic-vision forwards misses to the second image call', async () => {
+  const iconPng = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  )
+  const imageRequests: { model: string; content: { type: string; text?: string }[] }[] = []
+  let visionCalls = 0
+  const fixture = runFixture(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      model: string
+      messages: { content: { type: string; text?: string }[] }[]
+    }
+    if (body.model === 'flux') {
+      imageRequests.push({ model: body.model, content: body.messages[0]?.content ?? [] })
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [{ image_url: { url: `data:image/png;base64,${iconPng.toString('base64')}` } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    visionCalls += 1
+    const judgment =
+      visionCalls === 1
+        ? [{ itemId: 'item-1', result: 'missed', reason: 'too dark' }]
+        : [{ itemId: 'item-1', result: 'met', reason: null }]
+    return chatResponse(JSON.stringify(judgment))
+  })
+  try {
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'flux',
+    })
+    await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+      tier: 'vision',
+      mode: 'local',
+      target: 'http://127.0.0.1:11434/v1',
+      concurrency: 1,
+      model: 'vision-model',
+    })
+    const iconId = '00000000-0000-4000-8000-0000000000f5'
+    const criticId = '00000000-0000-4000-8000-0000000000f6'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Lantern' } },
+          {
+            id: criticId,
+            typeId: 'core.critic-vision',
+            position: { x: 40, y: 0 },
+            config: { checklist: [{ itemId: 'item-1', text: 'Bright' }], bound: 1, targetNodeId: iconId },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    assert.equal(imageRequests.length, 2)
+    assert.equal(visionCalls, 2)
+    assert.deepEqual(imageRequests[1]?.content, [
+      { type: 'text', text: 'Lantern' },
+      { type: 'text', text: 'item-1\ntoo dark' },
+    ])
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    assert.equal(opened.executions.find((item) => item.graphNodeId === criticId)?.status, 'waiting for approval')
   } finally {
     fixture.close()
   }

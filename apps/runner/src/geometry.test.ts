@@ -79,7 +79,7 @@ test('workerBaseUrl comes from ORCHESTRATOR_WORKER_BASE_URL and defaults blank',
 test('game.pixel stays unregistered and the worker does not listen', () => {
   const listed = loadPacks().list().map((entry) => entry.typeId)
   assert.equal(listed.includes('game.pixel'), false)
-  assert.deepEqual(listed, ['core.critic-text', 'core.critic-vision', 'game.text'])
+  assert.deepEqual(listed, ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon'])
 
   const workerRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'worker')
   const workerFiles = listFiles(workerRoot)

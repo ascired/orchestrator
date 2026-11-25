@@ -4724,3 +4724,162 @@ test('Delete node button in inspector header removes node and its edges from can
   assert.equal(document.querySelector('.inspector')?.textContent, '')
   await view.cleanup()
 })
+
+test('game.icon shows png style exemplars, media-type image compare, and refuses corrupt png bytes', async () => {
+  const pngBytes = Uint8Array.from(
+    Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    ),
+  )
+  const pngDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', pngBytes))
+  const pngSha = [...pngDigest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const textExemplarSha = 'b'.repeat(64)
+  const corruptSha = 'c'.repeat(64)
+  const iconType: NodeTypeEntry = {
+    typeId: 'game.icon',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['instruction'],
+      properties: { instruction: { type: 'string', title: 'Instruction' } },
+    },
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const graphId = '00000000-0000-4000-8000-0000000000f1'
+  const nodeId = '00000000-0000-4000-8000-0000000000f2'
+  const execGood = `${nodeId}.0`
+  const execBad = `${nodeId}.1`
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [iconType]
+    },
+    async listExemplars() {
+      return [
+        { sha256: textExemplarSha, mediaType: textMediaType, byteLength: 4 },
+        { sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length },
+      ]
+    },
+    async readBlob(sha256) {
+      if (sha256 === pngSha) return pngBytes
+      if (sha256 === corruptSha) return new Uint8Array([1, 2, 3])
+      return new TextEncoder().encode('Text exemplar')
+    },
+    async list() {
+      return [{ id: graphId, name: 'Icons' }]
+    },
+    async open() {
+      return {
+        schemaVersion: 1,
+        id: graphId,
+        name: 'Icons',
+        nodes: [{ id: nodeId, typeId: 'game.icon', position: { x: 80, y: 80 }, config: { instruction: 'Gem' } }],
+        edges: [],
+      }
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f3' }
+    },
+    subscribeRun(_runId, onEvent) {
+      onEvent({
+        runId: '00000000-0000-4000-8000-0000000000f3',
+        executionId: execGood,
+        graphNodeId: nodeId,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length, meta: { canonChecked: 'no' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId: '00000000-0000-4000-8000-0000000000f3',
+        executionId: execBad,
+        graphNodeId: nodeId,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: corruptSha, mediaType: 'image/png', byteLength: 3, meta: { canonChecked: 'yes' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      return () => {}
+    },
+  })
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    button('Icons').click()
+  })
+  await act(async () => {
+    document.querySelectorAll<HTMLButtonElement>('.exemplar-choose').forEach((el) => el.click())
+  })
+  await act(async () => {
+    document.querySelector<HTMLElement>('.react-flow__node')?.click()
+  })
+  await act(async () => {
+    button('Start').click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-execution-id="${execGood}"] .execution-artifact`)?.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+
+  const compare = document.querySelector('.image-compare-stage[data-media-type="image"]')
+  assert.ok(compare)
+  assert.equal(compare.querySelector('.image-native-size')?.textContent, '1 × 1')
+  assert.ok(compare.querySelector('img.image-compare-native'))
+  const magnified = compare.querySelector<HTMLImageElement>('img.image-compare-magnified')
+  assert.ok(magnified)
+  assert.equal(magnified.getAttribute('width'), '4')
+  assert.equal(magnified.getAttribute('height'), '4')
+
+  const zoomButtons = [...compare.querySelectorAll<HTMLButtonElement>('.image-zoom-button')]
+  const zoom2x = zoomButtons.find((btn) => btn.textContent === '2x')
+  const zoom8x = zoomButtons.find((btn) => btn.textContent === '8x')
+  assert.ok(zoom2x && zoom8x)
+
+  await act(async () => {
+    zoom2x.click()
+  })
+  assert.equal(zoom2x.getAttribute('aria-pressed'), 'true')
+  assert.equal(zoom8x.getAttribute('aria-pressed'), 'false')
+  assert.equal(compare.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (2x)')
+  assert.equal(magnified.getAttribute('width'), '2')
+  assert.equal(magnified.getAttribute('height'), '2')
+
+  await act(async () => {
+    zoom8x.click()
+  })
+  assert.equal(zoom8x.getAttribute('aria-pressed'), 'true')
+  assert.equal(zoom2x.getAttribute('aria-pressed'), 'false')
+  assert.equal(compare.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (8x)')
+  assert.equal(magnified.getAttribute('width'), '8')
+  assert.equal(magnified.getAttribute('height'), '8')
+
+  const exemplarImgs = [...document.querySelectorAll('img[aria-label="style exemplar"]')]
+  assert.equal(exemplarImgs.length, 1)
+  assert.equal(document.querySelector('p[aria-label="style exemplar"]'), null)
+  assert.equal(document.querySelector('.canon-note')?.textContent, 'Not canon-checked.')
+
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-execution-id="${execBad}"] .execution-artifact`)?.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(document.querySelector('.image-compare-stage'), null)
+  assert.equal(document.querySelector('.artifact-read')?.textContent, 'Checksum did not match.')
+
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.image-compare\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
+  assert.match(css, /\.image-native-size\s*\{[^}]*font-family:\s*"IBM Plex Mono"[^}]*font-size:\s*13px[^}]*font-weight:\s*400/s)
+  assert.match(css, /\.image-zoom-button\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/s)
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+  await view.cleanup()
+})

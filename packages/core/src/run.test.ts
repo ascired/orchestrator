@@ -313,7 +313,7 @@ test('vision sends png parts on the vision route and stores one text blob', asyn
   assert.equal(body.messages[0]?.content[0]?.type, 'image_url')
   assert.equal(body.messages[0]?.content[0]?.image_url?.url.startsWith('data:image/png;base64,'), true)
   assert.deepEqual(body.messages[0]?.content[1], { type: 'text', text: 'look' })
-  assert.equal(result.text.includes('met'), true)
+  assert.equal(result.text?.includes('met'), true)
   assert.equal(result.amount, '0')
   assert.equal(result.mode, 'local')
   assert.equal(calls[0]?.url.includes('openrouter.ai'), false)
@@ -430,4 +430,247 @@ test('seeded statuses resume queued work and leave completed and failed-upstream
   assert.equal(started.includes(sibling), false)
   assert.equal(started.includes(blocker), false)
   assert.equal(started.includes(blocked), false)
+})
+
+const validPng = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+)
+
+test('image tier routes local and openrouter calls, enforces credential/unset, and rejects bad counts', async () => {
+  const pngExemplar = sha('png-exemplar')
+  const calls: { url: string; init: RequestInit | undefined }[] = []
+  const writes: Uint8Array[] = []
+  const makeClient = (options: {
+    imageRoute: { mode: 'local'; baseUrl: string; model: string } | { mode: 'openrouter'; model: string } | null
+    credential?: string | null
+    fetch: typeof fetch
+  }) =>
+    createGateway({
+      fetch: options.fetch,
+      readBlob(hash) {
+        if (hash === bibleSha) return Buffer.from('The bible', 'utf8')
+        if (hash === pngExemplar) return validPng
+        return null
+      },
+      writeBlob(bytes) {
+        writes.push(bytes)
+        const hash = createHash('sha256').update(bytes).digest('hex')
+        return { sha256: hash, byteLength: bytes.byteLength }
+      },
+      bibleSha256: bibleSha,
+      exemplarSha256s: [],
+      pngExemplarSha256s: [pngExemplar],
+      route: null,
+      imageRoute: options.imageRoute,
+      credential: options.credential ?? null,
+    })
+
+  const unset = makeClient({
+    imageRoute: null,
+    fetch: async () => {
+      throw new Error('should not fetch')
+    },
+  })
+  await assert.rejects(
+    () =>
+      unset.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw a sword' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'route-unset',
+  )
+
+  const missingCred = makeClient({
+    imageRoute: { mode: 'openrouter', model: 'img/model' },
+    credential: '',
+    fetch: async () => {
+      throw new Error('should not fetch')
+    },
+  })
+  await assert.rejects(
+    () =>
+      missingCred.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw a sword' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'credential-missing',
+  )
+
+  const local = makeClient({
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'flux-local' },
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: 'ok',
+                images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${validPng.toString('base64')}` } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 4, completion_tokens: 1, cost: 0.5 },
+        }),
+        { status: 200 },
+      )
+    },
+  })
+  const localResult = await local.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [pngExemplar],
+    parts: [{ text: 'Draw a sword' }, { sha256: bibleSha }, { sha256: pngExemplar }],
+  })
+  assert.equal(calls[0]?.url, 'http://127.0.0.1:11434/v1/chat/completions')
+  const localBody = JSON.parse(String(calls[0]?.init?.body)) as {
+    model: string
+    modalities: string[]
+    messages: { role: string; content: { type: string; text?: string; image_url?: { url: string } }[] }[]
+  }
+  assert.equal(localBody.model, 'flux-local')
+  assert.deepEqual(localBody.modalities, ['image', 'text'])
+  assert.deepEqual(localBody.messages[0]?.content[0], { type: 'text', text: 'Draw a sword' })
+  assert.deepEqual(localBody.messages[0]?.content[1], { type: 'text', text: 'The bible' })
+  assert.equal(localBody.messages[0]?.content[2]?.type, 'image_url')
+  assert.equal(
+    localBody.messages[0]?.content[2]?.image_url?.url,
+    `data:image/png;base64,${validPng.toString('base64')}`,
+  )
+  assert.equal(localResult.mode, 'local')
+  assert.equal(localResult.amount, '0')
+  assert.equal(localResult.currency, null)
+  assert.equal(localResult.tokenIn, 4)
+  assert.equal(localResult.tokenOut, 1)
+  assert.equal(localResult.byteLength, validPng.length)
+
+  const hosted = makeClient({
+    imageRoute: { mode: 'openrouter', model: 'img/model' },
+    credential: 'sk-img',
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return new Response(
+        JSON.stringify({
+          data: [{ b64_json: validPng.toString('base64') }],
+          usage: { prompt_tokens: 2, completion_tokens: 0, cost: 0.04, currency: 'USD' },
+        }),
+        { status: 200 },
+      )
+    },
+  })
+  const hostedResult = await hosted.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [pngExemplar],
+    parts: [{ text: 'Draw a shield' }],
+  })
+  assert.equal(calls[1]?.url, 'https://openrouter.ai/api/v1/chat/completions')
+  assert.equal((calls[1]?.init?.headers as Record<string, string>).Authorization, 'Bearer sk-img')
+  assert.equal(hostedResult.mode, 'openrouter')
+  assert.equal(hostedResult.amount, '0.04')
+  assert.equal(hostedResult.currency, 'USD')
+
+  const urlOk = makeClient({
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'flux-local' },
+    fetch: async (url) => {
+      if (String(url) === 'https://cdn.example.test/icon.png') {
+        return new Response(validPng, { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: [{ type: 'image_url', image_url: { url: 'https://cdn.example.test/icon.png' } }] } }],
+        }),
+        { status: 200 },
+      )
+    },
+  })
+  const urlOkResult = await urlOk.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [pngExemplar],
+    parts: [{ text: 'Draw from url' }],
+  })
+  assert.equal(urlOkResult.byteLength, validPng.length)
+
+  const urlBad = makeClient({
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'flux-local' },
+    fetch: async (url) => {
+      if (String(url) === 'https://cdn.example.test/missing.png') {
+        return new Response('nope', { status: 404 })
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: [{ type: 'image_url', image_url: { url: 'https://cdn.example.test/missing.png' } }] } }],
+        }),
+        { status: 200 },
+      )
+    },
+  })
+  await assert.rejects(
+    () =>
+      urlBad.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw missing url' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+
+  const badCount = makeClient({
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'flux-local' },
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [
+                  { image_url: { url: `data:image/png;base64,${validPng.toString('base64')}` } },
+                  { image_url: { url: `data:image/png;base64,${validPng.toString('base64')}` } },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+  })
+  await assert.rejects(
+    () =>
+      badCount.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw two' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+
+  const nonPng = makeClient({
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'flux-local' },
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'just text, no image' } }],
+        }),
+        { status: 200 },
+      ),
+  })
+  await assert.rejects(
+    () =>
+      nonPng.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw text' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+  assert.equal(writes.length, 3)
 })

@@ -1363,3 +1363,125 @@ select.field-control {
 .checklist-item-result {
   font-weight: 600;
 }
+
+/* ── Image compare ──────────────────────────────────────────────── */
+
+.image-compare-stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.image-compare {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.image-compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.image-native-size {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.image-zoom-controls {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.image-zoom-button {
+  box-sizing: border-box;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.image-zoom-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.image-compare-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.image-compare-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.image-compare-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.image-compare-native,
+.image-compare-magnified {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+  image-rendering: pixelated;
+}
+
+.image-compare-exemplars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.style-exemplar-image {
+  display: block;
+  max-width: 96px;
+  max-height: 96px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-compare,
+  .image-compare *,
+  .style-exemplar-image {
+    transition: none;
+    animation: none;
+  }
+}

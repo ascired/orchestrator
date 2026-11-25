@@ -19,12 +19,12 @@ export type TextRoute =
   | null
 
 export type GatewaySuccess = {
-  text: string
+  text: string | null
   sha256: string
   byteLength: number
   mode: 'local' | 'openrouter'
   amount: string
-  currency: null
+  currency: string | null
   tokenIn: number | null
   tokenOut: number | null
 }
@@ -51,21 +51,30 @@ export function createGateway(options: {
   pngExemplarSha256s?: readonly string[]
   route: TextRoute
   visionRoute?: TextRoute
+  imageRoute?: TextRoute
   credential: string | null
 }): Gateway {
   return {
     async call(request) {
-      if (request.tier !== 'text' && request.tier !== 'vision') {
+      if (request.tier !== 'text' && request.tier !== 'vision' && request.tier !== 'image') {
         throw new GatewayError('context-mismatch', 'The gateway context does not match.')
       }
       if (request.bibleSha256 !== options.bibleSha256) {
         throw new GatewayError('context-mismatch', 'The gateway context does not match.')
       }
-      const exemplars = request.tier === 'vision' ? (options.pngExemplarSha256s ?? []) : options.exemplarSha256s
+      const exemplars =
+        request.tier === 'vision' || request.tier === 'image'
+          ? (options.pngExemplarSha256s ?? [])
+          : options.exemplarSha256s
       if (!sameHashes(request.exemplarSha256s, exemplars)) {
         throw new GatewayError('context-mismatch', 'The gateway context does not match.')
       }
-      const route = request.tier === 'vision' ? (options.visionRoute ?? null) : options.route
+      const route =
+        request.tier === 'vision'
+          ? (options.visionRoute ?? null)
+          : request.tier === 'image'
+            ? (options.imageRoute ?? null)
+            : options.route
       if (!route) throw new GatewayError('route-unset', 'The text route is unset.')
       if (route.mode === 'openrouter' && (options.credential === null || options.credential === '')) {
         throw new GatewayError('credential-missing', 'OpenRouter credential is missing.')
@@ -73,11 +82,13 @@ export function createGateway(options: {
       const message =
         request.tier === 'vision'
           ? visionContent(request.parts, options.readBlob)
-          : request.parts.map((part) => partText(part, options.readBlob)).join('\n\n')
-      const payload = {
-        model: route.model,
-        messages: [{ role: 'user', content: message }],
-      }
+          : request.tier === 'image'
+            ? imageContent(request.parts, options.readBlob)
+            : request.parts.map((part) => partText(part, options.readBlob)).join('\n\n')
+      const payload =
+        request.tier === 'image'
+          ? { model: route.model, messages: [{ role: 'user', content: message }], modalities: ['image', 'text'] }
+          : { model: route.model, messages: [{ role: 'user', content: message }] }
       const url = route.mode === 'local' ? localChatUrl(route.baseUrl) : openRouterUrl
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (route.mode === 'openrouter') headers.Authorization = `Bearer ${options.credential}`
@@ -94,17 +105,34 @@ export function createGateway(options: {
         throw new GatewayError('bad-result', 'The model call failed.')
       }
       if (!response.ok) throw new GatewayError('bad-result', 'The model call failed.')
+      const usage = usageOf(body)
+      if (request.tier === 'image') {
+        const ref = extractImageRef(body)
+        if (!ref) throw new GatewayError('bad-result', 'The model call failed.')
+        const bytes = await resolveImageBytes(ref, options.fetch)
+        if (!isPng(bytes)) throw new GatewayError('bad-result', 'The model call failed.')
+        const stored = options.writeBlob(bytes)
+        return {
+          text: null,
+          sha256: stored.sha256,
+          byteLength: stored.byteLength,
+          mode: route.mode,
+          amount: route.mode === 'local' ? '0' : decimal(usage.cost),
+          currency: route.mode === 'local' ? null : currencyOrNull(usage.currency),
+          tokenIn: integerOrNull(usage.prompt),
+          tokenOut: integerOrNull(usage.completion),
+        }
+      }
       const content = messageContent(body)
       if (content === null) throw new GatewayError('bad-result', 'The model call failed.')
       const stored = options.writeBlob(new TextEncoder().encode(content))
-      const usage = usageOf(body)
       return {
         text: content,
         sha256: stored.sha256,
         byteLength: stored.byteLength,
         mode: route.mode,
         amount: route.mode === 'local' ? '0' : decimal(usage.cost),
-        currency: null,
+        currency: route.mode === 'local' ? null : currencyOrNull(usage.currency),
         tokenIn: integerOrNull(usage.prompt),
         tokenOut: integerOrNull(usage.completion),
       }
@@ -130,6 +158,126 @@ function visionContent(
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${encodeBase64(bytes)}` } })
   }
   return content
+}
+
+function imageContent(
+  parts: GatewayRequest['parts'],
+  readBlob: (sha256: string) => Uint8Array | null,
+): ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] {
+  const content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] = []
+  for (const part of parts) {
+    const keys = Object.keys(part)
+    if (keys.length !== 1) throw new GatewayError('bad-result', 'The model call failed.')
+    if ('text' in part) {
+      content.push({ type: 'text', text: part.text })
+      continue
+    }
+    if (!('sha256' in part)) throw new GatewayError('bad-result', 'The model call failed.')
+    const bytes = readBlob(part.sha256)
+    if (!bytes) throw new GatewayError('blob-missing', 'The blob is missing.')
+    if (isPng(bytes)) {
+      content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${encodeBase64(bytes)}` } })
+      continue
+    }
+    try {
+      content.push({ type: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) })
+    } catch {
+      throw new GatewayError('blob-missing', 'The blob is missing.')
+    }
+  }
+  return content
+}
+
+const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+
+function isPng(bytes: Uint8Array): boolean {
+  if (bytes.length < 24) return false
+  for (let index = 0; index < pngSignature.length; index += 1) {
+    if (bytes[index] !== pngSignature[index]) return false
+  }
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return false
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return view.getUint32(16, false) > 0 && view.getUint32(20, false) > 0
+}
+
+type ImageRef = { kind: 'b64'; data: string } | { kind: 'url'; url: string }
+
+function imageRefFromEntry(entry: unknown): ImageRef | null {
+  if (!isRecord(entry)) return null
+  if (typeof entry.b64_json === 'string' && entry.b64_json !== '') return { kind: 'b64', data: entry.b64_json }
+  if (isRecord(entry.image_url) && typeof entry.image_url.url === 'string' && entry.image_url.url !== '') {
+    return { kind: 'url', url: entry.image_url.url }
+  }
+  if (typeof entry.url === 'string' && entry.url !== '') return { kind: 'url', url: entry.url }
+  return null
+}
+
+function extractImageRef(body: unknown): ImageRef | null {
+  if (!isRecord(body)) return null
+  if (Array.isArray(body.choices)) {
+    if (body.choices.length !== 1) return null
+    const first = body.choices[0]
+    if (!isRecord(first) || !isRecord(first.message)) return null
+    const msg = first.message
+    if (Array.isArray(msg.images)) {
+      if (msg.images.length !== 1) return null
+      return imageRefFromEntry(msg.images[0])
+    }
+    if (Array.isArray(msg.content)) {
+      const imageParts = msg.content.filter(
+        (part): part is { type: 'image_url'; image_url: { url: string } } =>
+          isRecord(part) &&
+          part.type === 'image_url' &&
+          isRecord(part.image_url) &&
+          typeof part.image_url.url === 'string' &&
+          part.image_url.url !== '',
+      )
+      if (imageParts.length !== 1) return null
+      return { kind: 'url', url: imageParts[0].image_url.url }
+    }
+    if (typeof msg.content === 'string' && msg.content.startsWith('data:image/')) {
+      return { kind: 'url', url: msg.content }
+    }
+    return null
+  }
+  if (Array.isArray(body.data)) {
+    if (body.data.length !== 1) return null
+    return imageRefFromEntry(body.data[0])
+  }
+  return null
+}
+
+async function resolveImageBytes(ref: ImageRef, fetchImpl: typeof fetch): Promise<Uint8Array> {
+  if (ref.kind === 'b64') return decodeBase64(ref.data)
+  if (ref.url.startsWith('data:image/png;base64,')) {
+    return decodeBase64(ref.url.slice('data:image/png;base64,'.length))
+  }
+  if (ref.url.startsWith('http://') || ref.url.startsWith('https://')) {
+    let response: Response
+    try {
+      response = await fetchImpl(ref.url)
+    } catch {
+      throw new GatewayError('bad-result', 'The model call failed.')
+    }
+    if (!response.ok) throw new GatewayError('bad-result', 'The model call failed.')
+    try {
+      return new Uint8Array(await response.arrayBuffer())
+    } catch {
+      throw new GatewayError('bad-result', 'The model call failed.')
+    }
+  }
+  throw new GatewayError('bad-result', 'The model call failed.')
+}
+
+function decodeBase64(value: string): Uint8Array {
+  try {
+    const binary = atob(value)
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+    return bytes
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -172,13 +320,20 @@ function messageContent(body: unknown): string | null {
   return typeof first.message.content === 'string' ? first.message.content : null
 }
 
-function usageOf(body: unknown): { cost: unknown; prompt: unknown; completion: unknown } {
-  if (!isRecord(body) || !isRecord(body.usage)) return { cost: undefined, prompt: undefined, completion: undefined }
+function usageOf(body: unknown): { cost: unknown; currency: unknown; prompt: unknown; completion: unknown } {
+  if (!isRecord(body) || !isRecord(body.usage)) {
+    return { cost: undefined, currency: undefined, prompt: undefined, completion: undefined }
+  }
   return {
     cost: body.usage.cost,
+    currency: body.usage.currency,
     prompt: body.usage.prompt_tokens,
     completion: body.usage.completion_tokens,
   }
+}
+
+function currencyOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
 }
 
 function integerOrNull(value: unknown): number | null {

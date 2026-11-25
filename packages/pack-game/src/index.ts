@@ -1,4 +1,10 @@
-import { textMediaType, type ArtifactRef, type ExecutionContext, type GatewayPart } from '@orchestrator/contracts'
+import {
+  pngMediaType,
+  textMediaType,
+  type ArtifactRef,
+  type ExecutionContext,
+  type GatewayPart,
+} from '@orchestrator/contracts'
 
 export type TypeRegistrar = {
   register(definition: {
@@ -46,6 +52,27 @@ export function register(registrar: TypeRegistrar): void {
     ],
     targetMediaType: null,
   })
+
+  registrar.register({
+    typeId: 'game.icon',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['instruction'],
+      properties: {
+        instruction: {
+          type: 'string',
+          title: 'Instruction',
+        },
+      },
+    },
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  })
 }
 
 const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
@@ -79,4 +106,27 @@ export async function runGameText(context: ExecutionContext): Promise<ArtifactRe
 
 function isKind(value: unknown): value is (typeof textKinds)[number] {
   return textKinds.some((kind) => kind === value)
+}
+
+export async function runGameIcon(context: ExecutionContext): Promise<ArtifactRef> {
+  const instruction = typeof context.config.instruction === 'string' ? context.config.instruction : ''
+  const parts: GatewayPart[] = [{ text: instruction }]
+  if (context.bible) parts.push({ sha256: context.bible.sha256 })
+  for (const exemplar of context.exemplars) parts.push({ sha256: exemplar.sha256 })
+  for (const input of context.inputs) parts.push({ sha256: input.sha256 })
+  for (const miss of context.misses) parts.push({ text: `${miss.itemId}\n${miss.reason}` })
+  const result = await context.callGateway({
+    tier: 'image',
+    bibleSha256: context.bible?.sha256 ?? null,
+    exemplarSha256s: context.exemplars.map((exemplar) => exemplar.sha256),
+    parts,
+  })
+  return {
+    sha256: result.sha256,
+    mediaType: pngMediaType,
+    byteLength: result.byteLength,
+    meta: {
+      canonChecked: context.bible ? 'yes' : 'no',
+    },
+  }
 }
