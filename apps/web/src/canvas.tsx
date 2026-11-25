@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { Handle, Position, ReactFlow, ViewportPortal, type Edge as FlowEdge, type Node as FlowNode, type NodeProps } from '@xyflow/react'
+import {
+  Handle,
+  Position,
+  ReactFlow,
+  ViewportPortal,
+  type Edge as FlowEdge,
+  type Node as FlowNode,
+  type NodeProps,
+  type OnNodesChange,
+} from '@xyflow/react'
 import {
   aggregateExecutionStatus,
   errorCodes,
@@ -65,6 +74,8 @@ type GateDraft = {
 }
 type CardData = {
   executionId: string
+  typeId: string
+  name: string
   instruction: string
   ports: PortView[]
   status: ExecutionStatus
@@ -127,6 +138,8 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
             }}
           />
         ))}
+      <p className="node-type">{data.typeId}</p>
+      <p className="node-name">{data.name}</p>
       <p className="node-instruction">{data.instruction}</p>
       <div className="node-live" aria-live={data.status === 'failed' ? 'assertive' : 'polite'}>
         <p className="node-status" data-status={data.status}>
@@ -1078,6 +1091,31 @@ export function Canvas({ client }: { client: GraphClient }) {
     storeEdge(from.nodeId, from.portId, nodeId, port)
   }
 
+  const onNodesChange: OnNodesChange<CardNode> = (changes) => {
+    if (changes.getByType('position').length === 0) return
+    const current = documentRef.current
+    const nextNodes = changes.applyTo(
+      current.nodes.map((node) => ({
+        id: node.id,
+        type: 'card' as const,
+        position: node.position,
+        data: {} as CardData,
+      })),
+    )
+    const byId = new Map(nextNodes.map((node) => [node.id, node.position]))
+    let moved = false
+    const nodes = current.nodes.map((node) => {
+      const position = byId.get(node.id)
+      if (!position || (position.x === node.position.x && position.y === node.position.y)) return node
+      moved = true
+      return { ...node, position: { x: position.x, y: position.y } }
+    })
+    if (!moved) return
+    const next = { ...current, nodes }
+    documentRef.current = next
+    setDocument(next)
+  }
+
   function onSourceClick(nodeId: string, portId: string) {
     armed.current = { nodeId, portId }
     setSelectedId(nodeId)
@@ -1396,6 +1434,8 @@ export function Canvas({ client }: { client: GraphClient }) {
       initialHeight: cardHeight,
       data: {
         executionId: latest?.executionId ?? '',
+        typeId: node.typeId,
+        name: nodeName(node.config, node.id),
         instruction: instructionText(
           types.find((entry) => entry.typeId === node.typeId)?.configSchema,
           node.config,
@@ -1963,8 +2003,9 @@ export function Canvas({ client }: { client: GraphClient }) {
             nodes={flowNodes}
             edges={flowEdges}
             nodeTypes={nodeTypes}
-            nodesDraggable={false}
+            nodesDraggable
             nodesConnectable
+            onNodesChange={onNodesChange}
             elementsSelectable={false}
             nodesFocusable
             edgesFocusable={false}
@@ -2467,15 +2508,34 @@ function handleFrom(target: EventTarget | null): HTMLElement | null {
   return handle instanceof HTMLElement ? handle : null
 }
 
-function nextPosition(nodes: { position: { x: number; y: number } }[]): { x: number; y: number } {
-  const occupied = new Set(nodes.map((node) => `${node.position.x},${node.position.y}`))
-  let x = 0
-  let y = 0
-  while (occupied.has(`${x},${y}`)) {
-    x += 32
-    y += 32
+function gridPosition(index: number): { x: number; y: number } {
+  return {
+    x: 80 + (index % 4) * 260,
+    y: 80 + Math.floor(index / 4) * 140,
   }
-  return { x, y }
+}
+
+function overlapsCard(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): boolean {
+  return Math.abs(a.x - b.x) < 240 && Math.abs(a.y - b.y) < 120
+}
+
+function nextPosition(nodes: { position: { x: number; y: number } }[]): { x: number; y: number } {
+  let index = nodes.length
+  let position = gridPosition(index)
+  while (nodes.some((node) => overlapsCard(node.position, position))) {
+    index += 1
+    position = gridPosition(index)
+  }
+  return position
+}
+
+function nodeName(config: Record<string, unknown>, id: string): string {
+  const kind = config.kind
+  if (typeof kind === 'string' && kind !== '') return kind
+  return id
 }
 
 function tokenText(tokenIn: number | null, tokenOut: number | null): string {

@@ -727,12 +727,14 @@ test('a listed id is added and selected, and the node reads idle', async () => {
   assert.ok(toolbar)
   assert.equal((toolbar.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, true)
   assert.equal(node.classList.contains('selected'), true)
-  assert.equal(node.classList.contains('draggable'), false)
+  assert.equal(node.classList.contains('draggable'), true)
+  assert.equal(node.querySelector('.node-type')?.textContent, 'fixture.sample')
+  assert.equal(node.querySelector('.node-name')?.textContent, node.getAttribute('data-id'))
   assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
   assert.equal(node.querySelector('.node-instruction')?.textContent, '')
-  assert.equal(node.textContent?.includes('fixture.sample'), false)
+  assert.equal(node.textContent?.includes('fixture.sample'), true)
   assert.equal(node.querySelector('button, a, input'), null)
-  assert.deepEqual(nodePosition(node), { x: 0, y: 0 })
+  assert.deepEqual(nodePosition(node), { x: 80, y: 80 })
   const labels = [...document.querySelectorAll('.inspector .field-label')].map(labelTitle)
   assert.deepEqual(labels, ['Mood', 'Line'])
   const [mood, line] = inspectorControls()
@@ -852,7 +854,7 @@ test('save without a visit stores the defaults, and reopen keeps them', async ()
   assert.ok(posted)
   assert.match(posted.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
   assert.equal(posted.typeId, 'fixture.sample')
-  assert.deepEqual(posted.position, { x: 0, y: 0 })
+  assert.deepEqual(posted.position, { x: 80, y: 80 })
   assert.deepEqual(posted.config, { mood: 'calm', line: '' })
   await act(async () => {
     button('Graphs').click()
@@ -864,7 +866,7 @@ test('save without a visit stores the defaults, and reopen keeps them', async ()
   assert.equal(document.querySelector('.inspector')?.textContent, '')
   const reopened = graphNodes()[0]
   assert.ok(reopened)
-  assert.deepEqual(nodePosition(reopened), { x: 0, y: 0 })
+  assert.deepEqual(nodePosition(reopened), { x: 80, y: 80 })
   assert.equal(reopened.querySelector('.node-instruction')?.textContent, '')
   assert.equal(reopened.querySelector('.node-status')?.textContent, 'idle')
   reopened.focus()
@@ -906,7 +908,7 @@ test('a later node skips a position that is already taken', async () => {
           {
             id: '00000000-0000-4000-8000-0000000000dd',
             typeId: 'fixture.sample',
-            position: { x: 32, y: 32 },
+            position: { x: 600, y: 80 },
             config: { mood: 'sharp', line: '' },
           },
         ],
@@ -925,8 +927,8 @@ test('a later node skips a position that is already taken', async () => {
   assert.equal(nodes.length, 3)
   assert.deepEqual(nodes.map(nodePosition), [
     { x: 0, y: 0 },
-    { x: 32, y: 32 },
-    { x: 64, y: 64 },
+    { x: 600, y: 80 },
+    { x: 860, y: 80 },
   ])
   assert.equal(nodes[2]?.classList.contains('selected'), true)
   assert.equal(nodes[0]?.querySelector('.node-instruction')?.textContent, 'kept')
@@ -960,8 +962,9 @@ test('a schema with one enum shows that property', async () => {
   assert.equal(document.querySelector('.inspector textarea'), null)
   const node = graphNodes()[0]
   assert.ok(node)
+  assert.equal(node.querySelector('.node-type')?.textContent, 'fixture.enum')
   assert.equal(node.querySelector('.node-status')?.textContent, 'idle')
-  assert.equal(node.textContent?.includes('fixture.enum'), false)
+  assert.equal(node.textContent?.includes('fixture.enum'), true)
   await view.cleanup()
 })
 
@@ -1242,6 +1245,8 @@ test('aiming a critic draws a return stroke that is not an edge, and a bad aim k
   const critic = graphNodes()[1]
   assert.ok(critic)
   assert.equal(critic.querySelector('.react-flow__handle'), null)
+  assert.equal(critic.querySelector('.node-type')?.textContent, 'core.critic-text')
+  assert.equal(critic.querySelector('.node-name')?.textContent, critic.getAttribute('data-id'))
   assert.equal(critic.querySelector('.node-status')?.textContent, 'idle')
   assert.equal(critic.querySelector('.node-instruction')?.textContent, '')
   assert.equal(critic.textContent?.includes(textId), false)
@@ -1694,6 +1699,9 @@ test('the game.text inspector shows text exemplars and hides pngs', async () => 
     },
   })
   await place('game.text')
+  assert.equal(graphNodes()[0]?.querySelector('.node-type')?.textContent, 'game.text')
+  assert.equal(graphNodes()[0]?.querySelector('.node-name')?.textContent, 'lore')
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'idle')
   await act(async () => {
     exemplarButton(textMediaType).click()
   })
