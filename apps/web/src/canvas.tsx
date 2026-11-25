@@ -72,14 +72,32 @@ type OpenArtifact = {
   canonChecked: 'yes' | 'no'
 }
 type FieldError = { nodeId: string; field: 'checklist' | 'bound'; message: string }
-type GateDraft = {
+type GateActionTarget = {
   targetExecutionId: string
   criticExecutionId: string
   targetConfig: Record<string, unknown>
   checklist: ChecklistItem[]
   bound: number | undefined
   sha256: string | null
+}
+type GateDraft = GateActionTarget & {
   targetTypeId: string
+}
+type PortraitGateChild = GateActionTarget & {
+  index: number
+  emotion: string
+  status: ExecutionStatus
+  criticStatus: ExecutionStatus | null
+  checklistRows: ChecklistRow[]
+  canonChecked: 'yes' | 'no'
+  url: string | null
+  width: number
+  height: number
+  refused: boolean
+}
+type PortraitGateState = {
+  nodeId: string
+  children: PortraitGateChild[]
 }
 type CardData = {
   executionId: string
@@ -243,6 +261,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [nodeRuns, setNodeRuns] = useState<Record<string, NodeRun>>({})
   const [checklistRows, setChecklistRows] = useState<ChecklistRow[]>([])
   const [gateDraft, setGateDraft] = useState<GateDraft | null>(null)
+  const [portraitGate, setPortraitGate] = useState<PortraitGateState | null>(null)
+  const [portraitZoom, setPortraitZoom] = useState<Record<string, number>>({})
   const [opened, setOpened] = useState<OpenArtifact | null>(null)
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
   const [startNotice, setStartNotice] = useState<string | null>(null)
@@ -529,6 +549,8 @@ export function Canvas({ client }: { client: GraphClient }) {
         artifactRequest.current += 1
         pendingRetries.current.clear()
         setNodeRuns({})
+        setPortraitGate(null)
+        setPortraitZoom({})
         setOpened(null)
         stopRun.current = client.subscribeRun(started.runId, (event) => {
           applyStatus(event)
@@ -593,19 +615,18 @@ export function Canvas({ client }: { client: GraphClient }) {
     })
   }
 
-  async function admitAccept() {
+  async function admitAccept(target: GateActionTarget | null = gateDraft) {
     const runId = activeRunId.current
-    const draft = gateDraft
-    if (!runId || !draft || pendingGate.current) return
-    if (!draft.sha256) {
+    if (!runId || !target || pendingGate.current) return
+    if (!target.sha256) {
       setStartNotice('That decision is not ready.')
       return
     }
     pendingGate.current = true
     try {
       await client.decide(runId, {
-        executionId: draft.targetExecutionId,
-        sha256: draft.sha256,
+        executionId: target.targetExecutionId,
+        sha256: target.sha256,
         action: 'accept',
       })
       setNotice(null)
@@ -619,24 +640,23 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  async function admitReject() {
+  async function admitReject(target: GateActionTarget | null = gateDraft, clearDraft = true) {
     const runId = activeRunId.current
-    const draft = gateDraft
-    if (!runId || !draft || pendingGate.current) return
-    if (!draft.sha256) {
+    if (!runId || !target || pendingGate.current) return
+    if (!target.sha256) {
       setStartNotice('That decision is not ready.')
       return
     }
     pendingGate.current = true
     try {
       await client.decide(runId, {
-        executionId: draft.targetExecutionId,
-        sha256: draft.sha256,
+        executionId: target.targetExecutionId,
+        sha256: target.sha256,
         action: 'reject',
       })
       setNotice(null)
       setStartNotice('Returned to idle.')
-      setGateDraft(null)
+      if (clearDraft) setGateDraft(null)
       if (activeRunId.current !== runId) return
       resubscribe(runId)
     } catch (error) {
@@ -646,20 +666,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  async function admitEditAndRerun() {
+  async function admitEditAndRerun(target: GateActionTarget | null = gateDraft, clearDraft = true) {
     const runId = activeRunId.current
-    const draft = gateDraft
-    if (!runId || !draft || pendingGate.current) return
+    if (!runId || !target || pendingGate.current) return
     pendingGate.current = true
     try {
       await client.editAndRerun(runId, {
-        executionId: draft.targetExecutionId,
-        config: draft.targetConfig,
-        checklist: draft.checklist,
+        executionId: target.targetExecutionId,
+        config: target.targetConfig,
+        checklist: target.checklist,
       })
       setNotice(null)
       setStartNotice(null)
-      setGateDraft(null)
+      if (clearDraft) setGateDraft(null)
       if (activeRunId.current !== runId) return
       resubscribe(runId)
     } catch (error) {
@@ -669,23 +688,22 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  async function admitRaiseBound() {
+  async function admitRaiseBound(target: GateActionTarget | null = gateDraft, clearDraft = true) {
     const runId = activeRunId.current
-    const draft = gateDraft
-    if (!runId || !draft || pendingGate.current) return
-    if (draft.bound === undefined) {
+    if (!runId || !target || pendingGate.current) return
+    if (target.bound === undefined) {
       setStartNotice('That decision is not ready.')
       return
     }
     pendingGate.current = true
     try {
       await client.raiseTheBound(runId, {
-        executionId: draft.criticExecutionId,
-        bound: draft.bound,
+        executionId: target.criticExecutionId,
+        bound: target.bound,
       })
       setNotice(null)
       setStartNotice(null)
-      setGateDraft(null)
+      if (clearDraft) setGateDraft(null)
       if (activeRunId.current !== runId) return
       resubscribe(runId)
     } catch (error) {
@@ -1638,6 +1656,152 @@ export function Canvas({ client }: { client: GraphClient }) {
   const fields = schemaFields(selectedSchema)
   const gateTargetType = gateDraft ? types.find((entry) => entry.typeId === gateDraft.targetTypeId) : undefined
   const gateTargetFields = schemaFields(gateTargetType?.configSchema)
+  const portraitCriticNodeIds =
+    selected?.typeId === 'game.portrait'
+      ? new Set(
+          document.nodes
+            .filter((node) => {
+              const entry = types.find((item) => item.typeId === node.typeId)
+              return entry?.targetMediaType != null && node.config.targetNodeId === selected.id
+            })
+            .map((node) => node.id),
+        )
+      : new Set<string>()
+  const portraitCriticRuns =
+    portraitCriticNodeIds.size > 0
+      ? Object.values(nodeRuns).filter((run) => portraitCriticNodeIds.has(run.graphNodeId))
+      : []
+  const portraitGateActive =
+    selected?.typeId === 'game.portrait' &&
+    portraitCriticRuns.some((run) => run.status === 'waiting for approval' || run.status === 'needs decision')
+  const portraitGateKey =
+    selected?.typeId === 'game.portrait'
+      ? [
+          selected.id,
+          ...selectedRuns.map((run) => `${run.executionId}:${run.status}:${run.artifact?.sha256 ?? ''}`),
+          ...portraitCriticRuns.map((run) => `${run.executionId}:${run.status}:${run.delta ?? ''}`),
+        ].join('|')
+      : ''
+  useEffect(() => {
+    if (!portraitGateActive || !selected) {
+      setPortraitGate((current) => (current === null ? current : null))
+      return
+    }
+    const runId = activeRunId.current
+    if (!runId) {
+      setPortraitGate(null)
+      return
+    }
+    const parentNode = selected
+    let cancelled = false
+    void client
+      .openRun(runId)
+      .then(async (result) => {
+        if (cancelled) return
+        const plan = planFromSnapshot(result.snapshot) ?? []
+        const planById = new Map(plan.map((item) => [item.id, item]))
+        const execById = new Map(result.executions.map((item) => [item.id, item]))
+        const childIdSet = new Set<string>()
+        for (const item of plan) {
+          if (item.graphNodeId === parentNode.id) childIdSet.add(item.id)
+        }
+        for (const run of runsFor(nodeRuns, parentNode.id)) {
+          childIdSet.add(run.executionId)
+        }
+        for (const exec of result.executions) {
+          if (exec.graphNodeId === parentNode.id) childIdSet.add(exec.id)
+        }
+        const sortedIds = [...childIdSet].sort(
+          (a, b) => executionChildIndex(a, parentNode.id) - executionChildIndex(b, parentNode.id),
+        )
+        const pin = result.records.find((record) => record.kind === 'pin')
+        const defaultCanon: 'yes' | 'no' = pin?.bibleVersionId ? 'yes' : 'no'
+        const configuredEmotions = Array.isArray(parentNode.config.emotions)
+          ? parentNode.config.emotions.filter((item): item is string => typeof item === 'string')
+          : []
+        const children: PortraitGateChild[] = await Promise.all(
+          sortedIds.map(async (childId) => {
+            const index = executionChildIndex(childId, parentNode.id)
+            const planChild = planById.get(childId)
+            const liveRun = nodeRuns[childId]
+            const openExec = execById.get(childId)
+            const status = liveRun?.status ?? openExec?.status ?? 'idle'
+            const finished = result.records
+              .filter(
+                (record) =>
+                  (record.kind === 'node-finished' || record.kind === 'cache-hit') &&
+                  record.executionId === childId,
+              )
+              .at(-1)
+            const sha256 =
+              liveRun?.artifact?.sha256 ??
+              (finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null)
+            const canonChecked: 'yes' | 'no' = liveRun?.artifact
+              ? liveRun.artifact.meta.canonChecked === 'yes'
+                ? 'yes'
+                : 'no'
+              : defaultCanon
+            const metaEmotion = liveRun?.artifact?.meta.emotion
+            const emotion =
+              typeof metaEmotion === 'string' && metaEmotion !== ''
+                ? metaEmotion
+                : typeof planChild?.meta.emotion === 'string' && planChild.meta.emotion !== ''
+                  ? planChild.meta.emotion
+                  : typeof planChild?.config.emotion === 'string' && planChild.config.emotion !== ''
+                    ? planChild.config.emotion
+                    : configuredEmotions[index] ??
+                      (index === Number.MAX_SAFE_INTEGER ? childId : String(index))
+            const critic = plan.find(
+              (item) =>
+                types.some((entry) => entry.typeId === item.typeId && entry.targetMediaType != null) &&
+                item.config.targetNodeId === childId,
+            )
+            const criticLive = critic ? nodeRuns[critic.id] : undefined
+            const criticOpen = critic ? execById.get(critic.id) : undefined
+            const criticStatus = criticLive?.status ?? criticOpen?.status ?? null
+            const checklistMatch = critic
+              ? result.records
+                  .filter((record) => record.kind === 'checklist-result' && record.executionId === critic.id)
+                  .at(-1)
+              : undefined
+            const verified = sha256 ? await verifyPortraitPng(client, sha256) : null
+            return {
+              index,
+              emotion,
+              status,
+              targetExecutionId: childId,
+              criticExecutionId: critic?.id ?? '',
+              targetConfig: planChild ? { ...planChild.config } : {},
+              checklist: critic ? checklistItems(critic.config.checklist) : [],
+              bound: critic && typeof critic.config.bound === 'number' ? critic.config.bound : undefined,
+              criticStatus,
+              checklistRows: checklistMatch?.rows ?? [],
+              sha256,
+              canonChecked,
+              url: verified?.url ?? null,
+              width: verified?.width ?? 0,
+              height: verified?.height ?? 0,
+              refused: sha256 !== null && verified === null,
+            }
+          }),
+        )
+        if (!cancelled) {
+          setStartNotice((current) =>
+            current === 'Decision controls could not be loaded.' ? null : current,
+          )
+          setPortraitGate({ nodeId: parentNode.id, children })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPortraitGate(null)
+          setStartNotice('Decision controls could not be loaded.')
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, portraitGateActive, portraitGateKey])
   sourceClickRef.current = onSourceClick
   targetClickRef.current = onTargetClick
   openArtifactRef.current = (executionId) => {
@@ -2395,7 +2559,11 @@ export function Canvas({ client }: { client: GraphClient }) {
           className="inspector"
           aria-label="Inspector"
           data-edit-generation={editGeneration}
-          data-gate={selectedGate ? 'yes' : 'no'}
+          data-gate={
+            selectedGate || (portraitGateActive && portraitGate !== null && portraitGate.nodeId === selected?.id)
+              ? 'yes'
+              : 'no'
+          }
         >
           {selected ? (
             <div className="inspector-header">
@@ -2671,7 +2839,183 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ))}
               </ol>
             ) : null}
-            {opened &&
+            {portraitGateActive && portraitGate && selected && portraitGate.nodeId === selected.id ? (
+              <div className="portrait-gate-sheet">
+                <p className="portrait-gate-note">Same person is your call.</p>
+                {previews.length > 0 ? (
+                  <div className="image-compare-exemplars">
+                    {previews.map((preview) =>
+                      preview.mediaType === pngMediaType ? (
+                        preview.url ? (
+                          <img
+                            key={preview.sha256}
+                            className="style-exemplar style-exemplar-image"
+                            aria-label="style exemplar"
+                            alt="style exemplar"
+                            src={preview.url}
+                          />
+                        ) : (
+                          <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                            {preview.error}
+                          </p>
+                        )
+                      ) : null,
+                    )}
+                  </div>
+                ) : null}
+                {portraitGate.children.map((child) => {
+                  const childZoom = portraitZoom[child.targetExecutionId] ?? 4
+                  return (
+                    <section
+                      key={child.targetExecutionId}
+                      className="portrait-gate-child"
+                      aria-label={`${child.emotion} artifact`}
+                    >
+                      <div className="portrait-gate-child-header">
+                        <span className="portrait-gate-emotion">{child.emotion}</span>
+                        <span className="node-status" data-status={child.status}>
+                          {child.status}
+                        </span>
+                      </div>
+                      {child.sha256 === null ? null : child.refused ? (
+                        <p className="artifact-read">Checksum did not match.</p>
+                      ) : child.url ? (
+                        <div className="image-compare-stage" data-media-type="image">
+                          <div className="image-compare">
+                            <div className="image-compare-header">
+                              <span className="image-native-size">
+                                {child.width} × {child.height}
+                              </span>
+                              <div className="image-zoom-controls" role="group" aria-label="Magnification">
+                                {[2, 4, 8].map((factor) => (
+                                  <button
+                                    key={factor}
+                                    type="button"
+                                    className="image-zoom-button"
+                                    aria-pressed={childZoom === factor}
+                                    onClick={() =>
+                                      setPortraitZoom((current) => ({ ...current, [child.targetExecutionId]: factor }))
+                                    }
+                                  >
+                                    {factor}x
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="image-compare-views">
+                              <div className="image-compare-pane">
+                                <span className="image-compare-label">Native</span>
+                                <img
+                                  className="image-compare-native"
+                                  src={child.url}
+                                  width={child.width}
+                                  height={child.height}
+                                  alt={`${child.emotion} generated image at native size`}
+                                />
+                              </div>
+                              <div className="image-compare-pane">
+                                <span className="image-compare-label">Magnified ({childZoom}x)</span>
+                                <img
+                                  className="image-compare-magnified"
+                                  src={child.url}
+                                  width={child.width * childZoom}
+                                  height={child.height * childZoom}
+                                  alt={`${child.emotion} generated image magnified ${childZoom}x`}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                          {child.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
+                        </div>
+                      ) : null}
+                      {child.criticStatus === 'waiting for approval' || child.criticStatus === 'needs decision' ? (
+                        <ol className="checklist-result">
+                          {child.checklistRows.map((row) => (
+                            <li key={row.itemId}>
+                              <span className="checklist-item-id">{row.itemId}</span>
+                              <span className="checklist-item-result">{row.result}</span>
+                              <span className="checklist-item-reason">{row.reason ?? ''}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : null}
+                      {child.criticStatus === 'waiting for approval' ? (
+                        <div className="decision-cluster" role="group" aria-label={`Waiting for approval: ${child.emotion}`}>
+                          {!child.refused && child.sha256 !== null ? (
+                            <button
+                              type="button"
+                              className="decision-accept"
+                              onClick={() => void admitAccept(child)}
+                              onKeyDown={(event) => {
+                                if (event.key !== 'Enter') return
+                                event.preventDefault()
+                                void admitAccept(child)
+                              }}
+                            >
+                              Accept
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="decision-action"
+                            onClick={() => void admitReject(child, false)}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter') return
+                              event.preventDefault()
+                              void admitReject(child, false)
+                            }}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : null}
+                      {child.criticStatus === 'needs decision' ? (
+                        <div className="decision-cluster" role="group" aria-label={`Needs decision: ${child.emotion}`}>
+                          <button
+                            type="button"
+                            className="decision-action"
+                            onClick={() => void admitReject(child, false)}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter') return
+                              event.preventDefault()
+                              void admitReject(child, false)
+                            }}
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            className="decision-action"
+                            onClick={() => void admitEditAndRerun(child, false)}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter') return
+                              event.preventDefault()
+                              void admitEditAndRerun(child, false)
+                            }}
+                          >
+                            Edit and rerun
+                          </button>
+                          <button
+                            type="button"
+                            className="decision-action"
+                            onClick={() => void admitRaiseBound(child, false)}
+                            onKeyDown={(event) => {
+                              if (event.key !== 'Enter') return
+                              event.preventDefault()
+                              void admitRaiseBound(child, false)
+                            }}
+                          >
+                            Raise the bound
+                          </button>
+                        </div>
+                      ) : null}
+                    </section>
+                  )
+                })}
+              </div>
+            ) : null}
+            {!portraitGateActive &&
+            opened &&
             (historySheet || !opened.nodeId || (selected && opened.nodeId === selected.id)) ? (
               <>
                 {opened.refused ? (
@@ -2767,7 +3111,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                     </p>
                   ) : null,
                 )
-              : selectedIsImageOutput && (!opened || opened.refused || opened.mediaType !== 'image')
+              : !portraitGateActive && selectedIsImageOutput && (!opened || opened.refused || opened.mediaType !== 'image')
                 ? previews.map((preview) =>
                     preview.mediaType === pngMediaType ? (
                       preview.url ? (
@@ -3234,11 +3578,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function executionChildIndex(executionId: string, parentId: string): number {
+  const prefix = `${parentId}.`
+  if (executionId.startsWith(prefix)) {
+    const parsed = Number.parseInt(executionId.slice(prefix.length), 10)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  const dot = executionId.lastIndexOf('.')
+  if (dot >= 0) {
+    const parsed = Number.parseInt(executionId.slice(dot + 1), 10)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  return Number.MAX_SAFE_INTEGER
+}
+
+async function verifyPortraitPng(
+  client: GraphClient,
+  sha256: string,
+): Promise<{ url: string; width: number; height: number } | null> {
+  try {
+    const bytes = await client.readBlob(sha256)
+    const hash = await digestHex(bytes)
+    if (hash !== sha256) return null
+    const dims = pngDimensions(bytes)
+    if (!dims) return null
+    return { url: pngDataUrl(bytes), width: dims.width, height: dims.height }
+  } catch {
+    return null
+  }
+}
+
 function planFromSnapshot(
   snapshot: unknown,
-): { id: string; graphNodeId: string; typeId: string; config: Record<string, unknown> }[] | null {
+): { id: string; graphNodeId: string; typeId: string; config: Record<string, unknown>; meta: Record<string, unknown> }[] | null {
   if (!isRecord(snapshot) || !isRecord(snapshot.plan) || !Array.isArray(snapshot.plan.executions)) return null
-  const executions: { id: string; graphNodeId: string; typeId: string; config: Record<string, unknown> }[] = []
+  const executions: {
+    id: string
+    graphNodeId: string
+    typeId: string
+    config: Record<string, unknown>
+    meta: Record<string, unknown>
+  }[] = []
   for (const item of snapshot.plan.executions) {
     if (!isRecord(item)) continue
     if (typeof item.id !== 'string' || typeof item.graphNodeId !== 'string' || typeof item.typeId !== 'string') continue
@@ -3248,6 +3628,7 @@ function planFromSnapshot(
       graphNodeId: item.graphNodeId,
       typeId: item.typeId,
       config: item.config,
+      meta: isRecord(item.meta) ? item.meta : {},
     })
   }
   return executions

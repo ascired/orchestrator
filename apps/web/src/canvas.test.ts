@@ -5035,5 +5035,600 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
     css,
     /\.node-emotions\s*\{[^}]*font-family:\s*"IBM Plex Sans"[^}]*font-size:\s*12px[^}]*font-weight:\s*600[^}]*line-height:\s*1\.3[^}]*letter-spacing:\s*0\.04em/s,
   )
+  assert.equal(document.body.textContent?.includes('Same person is your call.'), false)
+  assert.equal(document.querySelector('.inspector')?.getAttribute('data-gate'), 'no')
+  await view.cleanup()
+})
+
+test('grouped portrait gate sheet renders all children of one parent in index order with per-child compare and gate actions', async () => {
+  const pngBytes = Uint8Array.from(
+    Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    ),
+  )
+  const pngSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', pngBytes))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  const exemplarBytes2 = Uint8Array.from(
+    Buffer.from(
+      '89504e470d0a1a0a0000000d494844520000000200000002080600000072b60d240000000b49444154789c6360000200000500017a5e8f290000000049454e44ae426082',
+      'hex',
+    ),
+  )
+  const exemplarSha2 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', exemplarBytes2))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  const corruptSha = 'e'.repeat(64)
+
+  const portraitType: NodeTypeEntry = {
+    typeId: 'game.portrait',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['character', 'emotions'],
+      properties: {
+        character: { type: 'string', minLength: 1, title: 'Character' },
+        emotions: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, title: 'Emotions' },
+      },
+    },
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const visionCriticType: NodeTypeEntry = {
+    typeId: 'core.critic-vision',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['checklist', 'targetNodeId'],
+      properties: {
+        checklist: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['itemId', 'text'],
+            properties: { itemId: { type: 'string' }, text: { type: 'string' } },
+          },
+          title: 'Checklist',
+        },
+        targetNodeId: { type: 'string', title: 'Target' },
+        bound: { type: 'integer', title: 'Bound' },
+      },
+    },
+    ports: [],
+    targetMediaType: 'image',
+  }
+
+  const graphId = '00000000-0000-4000-8000-000000000201'
+  const portraitA = '00000000-0000-4000-8000-000000000202'
+  const criticA = '00000000-0000-4000-8000-000000000203'
+  const portraitB = '00000000-0000-4000-8000-000000000204'
+  const criticB = '00000000-0000-4000-8000-000000000205'
+  const runId = '00000000-0000-4000-8000-000000000206'
+
+  const decides: { executionId: string; sha256: string; action: string }[] = []
+  const edits: { executionId: string; config: Record<string, unknown>; checklist?: { itemId: string; text: string }[] }[] = []
+  const raises: { executionId: string; bound: number }[] = []
+
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [portraitType, visionCriticType]
+    },
+    async listExemplars() {
+      return [
+        { sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length },
+        { sha256: exemplarSha2, mediaType: 'image/png', byteLength: exemplarBytes2.length },
+      ]
+    },
+    async readBlob(sha256) {
+      if (sha256 === pngSha) return pngBytes
+      if (sha256 === exemplarSha2) return exemplarBytes2
+      if (sha256 === corruptSha) return new Uint8Array([1, 2, 3])
+      throw new Error('missing')
+    },
+    async list() {
+      return [{ id: graphId, name: 'Grouped Portraits' }]
+    },
+    async open() {
+      return {
+        schemaVersion: 1,
+        id: graphId,
+        name: 'Grouped Portraits',
+        nodes: [
+          {
+            id: portraitA,
+            typeId: 'game.portrait',
+            position: { x: 80, y: 80 },
+            config: { character: 'Kai', emotions: ['calm', 'angry', 'sad'] },
+          },
+          {
+            id: criticA,
+            typeId: 'core.critic-vision',
+            position: { x: 360, y: 80 },
+            config: {
+              checklist: [{ itemId: 'item-1', text: 'Clear expression' }],
+              targetNodeId: portraitA,
+              bound: 1,
+            },
+          },
+          {
+            id: portraitB,
+            typeId: 'game.portrait',
+            position: { x: 80, y: 240 },
+            config: { character: 'Rin', emotions: ['happy'] },
+          },
+          {
+            id: criticB,
+            typeId: 'core.critic-vision',
+            position: { x: 360, y: 240 },
+            config: {
+              checklist: [{ itemId: 'item-2', text: 'Smile' }],
+              targetNodeId: portraitB,
+              bound: 1,
+            },
+          },
+        ],
+        edges: [],
+      }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_id, onEvent) {
+      onEvent({
+        runId,
+        executionId: `${portraitA}.0`,
+        graphNodeId: portraitA,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length, meta: { character: 'Kai', emotion: 'calm', canonChecked: 'no' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${portraitA}.1`,
+        graphNodeId: portraitA,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: corruptSha, mediaType: 'image/png', byteLength: 3, meta: { character: 'Kai', emotion: 'angry', canonChecked: 'yes' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${portraitA}.2`,
+        graphNodeId: portraitA,
+        status: 'running',
+        delta: null,
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${criticA}.0`,
+        graphNodeId: criticA,
+        status: 'waiting for approval',
+        delta: null,
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${criticA}.1`,
+        graphNodeId: criticA,
+        status: 'needs decision',
+        delta: 'jawline shifted',
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${criticA}.2`,
+        graphNodeId: criticA,
+        status: 'idle',
+        delta: null,
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${portraitB}.0`,
+        graphNodeId: portraitB,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: pngSha, mediaType: 'image/png', byteLength: pngBytes.length, meta: { character: 'Rin', emotion: 'happy', canonChecked: 'yes' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${criticB}.0`,
+        graphNodeId: criticB,
+        status: 'waiting for approval',
+        delta: null,
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      return () => {}
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              // Deliberately list child 1 before child 0 to verify child-index sorting
+              {
+                id: `${portraitA}.1`,
+                graphNodeId: portraitA,
+                typeId: 'game.portrait',
+                config: { character: 'Kai', emotion: 'angry' },
+                meta: { character: 'Kai', emotion: 'angry' },
+              },
+              {
+                id: `${portraitA}.0`,
+                graphNodeId: portraitA,
+                typeId: 'game.portrait',
+                config: { character: 'Kai', emotion: 'calm' },
+                meta: { character: 'Kai', emotion: 'calm' },
+              },
+              {
+                id: `${portraitA}.2`,
+                graphNodeId: portraitA,
+                typeId: 'game.portrait',
+                config: { character: 'Kai', emotion: 'sad' },
+                meta: { character: 'Kai', emotion: 'sad' },
+              },
+              {
+                id: `${criticA}.0`,
+                graphNodeId: criticA,
+                typeId: 'core.critic-vision',
+                config: { checklist: [{ itemId: 'item-1', text: 'Clear expression' }], targetNodeId: `${portraitA}.0`, bound: 1 },
+              },
+              {
+                id: `${criticA}.1`,
+                graphNodeId: criticA,
+                typeId: 'core.critic-vision',
+                config: { checklist: [{ itemId: 'item-1', text: 'Clear expression' }], targetNodeId: `${portraitA}.1`, bound: 1 },
+              },
+              {
+                id: `${criticA}.2`,
+                graphNodeId: criticA,
+                typeId: 'core.critic-vision',
+                config: { checklist: [{ itemId: 'item-1', text: 'Clear expression' }], targetNodeId: `${portraitA}.2`, bound: 1 },
+              },
+              {
+                id: `${portraitB}.0`,
+                graphNodeId: portraitB,
+                typeId: 'game.portrait',
+                config: { character: 'Rin', emotion: 'happy' },
+                meta: { character: 'Rin', emotion: 'happy' },
+              },
+              {
+                id: `${criticB}.0`,
+                graphNodeId: criticB,
+                typeId: 'core.critic-vision',
+                config: { checklist: [{ itemId: 'item-2', text: 'Smile' }], targetNodeId: `${portraitB}.0`, bound: 1 },
+              },
+            ],
+          },
+        },
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'checklist-result',
+            at: '2026-11-25T00:00:00.000Z',
+            executionId: `${criticA}.0`,
+            sha256s: [pngSha],
+            rows: [{ itemId: 'item-1', result: 'met', reason: null }],
+          },
+          {
+            seq: 2,
+            kind: 'checklist-result',
+            at: '2026-11-25T00:00:01.000Z',
+            executionId: `${criticA}.1`,
+            sha256s: [corruptSha],
+            rows: [{ itemId: 'item-1', result: 'missed', reason: 'jawline shifted' }],
+          },
+        ],
+      }
+    },
+    async decide(_runId, input) {
+      decides.push(input)
+      return { runId, executionId: input.executionId }
+    },
+    async editAndRerun(_runId, input) {
+      edits.push(input)
+      return { runId, executionId: input.executionId }
+    },
+    async raiseTheBound(_runId, input) {
+      raises.push(input)
+      return { runId, executionId: input.executionId }
+    },
+  })
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    button('Grouped Portraits').click()
+  })
+  // Choose two exemplars in reverse order to verify start order is preserved
+  const exemplarButtons = [...document.querySelectorAll<HTMLButtonElement>('.exemplar-choose')]
+  assert.equal(exemplarButtons.length, 2)
+  await act(async () => {
+    exemplarButtons[1]?.click()
+  })
+  await act(async () => {
+    exemplarButtons[0]?.click()
+  })
+  await act(async () => {
+    button('Start').click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  // Open portraitA inspector
+  await act(async () => {
+    document.querySelector<HTMLElement>(`.react-flow__node[data-id="${portraitA}"]`)?.click()
+    for (let attempt = 0; document.querySelector('.portrait-gate-sheet') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+
+  const inspector = document.querySelector('.inspector')
+  assert.equal(inspector?.getAttribute('data-gate'), 'yes')
+  const sheet = document.querySelector('.portrait-gate-sheet')
+  assert.ok(sheet)
+  assert.ok(sheet.textContent?.includes('Same person is your call.'))
+
+  // Exemplars rendered once in start order (exemplarSha2 then pngSha)
+  const exemplarImgs = [...sheet.querySelectorAll<HTMLImageElement>('img[aria-label="style exemplar"]')]
+  assert.equal(exemplarImgs.length, 2)
+  assert.equal(exemplarImgs[0]?.src.includes(Buffer.from(exemplarBytes2).toString('base64')), true)
+  assert.equal(exemplarImgs[1]?.src.includes(Buffer.from(pngBytes).toString('base64')), true)
+
+  // Only portraitA's children appear, in child-index order (calm, angry, sad); portraitB's happy is excluded
+  const childSections = [...sheet.querySelectorAll<HTMLElement>('.portrait-gate-child')]
+  assert.deepEqual(
+    childSections.map((el) => el.getAttribute('aria-label')),
+    ['calm artifact', 'angry artifact', 'sad artifact'],
+  )
+
+  // Child 0 (calm): valid PNG, canonChecked: 'no', waiting for approval -> Accept & Reject
+  const calm = childSections[0]!
+  assert.equal(calm.querySelector('.image-native-size')?.textContent, '1 × 1')
+  assert.equal(calm.querySelector('.canon-note')?.textContent, 'Not canon-checked.')
+  const calmZoomButtons = [...calm.querySelectorAll<HTMLButtonElement>('.image-zoom-button')]
+  assert.equal(calmZoomButtons.length, 3)
+  const calmZoom2x = calmZoomButtons.find((btn) => btn.textContent === '2x')
+  const calmZoom8x = calmZoomButtons.find((btn) => btn.textContent === '8x')
+  const calmMagnified = calm.querySelector<HTMLImageElement>('img.image-compare-magnified')
+  assert.ok(calmZoom2x && calmZoom8x && calmMagnified)
+  await act(async () => {
+    calmZoom2x.click()
+  })
+  assert.equal(calmZoom2x.getAttribute('aria-pressed'), 'true')
+  assert.equal(calmZoom8x.getAttribute('aria-pressed'), 'false')
+  assert.equal(calm.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (2x)')
+  assert.equal(calmMagnified.getAttribute('width'), '2')
+  assert.equal(calmMagnified.getAttribute('height'), '2')
+  await act(async () => {
+    calmZoom8x.click()
+  })
+  assert.equal(calmZoom8x.getAttribute('aria-pressed'), 'true')
+  assert.equal(calmZoom2x.getAttribute('aria-pressed'), 'false')
+  assert.equal(calm.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (8x)')
+  assert.equal(calmMagnified.getAttribute('width'), '8')
+  assert.equal(calmMagnified.getAttribute('height'), '8')
+
+  const calmButtons = [...calm.querySelectorAll<HTMLButtonElement>('.decision-cluster button')]
+  assert.deepEqual(
+    calmButtons.map((btn) => btn.textContent),
+    ['Accept', 'Reject'],
+  )
+
+  // Child 1 (angry): corrupt bytes -> Checksum did not match, no image, missed reason + Reject/Edit and rerun/Raise the bound, no Accept
+  const angry = childSections[1]!
+  assert.equal(angry.querySelector('.artifact-read')?.textContent, 'Checksum did not match.')
+  assert.equal(angry.querySelector('img'), null)
+  assert.equal(angry.querySelector('.checklist-item-reason')?.textContent, 'jawline shifted')
+  const angryButtons = [...angry.querySelectorAll<HTMLButtonElement>('.decision-cluster button')]
+  assert.deepEqual(
+    angryButtons.map((btn) => btn.textContent),
+    ['Reject', 'Edit and rerun', 'Raise the bound'],
+  )
+
+  // Child 2 (sad): no output ref yet -> own status word, no image, no gate buttons
+  const sad = childSections[2]!
+  assert.equal(sad.querySelector('.node-status')?.textContent, 'running')
+  assert.equal(sad.querySelector('img'), null)
+  assert.equal(sad.querySelector('.decision-cluster'), null)
+
+  // Keyboard Enter on Child 0 Accept targets portraitA.0 with pngSha
+  const acceptBtn = calmButtons[0]!
+  const rejectBtn = calmButtons[1]!
+  await act(async () => {
+    acceptBtn.focus()
+    acceptBtn.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(decides, [{ executionId: `${portraitA}.0`, sha256: pngSha, action: 'accept' }])
+
+  // Keyboard Enter on Child 0 Reject targets portraitA.0 with action 'reject'
+  await act(async () => {
+    rejectBtn.focus()
+    rejectBtn.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(decides, [
+    { executionId: `${portraitA}.0`, sha256: pngSha, action: 'accept' },
+    { executionId: `${portraitA}.0`, sha256: pngSha, action: 'reject' },
+  ])
+
+  // Child 1 Edit and rerun targets portraitA.1; Raise the bound targets criticA.1
+  await act(async () => {
+    angryButtons[1]?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(edits, [
+    {
+      executionId: `${portraitA}.1`,
+      config: { character: 'Kai', emotion: 'angry' },
+      checklist: [{ itemId: 'item-1', text: 'Clear expression' }],
+    },
+  ])
+  await act(async () => {
+    angryButtons[2]?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(raises, [{ executionId: `${criticA}.1`, bound: 1 }])
+
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /\.main:has\(>\s*\.inspector\[data-gate="yes"\]\)\s*\{[^}]*50%/s)
+  assert.match(css, /\.portrait-gate-sheet\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
+  assert.match(css, /\.portrait-gate-child\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
+
+  await view.cleanup()
+})
+
+test('grouped portrait gate omits Accept when waiting for approval child fails checksum', async () => {
+  const corruptSha = 'f'.repeat(64)
+  const portraitType: NodeTypeEntry = {
+    typeId: 'game.portrait',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['character', 'emotions'],
+      properties: {
+        character: { type: 'string', minLength: 1, title: 'Character' },
+        emotions: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, title: 'Emotions' },
+      },
+    },
+    ports: [
+      { id: 'image', direction: 'in', mediaType: 'image', required: false },
+      { id: 'image', direction: 'out', mediaType: 'image', required: true },
+    ],
+    targetMediaType: null,
+  }
+  const visionCriticType: NodeTypeEntry = {
+    typeId: 'core.critic-vision',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      required: ['checklist', 'targetNodeId'],
+      properties: {
+        checklist: { type: 'array', items: { type: 'object', required: ['itemId', 'text'], properties: { itemId: { type: 'string' }, text: { type: 'string' } } }, title: 'Checklist' },
+        targetNodeId: { type: 'string', title: 'Target' },
+      },
+    },
+    ports: [],
+    targetMediaType: 'image',
+  }
+  const graphId = '00000000-0000-4000-8000-000000000301'
+  const portraitId = '00000000-0000-4000-8000-000000000302'
+  const criticId = '00000000-0000-4000-8000-000000000303'
+  const runId = '00000000-0000-4000-8000-000000000304'
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [portraitType, visionCriticType]
+    },
+    async readBlob() {
+      return new Uint8Array([1, 2, 3])
+    },
+    async list() {
+      return [{ id: graphId, name: 'Refused Portrait' }]
+    },
+    async open() {
+      return {
+        schemaVersion: 1,
+        id: graphId,
+        name: 'Refused Portrait',
+        nodes: [
+          { id: portraitId, typeId: 'game.portrait', position: { x: 80, y: 80 }, config: { character: 'Kai', emotions: ['calm'] } },
+          { id: criticId, typeId: 'core.critic-vision', position: { x: 360, y: 80 }, config: { checklist: [{ itemId: 'item-1', text: 'Clear' }], targetNodeId: portraitId } },
+        ],
+        edges: [],
+      }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_id, onEvent) {
+      onEvent({
+        runId,
+        executionId: `${portraitId}.0`,
+        graphNodeId: portraitId,
+        status: 'completed',
+        delta: null,
+        artifacts: [{ sha256: corruptSha, mediaType: 'image/png', byteLength: 3, meta: { character: 'Kai', emotion: 'calm', canonChecked: 'yes' } }],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      onEvent({
+        runId,
+        executionId: `${criticId}.0`,
+        graphNodeId: criticId,
+        status: 'waiting for approval',
+        delta: null,
+        artifacts: [],
+        tokenIn: null,
+        tokenOut: null,
+      })
+      return () => {}
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              { id: `${portraitId}.0`, graphNodeId: portraitId, typeId: 'game.portrait', config: { character: 'Kai', emotion: 'calm' }, meta: { character: 'Kai', emotion: 'calm' } },
+              { id: `${criticId}.0`, graphNodeId: criticId, typeId: 'core.critic-vision', config: { checklist: [{ itemId: 'item-1', text: 'Clear' }], targetNodeId: `${portraitId}.0` } },
+            ],
+          },
+        },
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          { seq: 1, kind: 'checklist-result', at: '2026-11-25T00:00:00.000Z', executionId: `${criticId}.0`, sha256s: [corruptSha], rows: [{ itemId: 'item-1', result: 'met', reason: null }] },
+        ],
+      }
+    },
+  })
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    button('Refused Portrait').click()
+  })
+  await act(async () => {
+    button('Start').click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  await act(async () => {
+    document.querySelector<HTMLElement>(`.react-flow__node[data-id="${portraitId}"]`)?.click()
+    for (let attempt = 0; document.querySelector('.portrait-gate-sheet') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const child = document.querySelector('.portrait-gate-child')
+  assert.ok(child)
+  assert.equal(child.querySelector('.artifact-read')?.textContent, 'Checksum did not match.')
+  const buttons = [...child.querySelectorAll<HTMLButtonElement>('.decision-cluster button')].map((btn) => btn.textContent)
+  assert.deepEqual(buttons, ['Reject'])
   await view.cleanup()
 })

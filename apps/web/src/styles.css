@@ -164,6 +164,10 @@ select:focus {
   overflow: hidden;
 }
 
+.main:has(> .inspector[data-gate="yes"]) {
+  grid-template-columns: 320px minmax(0, 1fr) 50%;
+}
+
 /* ── Left sidebar ───────────────────────────────────────────────── */
 
 .sidebar {
@@ -1491,10 +1495,61 @@ select.field-control {
   box-shadow: none;
 }
 
+/* ── Grouped portrait gate sheet ────────────────────────────────── */
+
+.portrait-gate-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.portrait-gate-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.portrait-gate-child {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+.portrait-gate-child-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.portrait-gate-emotion {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .image-compare,
   .image-compare *,
-  .style-exemplar-image {
+  .style-exemplar-image,
+  .portrait-gate-sheet,
+  .portrait-gate-child,
+  .portrait-gate-child * {
     transition: none;
     animation: none;
   }
