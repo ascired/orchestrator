@@ -22,29 +22,43 @@
   font-display: swap;
 }
 
+/* ── Design tokens ──────────────────────────────────────────────── */
+
 :root {
-  --surface: #F3F4F6;
+  --surface: #F8FAFC;
   --raised: #FFFFFF;
-  --ink: #1B1E23;
-  --muted: #5E6772;
-  --line: #767C88;
+  --ink: #0F172A;
+  --muted: #64748B;
+  --line: #E2E8F0;
   --accent: #0E6B56;
   --accent-foreground: #FFFFFF;
   --danger: #8E2A2A;
   --local: #1E4D78;
   --hosted: #5C3D7A;
+  --legacy-surface: #F3F4F6;
+  --legacy-ink: #1B1E23;
+  --legacy-muted: #5E6772;
+  --legacy-line: #767C88;
+  --radius: 6px;
   color-scheme: light;
 }
+
+/* ── Reset & full-viewport lock ─────────────────────────────────── */
 
 html {
   color-scheme: light;
 }
 
-body {
+html, body, #root {
+  height: 100%;
   margin: 0;
+  overflow: hidden;
+}
+
+body {
   background: var(--surface);
   color: var(--ink);
-  font-family: "IBM Plex Sans", sans-serif;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
   font-size: 14px;
   font-weight: 400;
   line-height: 1.45;
@@ -55,12 +69,14 @@ input,
 textarea,
 select {
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.45;
+  line-height: 1.5;
   letter-spacing: normal;
   color: var(--ink);
 }
+
+/* ── Focus ring ─────────────────────────────────────────────────── */
 
 button:focus,
 input:focus,
@@ -76,122 +92,272 @@ select:focus,
   outline-offset: 2px;
 }
 
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+.graphs-panel:focus-visible,
+.prior-runs-panel:focus-visible,
+.run-record:focus-visible,
+.tier-routes-panel:focus-visible,
+.export-dialog:focus-visible,
+.react-flow__node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:focus,
+button:focus-visible,
+.graphs-panel:focus,
+.graphs-panel:focus-visible,
+.prior-runs-panel:focus,
+.prior-runs-panel:focus-visible,
+.run-record:focus,
+.run-record:focus-visible,
+.tier-routes-panel:focus,
+.tier-routes-panel:focus-visible,
+.export-dialog:focus,
+.export-dialog:focus-visible {
+  outline: none;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* ── App shell grid ─────────────────────────────────────────────── */
+
 .shell {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: 12px;
-  box-sizing: border-box;
-  min-height: 100vh;
-  padding: 16px;
-  background: var(--surface);
+  display: grid;
+  grid-template-rows: 48px minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
 }
 
-.canvas {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 12px;
-  min-width: min(100%, 28rem);
-  min-height: 70vh;
-}
-
+.topbar,
 .toolbar {
   display: flex;
-  gap: 8px;
   align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 48px;
+  padding: 0 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  min-height: 0;
+  box-sizing: border-box;
 }
 
-.node-type-offer,
-.node-type-label,
-.node-type-ids {
+.topbar-spacer {
+  flex: 1 1 auto;
+}
+
+/* ── Main 3-column area ─────────────────────────────────────────── */
+
+.main {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr) 400px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── Left sidebar ───────────────────────────────────────────────── */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  min-height: 0;
+  background: var(--raised);
+  border-right: 1px solid var(--line);
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-bottom: 1px solid #E2E8F0;
+}
+
+.sidebar-section:last-child {
+  border-bottom: none;
+}
+
+.sidebar-heading {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+/* ── Node type chips ────────────────────────────────────────────── */
+
+.node-type-offer {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
+.node-type-label {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.node-type-label .node-type-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: "IBM Plex Mono", monospace;
+}
+
 .node-type-ids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.start,
-.save,
-.place,
-.graphs-open,
-.prior-runs-open,
-.tier-routes-open,
-.export-open,
-.tier-clear,
-.checklist-add,
-.checklist-remove,
-.execution-retry,
-.decision-action,
-.decision-accept,
-.row-open,
-.name-field,
-.node-type-field {
-  box-sizing: border-box;
-  min-width: 24px;
-  min-height: 24px;
-  box-shadow: none;
+.node-type-ids li {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.1s;
 }
 
-.start,
-.save,
-.place,
-.graphs-open,
-.prior-runs-open,
-.tier-routes-open,
-.export-open,
-.tier-clear,
-.checklist-add,
-.checklist-remove,
-.execution-retry,
-.decision-action {
-  padding: 4px 12px;
+.node-type-ids li:hover {
+  background: var(--line);
+}
+
+/* ── Canvas center area ─────────────────────────────────────────── */
+
+.canvas {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.canvas-notices {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.canvas-notices .notice {
+  pointer-events: auto;
+  padding: 6px 12px;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
+  font-size: 13px;
 }
 
-.decision-cluster {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid #8A4B08;
-  border-radius: 2px;
+.flow {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
 }
 
-.decision-action {
+.react-flow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color-scheme: light;
+  --xy-background-color: #F8FAFC;
+  background: var(--surface);
+}
+
+/* ── Graph nodes ────────────────────────────────────────────────── */
+
+.react-flow__node {
+  box-sizing: border-box;
+  width: 240px;
+  min-width: 240px;
+  max-width: 240px;
+  padding: 12px;
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--line);
-}
-
-.decision-accept {
-  padding: 8px;
+  border-radius: 4px;
+  box-shadow: none;
   font-family: "IBM Plex Sans", sans-serif;
   font-size: 14px;
   font-weight: 600;
-  color: var(--accent-foreground);
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 4px;
+  line-height: 1.45;
 }
 
-.start {
-  box-sizing: border-box;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 4px 12px;
-  color: var(--accent-foreground);
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 2px;
-  box-shadow: none;
+.node-type,
+.node-name,
+.node-instruction,
+.node-status {
+  margin: 0;
+}
+
+.node-type,
+.node-name {
+  overflow-wrap: anywhere;
+}
+
+.node-type {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.node-name {
+  font-size: 13px;
+}
+
+.node-instruction {
+  white-space: pre-wrap;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.node-status {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .node-status[data-status="queued"] {
@@ -234,7 +400,7 @@ select:focus,
 
 .node-delta {
   margin: 0;
-  color: #1B1E23;
+  color: var(--ink);
   font-weight: 400;
 }
 
@@ -259,7 +425,298 @@ select:focus,
   overflow-wrap: anywhere;
   text-align: left;
   white-space: normal;
+  cursor: pointer;
 }
+
+.react-flow__attribution {
+  box-shadow: none;
+}
+
+/* ── Right inspector ────────────────────────────────────────────── */
+
+.inspector {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  padding: 16px;
+  height: 100%;
+  overflow: hidden;
+  background: var(--raised);
+  border-left: 1px solid var(--line);
+}
+
+.inspector[data-gate="yes"] {
+  width: 50%;
+}
+
+.main > .inspector,
+.main > .inspector[data-gate="yes"] {
+  width: 100%;
+  padding: 0;
+}
+
+.inspector-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.inspector-node-type {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.inspector-cost {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.inspector-node-delete {
+  margin-left: auto;
+  height: 28px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--danger);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.inspector-node-delete:hover {
+  background: var(--surface);
+  border-color: var(--danger);
+}
+
+.inspector-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inspector-footer {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+
+/* ── Unified form controls ──────────────────────────────────────── */
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.field-control {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 4px 10px;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: none;
+}
+
+textarea.field-control {
+  resize: none;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  line-height: 1.5;
+  padding: 10px 12px;
+  height: auto;
+  min-height: 96px;
+}
+
+textarea.field-control.inspector-instruction {
+  min-height: 180px;
+}
+
+input.field-control,
+select.field-control {
+  box-sizing: border-box;
+}
+
+.field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.notice {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+/* ── Buttons: shared base ───────────────────────────────────────── */
+
+.start,
+.save,
+.place,
+.graphs-open,
+.prior-runs-open,
+.tier-routes-open,
+.export-open,
+.tier-clear,
+.checklist-add,
+.checklist-remove,
+.execution-retry,
+.decision-action,
+.decision-accept,
+.row-open,
+.name-field,
+.node-type-field,
+.bible-store,
+.exemplar-remove,
+.artifact-delete,
+.export-confirm {
+  box-sizing: border-box;
+  min-width: 24px;
+  min-height: 24px;
+  height: 32px;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.save,
+.place,
+.graphs-open,
+.prior-runs-open,
+.tier-routes-open,
+.export-open,
+.tier-clear,
+.checklist-add,
+.checklist-remove,
+.execution-retry,
+.decision-action,
+.bible-store,
+.artifact-delete,
+.export-confirm {
+  padding: 4px 12px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.save:hover,
+.place:hover,
+.graphs-open:hover,
+.prior-runs-open:hover,
+.tier-routes-open:hover,
+.export-open:hover,
+.tier-clear:hover,
+.checklist-add:hover,
+.checklist-remove:hover,
+.execution-retry:hover,
+.decision-action:hover,
+.bible-store:hover,
+.exemplar-remove:hover,
+.artifact-delete:hover,
+.export-confirm:hover {
+  background: var(--surface);
+}
+
+/* ── Accent button (Start) ──────────────────────────────────────── */
+
+.start {
+  min-width: 24px;
+  min-height: 24px;
+  height: 32px;
+  padding: 4px 20px;
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.start:hover {
+  opacity: 0.9;
+}
+
+/* ── Save badge ─────────────────────────────────────────────────── */
+
+.save-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+/* ── Decision cluster ───────────────────────────────────────────── */
+
+.decision-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #8A4B08;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.decision-accept {
+  min-width: 24px;
+  min-height: 24px;
+  height: 32px;
+  padding: 8px;
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── Execution list ─────────────────────────────────────────────── */
 
 .execution-list {
   display: flex;
@@ -280,7 +737,7 @@ select:focus,
 .execution-id,
 .execution-artifact {
   font-family: "IBM Plex Mono", monospace;
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .execution-artifact {
@@ -288,6 +745,23 @@ select:focus,
   text-align: left;
   background: transparent;
   border: 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.artifact-delete {
+  box-sizing: border-box;
+  min-width: 24px;
+  min-height: 24px;
+  height: 32px;
+  padding: 4px 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: none;
+  font-size: 13px;
+  cursor: pointer;
 }
 
 .artifact-text,
@@ -296,116 +770,121 @@ select:focus,
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.field-error {
-  margin: 0;
-  color: var(--ink);
   font-size: 14px;
-  font-weight: 400;
+  line-height: 1.5;
 }
 
-.notice {
-  margin: 0;
-  color: var(--ink);
-}
+/* ── Overlay panels, popovers, modals & bottom drawer ───────────── */
 
-.flow {
+.topbar-popover-anchor {
   position: relative;
-  flex: 1 1 480px;
-  width: 100%;
-  min-height: 480px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
 }
 
-.react-flow {
+.graphs-panel,
+.prior-runs-panel {
   position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  max-height: min(420px, calc(100dvh - 64px));
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.modal-backdrop {
+  position: fixed;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  color-scheme: light;
-  --xy-background-color: #F3F4F6;
-  background: var(--surface);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.22);
 }
 
-.react-flow__node {
-  box-sizing: border-box;
-  width: 240px;
-  min-width: 240px;
-  max-width: 240px;
-  padding: 12px;
-  color: var(--ink);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  box-shadow: none;
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 14px;
+.tier-routes-panel,
+.export-dialog {
+  width: min(460px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+}
+
+.run-record {
+  flex: 0 0 auto;
+  max-height: 260px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  border-radius: 0;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-title {
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.45;
-}
-
-.node-type,
-.node-name,
-.node-instruction,
-.node-status {
-  margin: 0;
-}
-
-.node-type,
-.node-name {
-  overflow-wrap: anywhere;
-}
-
-.node-type {
-  font-size: 12px;
+  text-transform: uppercase;
   letter-spacing: 0.04em;
+  color: var(--muted);
 }
 
-.node-instruction {
-  white-space: pre-wrap;
+.panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
 }
 
-.node-status {
-  display: inline-block;
-  width: fit-content;
-  max-width: 100%;
-  margin-top: 4px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 12px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
+.panel-close:hover {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
 }
 
-.react-flow__attribution {
-  box-shadow: none;
-}
+/* ── Graphs panel (overlay) ─────────────────────────────────────── */
 
 .graphs-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  background: var(--surface);
+  background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
+  border-radius: var(--radius);
 }
 
 .graphs-message {
   margin: 0;
-  color: var(--ink);
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .graph-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -415,12 +894,11 @@ select:focus,
   display: flex;
   gap: 8px;
   align-items: center;
-  padding: 12px;
+  padding: 8px 12px;
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
+  border-radius: var(--radius);
 }
 
 .row-open {
@@ -429,88 +907,63 @@ select:focus,
   text-align: left;
   background: transparent;
   border: 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.row-rename-open,
+.row-rename-confirm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.row-rename-open:hover {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.row-rename-confirm {
+  color: var(--accent);
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.row-rename-confirm:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: var(--accent);
+}
+
+.graph-row .name-field {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .name-field,
 .node-type-field {
   min-width: 8rem;
-  padding: 2px 8px;
+  height: 32px;
+  padding: 4px 10px;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
+  font-size: 13px;
 }
 
-.inspector {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex: 0 1 360px;
-  width: 360px;
-  max-width: 100%;
-  min-width: min(100%, 360px);
-  min-height: 240px;
-  padding: 16px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: none;
-}
-
-.inspector[data-gate="yes"] {
-  flex-basis: 50%;
-  width: 50%;
-}
-
-.field-label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.04em;
-}
-
-.field-control {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 8rem;
-  min-height: 24px;
-  padding: 2px 8px;
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.45;
-  letter-spacing: normal;
-  color: var(--ink);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
-}
-
-textarea.field-control {
-  resize: vertical;
-}
-
-input.field-control,
-textarea.field-control,
-select.field-control {
-  box-sizing: border-box;
-}
-
-.checklist-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.checklist-row .field-control {
-  flex: 1 1 auto;
-  width: auto;
-}
+/* ── Return strokes ─────────────────────────────────────────────── */
 
 .return-layer {
   position: absolute;
@@ -523,11 +976,13 @@ select.field-control {
 }
 
 .return-stroke {
-  stroke: #767C88;
+  stroke: var(--line);
   stroke-width: 1px;
   stroke-dasharray: 4 4;
   fill: none;
 }
+
+/* ── World Bible ────────────────────────────────────────────────── */
 
 .bible-control {
   display: flex;
@@ -540,6 +995,12 @@ select.field-control {
   border-radius: 4px;
 }
 
+.sidebar .bible-control {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+}
+
 .bible-label {
   display: flex;
   flex-direction: column;
@@ -548,6 +1009,35 @@ select.field-control {
   font-size: 12px;
   font-weight: 600;
   line-height: 1.3;
+  color: var(--muted);
+}
+
+.bible-select-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.bible-select-row .bible-version {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bible-delete {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--danger);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.bible-delete:hover {
+  background: var(--surface);
+  border-color: var(--danger);
 }
 
 .bible-version {
@@ -557,55 +1047,123 @@ select.field-control {
   line-height: 1.45;
   color: #1B1E23;
   background: #FFFFFF;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  height: 32px;
+  padding: 4px 10px;
+  box-sizing: border-box;
+}
+
+.bible-label-field {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.bible-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 220px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.bible-store {
+  width: 100%;
+}
+
+/* ── Exemplars ──────────────────────────────────────────────────── */
+
+.exemplar-control {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .exemplar-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.exemplar-remove {
-  box-sizing: border-box;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 4px 12px;
-  background: var(--raised);
+.exemplar-list li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
   border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
+  border-radius: var(--radius);
+  font-size: 12px;
 }
 
-.artifact-delete {
-  box-sizing: border-box;
-  min-width: 24px;
-  min-height: 24px;
+.exemplar-choose {
+  flex: 1;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  font-size: 12px;
+  font-family: "IBM Plex Mono", monospace;
+  color: var(--muted);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exemplar-choose[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.exemplar-remove {
+  flex: 0 0 auto;
   padding: 4px 12px;
-  color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 2px;
-  box-shadow: none;
+  font-size: 12px;
+  color: var(--ink);
 }
+
+.sidebar .exemplar-remove {
+  border-radius: var(--radius);
+}
+
+.exemplar-file {
+  font-size: 12px;
+}
+
+/* ── Prior runs ─────────────────────────────────────────────────── */
 
 .prior-runs-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  background: var(--surface);
+  background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
+  border-radius: var(--radius);
 }
 
 .prior-run-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -620,29 +1178,29 @@ select.field-control {
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 2px;
-  box-shadow: none;
 }
 
 .prior-run-row .row-open {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   align-items: flex-start;
 }
 
 .prior-run-title {
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--ink);
 }
 
 .prior-run-meta {
   font-family: "IBM Plex Mono", monospace;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--muted);
 }
+
+/* ── History sheet (run record) ──────────────────────────────────── */
 
 .run-record {
   display: flex;
@@ -651,10 +1209,10 @@ select.field-control {
   padding: 16px;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
   box-shadow: none;
   font-family: "IBM Plex Mono", monospace;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--ink);
 }
@@ -680,13 +1238,18 @@ select.field-control {
   background: transparent;
   border: 0;
   font-family: "IBM Plex Mono", monospace;
-  font-size: 13px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .style-exemplar {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
 }
+
+/* ── Tier routes panel ──────────────────────────────────────────── */
 
 .tier-routes-panel {
   display: flex;
@@ -714,10 +1277,9 @@ select.field-control {
 .tier-mode-local,
 .tier-mode-hosted,
 .tier-mode-unset {
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .tier-mode-local {
@@ -733,6 +1295,8 @@ select.field-control {
   margin: 0;
 }
 
+/* ── Export dialog ───────────────────────────────────────────────── */
+
 .export-dialog {
   display: flex;
   flex-direction: column;
@@ -744,10 +1308,9 @@ select.field-control {
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: none;
-  font-family: "IBM Plex Sans", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .export-label {
@@ -756,19 +1319,47 @@ select.field-control {
   gap: 8px;
 }
 
-.export-confirm {
-  box-sizing: border-box;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 4px 12px;
-  color: var(--ink);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  box-shadow: none;
-}
-
 .export-failure {
   margin: 0;
-  color: var(--ink);
+  color: var(--danger);
+}
+
+/* ── Checklist ──────────────────────────────────────────────────── */
+
+.checklist-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.checklist-row .field-control {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 72px;
+}
+
+.checklist-result {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.checklist-result li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.checklist-item-id {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.checklist-item-result {
+  font-weight: 600;
 }

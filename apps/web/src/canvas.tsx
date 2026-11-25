@@ -201,6 +201,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [listPhase, setListPhase] = useState<ListPhase>('unread')
   const [graphs, setGraphs] = useState<GraphSummary[]>([])
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [renamingId, setRenamingId] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [typePhase, setTypePhase] = useState<TypePhase>('unread')
   const [types, setTypes] = useState<NodeTypeEntry[]>([])
@@ -259,6 +260,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const pendingRetries = useRef(new Set<string>())
   const pendingGate = useRef(false)
   const artifactRequest = useRef(0)
+  const bibleReadRequest = useRef(0)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
   const sourceClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
@@ -288,6 +290,24 @@ export function Canvas({ client }: { client: GraphClient }) {
     window.addEventListener('mouseup', release)
     return () => window.removeEventListener('mouseup', release)
   }, [])
+
+  useEffect(() => {
+    if (!listOpen && !priorRunsOpen) return
+    function onPointerDown(event: MouseEvent) {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (listOpen) {
+        if (panelRef.current?.contains(target) || graphsButtonRef.current?.contains(target)) return
+        setListOpen(false)
+      }
+      if (priorRunsOpen) {
+        if (priorRunsPanelRef.current?.contains(target) || priorRunsButtonRef.current?.contains(target)) return
+        setPriorRunsOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => window.removeEventListener('mousedown', onPointerDown)
+  }, [listOpen, priorRunsOpen])
 
   useEffect(() => {
     if (!listOpen) return
@@ -740,6 +760,10 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   async function openList() {
+    setPriorRunsOpen(false)
+    setRoutesOpen(false)
+    setExportOpen(false)
+    setRenamingId(null)
     setListOpen(true)
     setListPhase('loading')
     try {
@@ -753,12 +777,16 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function closeList() {
+    setRenamingId(null)
     setListOpen(false)
   }
 
   async function openPriorRuns() {
     const graphId = documentRef.current.id
     if (!graphId) return
+    setListOpen(false)
+    setRoutesOpen(false)
+    setExportOpen(false)
     setPriorRunsOpen(true)
     setPriorRunsPhase('loading')
     try {
@@ -797,6 +825,9 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   async function openRoutes() {
+    setListOpen(false)
+    setPriorRunsOpen(false)
+    setExportOpen(false)
     setRoutesOpen(true)
     setRoutesPhase('loading')
     setCredentialPresent(null)
@@ -822,6 +853,9 @@ export function Canvas({ client }: { client: GraphClient }) {
     try {
       const result = await client.openRun(runId)
       if (!hasExportableAccept(result.records)) return
+      setListOpen(false)
+      setPriorRunsOpen(false)
+      setRoutesOpen(false)
       setExportFailure(null)
       setExportPath('')
       setExportConfirming(false)
@@ -1000,6 +1034,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         setAdoptedDocument(saved)
         setDocument(saved)
       }
+      setRenamingId(null)
       setNotice(null)
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -1221,6 +1256,66 @@ export function Canvas({ client }: { client: GraphClient }) {
       setNotice(null)
     } catch (error) {
       setNotice(noticeFrom(error))
+    }
+  }
+
+  async function deleteBibleVersion() {
+    if (!pinnedId) return
+    try {
+      await client.deleteBibleVersion(pinnedId)
+      const next = await client.listBibleVersions()
+      setVersions(next)
+      setBiblePhase('ready')
+      setPinnedId('')
+      setBibleLabel('')
+      setBibleText('')
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  function deleteSelectedNode() {
+    if (!selectedId) return
+    const targetId = selectedId
+    const current = documentRef.current
+    const nextNodes = current.nodes
+      .filter((node) => node.id !== targetId)
+      .map((node) => {
+        if (node.config.targetNodeId !== targetId) return node
+        const config = { ...node.config }
+        delete config.targetNodeId
+        return { ...node, config }
+      })
+    const nextEdges = current.edges.filter((edge) => edge.source !== targetId && edge.target !== targetId)
+    const next = { ...current, nodes: nextNodes, edges: nextEdges }
+    documentRef.current = next
+    setDocument(next)
+    armed.current = null
+    setSelectedId(null)
+    setGateDraft(null)
+    if (opened?.nodeId === targetId) setOpened(null)
+    clearEdgeNotice()
+  }
+
+  async function selectBibleVersion(nextId: string) {
+    setPinnedId(nextId)
+    const request = ++bibleReadRequest.current
+    if (nextId === '') {
+      setBibleLabel('')
+      setBibleText('')
+      return
+    }
+    const version = versions.find((item) => item.id === nextId)
+    if (!version) return
+    setBibleLabel(version.label)
+    try {
+      const bytes = await client.readBlob(version.sha256)
+      if (request !== bibleReadRequest.current) return
+      setBibleText(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    } catch {
+      if (request !== bibleReadRequest.current) return
+      setBibleText('')
     }
   }
 
@@ -1487,748 +1582,965 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   return (
     <div className="shell">
-      <section
-        className="canvas"
-        data-document-id={document.id ?? ''}
-        data-node-count={document.nodes.length}
-        data-exemplar-order={chosen.join(' ')}
-      >
-        <div className="toolbar">
-          <div className="bible-control" data-bible-phase={biblePhase}>
-            <label className="bible-label">
-              World Bible
-              {biblePhase === 'ready' ? (
-                <select
-                  className="bible-version"
-                  value={pinnedId}
-                  onChange={(event) => {
-                    setPinnedId(event.target.value)
-                  }}
-                >
-                  <option value="">None</option>
-                  {versions.map((version) => (
-                    <option key={version.id} value={version.id}>
-                      {version.label}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-            </label>
-            {biblePhase === 'failed' ? (
-              <p className="notice" role="alert" data-bible-list-error>
-                Couldn't read the list.
-              </p>
-            ) : null}
-            {biblePhase === 'ready' ? (
-              <>
-                <input
-                  className="bible-label-field"
-                  aria-label="Version label"
-                  value={bibleLabel}
-                  onChange={(event) => {
-                    setBibleLabel(event.target.value)
-                  }}
-                />
-                <textarea
-                  className="bible-text"
-                  aria-label="Version text"
-                  value={bibleText}
-                  onChange={(event) => {
-                    setBibleText(event.target.value)
-                  }}
-                />
-                <button type="button" className="bible-store" onClick={() => void storeVersion()}>
-                  Store
-                </button>
-              </>
-            ) : null}
-          </div>
-          <div className="exemplar-control" data-exemplar-phase={exemplarPhase}>
-            {exemplarPhase === 'failed' ? (
-              <p className="notice" role="alert" data-exemplar-list-error>
-                Couldn't read the list.
-              </p>
-            ) : null}
-            {exemplarPhase === 'ready' ? (
-              <>
-                <input
-                  className="exemplar-file"
-                  type="file"
-                  aria-label="Exemplar"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    event.target.value = ''
-                    if (file) void uploadExemplar(file)
-                  }}
-                />
-                <ul className="exemplar-list">
-                  {exemplars.map((exemplar) => {
-                    const choiceIndex = chosen.indexOf(exemplar.sha256)
-                    return (
-                      <li key={exemplar.sha256}>
-                        <button
-                          type="button"
-                          className="exemplar-choose"
-                          data-sha256={exemplar.sha256}
-                          data-choice-index={choiceIndex < 0 ? undefined : choiceIndex}
-                          aria-pressed={choiceIndex >= 0}
-                          onClick={() => {
-                            chooseExemplar(exemplar.sha256)
-                          }}
-                        >
-                          {exemplar.mediaType} {exemplar.byteLength}
-                        </button>
-                        <button
-                          type="button"
-                          className="exemplar-remove"
-                          onClick={() => {
-                            removeExemplar(exemplar.sha256)
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className="start"
-            onClick={() => void startGraph()}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return
-              event.preventDefault()
-              void startGraph()
-            }}
-          >
-            Start
-          </button>
-          <button
-            type="button"
-            className="save"
-            onClick={() => void save()}
-            onKeyDown={(event) => {
-              if (saveKey(event.key) !== 'save') return
-              event.preventDefault()
-              void save()
-            }}
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            className="export-open"
-            ref={exportButtonRef}
-            onClick={() => void openExport()}
-          >
-            Export
-          </button>
+      {/* ── Top Bar ─────────────────────────────────────────────── */}
+      <header className="topbar toolbar">
+        <span className="save-badge" data-document-id={document.id ?? ''}>
+          {document.id ? document.name ?? document.id.slice(0, 8) : 'Unsaved'}
+        </span>
+        <button
+          type="button"
+          className="save"
+          onClick={() => void save()}
+          onKeyDown={(event) => {
+            if (saveKey(event.key) !== 'save') return
+            event.preventDefault()
+            void save()
+          }}
+        >
+          Save
+        </button>
+        <div className="topbar-popover-anchor">
           <button
             type="button"
             className="graphs-open"
             ref={graphsButtonRef}
-            onClick={() => void openList()}
+            aria-expanded={listOpen}
+            onClick={() => (listOpen ? closeList() : void openList())}
           >
             Graphs
           </button>
+          {listOpen ? (
+            <div
+              className="graphs-panel"
+              role="dialog"
+              aria-label="Graphs"
+              tabIndex={-1}
+              ref={panelRef}
+              data-list-phase={listPhase}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return
+                if (event.target instanceof HTMLInputElement) return
+                event.preventDefault()
+                closeList()
+              }}
+            >
+              <div className="panel-header">
+                <span className="panel-title">Graphs</span>
+                <button
+                  type="button"
+                  className="panel-close"
+                  aria-label="Close"
+                  onClick={() => closeList()}
+                >
+                  ×
+                </button>
+              </div>
+              {message ? <p className="graphs-message">{message}</p> : null}
+              {listPhase === 'ready' && graphs.length > 0 ? (
+                <ul className="graph-list">
+                  {graphs.map((graph) => {
+                    const isRenaming = renamingId === graph.id
+                    return (
+                      <li className="graph-row" key={graph.id}>
+                        {isRenaming ? (
+                          <>
+                            <input
+                              className="name-field"
+                              aria-label={`Rename ${graph.name}`}
+                              autoFocus
+                              value={drafts[graph.id] ?? graph.name}
+                              onChange={(event) => {
+                                const value = event.target.value
+                                setDrafts((current) => ({ ...current, [graph.id]: value }))
+                              }}
+                              onKeyDown={(event) => {
+                                const action = nameKey(event.key)
+                                if (action === 'rename') {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  void rename(graph.id)
+                                }
+                                if (action === 'cancel-rename') {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  cancelRename(graph.id)
+                                  setRenamingId(null)
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="row-rename-confirm"
+                              data-graph-rename-confirm
+                              aria-label={`Confirm rename ${graph.name}`}
+                              onClick={() => void rename(graph.id)}
+                            >
+                              ✓
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="row-open"
+                              data-graph-row
+                              onClick={() => void reopen(graph.id)}
+                              onKeyDown={(event) => {
+                                const action = rowKey(event.key)
+                                if (action === 'reopen') {
+                                  event.preventDefault()
+                                  void reopen(graph.id)
+                                }
+                                if (action === 'close-list') {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  closeList()
+                                }
+                              }}
+                            >
+                              {graph.name}
+                            </button>
+                            <button
+                              type="button"
+                              className="row-rename-open"
+                              data-graph-rename
+                              aria-label={`Rename ${graph.name}`}
+                              onClick={() => setRenamingId(graph.id)}
+                            >
+                              ✎
+                            </button>
+                          </>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <div className="topbar-popover-anchor">
           <button
             type="button"
             className="prior-runs-open"
             ref={priorRunsButtonRef}
+            aria-expanded={priorRunsOpen}
             disabled={!document.id}
-            onClick={() => void openPriorRuns()}
+            onClick={() => (priorRunsOpen ? closePriorRuns() : void openPriorRuns())}
           >
             Prior runs
           </button>
-          <button
-            type="button"
-            className="tier-routes-open"
-            ref={tierRoutesButtonRef}
-            onClick={() => void openRoutes()}
-          >
-            Tier routes
-          </button>
-          {typePhase === 'ready' ? (
-            <div className="node-type-offer">
-              <label className="node-type-label">
-                Node type
-                <input
-                  className="node-type-field"
-                  value={typeDraft}
-                  onChange={(event) => {
-                    setTypeDraft(event.target.value)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Enter') return
-                    event.preventDefault()
-                    attemptPlace()
-                  }}
-                />
-              </label>
-              <ul className="node-type-ids">
-                {typeIds.map((typeId) => (
-                  <li key={typeId}>{typeId}</li>
-                ))}
-              </ul>
-              <button type="button" className="place" onClick={() => attemptPlace()}>
-                Place
-              </button>
+          {priorRunsOpen ? (
+            <div
+              className="prior-runs-panel"
+              role="dialog"
+              aria-label="Prior runs"
+              tabIndex={-1}
+              ref={priorRunsPanelRef}
+              data-list-phase={priorRunsPhase}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                closePriorRuns()
+              }}
+            >
+              <div className="panel-header">
+                <span className="panel-title">Prior runs</span>
+                <button
+                  type="button"
+                  className="panel-close"
+                  aria-label="Close"
+                  onClick={() => closePriorRuns()}
+                >
+                  ×
+                </button>
+              </div>
+              {priorRunsMessage ? <p className="graphs-message">{priorRunsMessage}</p> : null}
+              {priorRunsPhase === 'ready' && priorRuns.length > 0 ? (
+                <ul className="prior-run-list">
+                  {priorRuns.map((run) => (
+                    <li className="prior-run-row" key={run.id}>
+                      <button
+                        type="button"
+                        className="row-open"
+                        data-prior-run-row
+                        onClick={() => void openPriorRun(run.id)}
+                        onKeyDown={(event) => {
+                          const action = rowKey(event.key)
+                          if (action === 'reopen') {
+                            event.preventDefault()
+                            void openPriorRun(run.id)
+                          }
+                          if (action === 'close-list') {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            closePriorRuns()
+                          }
+                        }}
+                      >
+                        <span className="prior-run-title">{priorRunTitle(run)}</span>
+                        <span className="prior-run-meta">{run.routes}</span>
+                        <span className="prior-run-meta">{run.hostedCost}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           ) : null}
         </div>
-        {typePhase === 'failed' ? (
-          <p className="notice" role="alert" data-type-list-error>Couldn't read the list.</p>
-        ) : null}
-        {typeRefusal ? (
-          <p className="notice" role="alert" data-type-refusal>That Node type is not registered.</p>
-        ) : null}
-        {startNotice ? (
-          <p className="notice" aria-live="polite">
-            {startNotice}
-          </p>
-        ) : null}
-        {notice ? (
-          <p className="notice" role="alert">
-            {notice.code} {notice.message}
-          </p>
-        ) : null}
-        {listOpen ? (
-          <div
-            className="graphs-panel"
-            role="dialog"
-            aria-label="Graphs"
-            tabIndex={-1}
-            ref={panelRef}
-            data-list-phase={listPhase}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape') return
-              if (event.target instanceof HTMLInputElement) return
-              event.preventDefault()
-              closeList()
-            }}
-          >
-            {message ? <p className="graphs-message">{message}</p> : null}
-            {listPhase === 'ready' && graphs.length > 0 ? (
-              <ul className="graph-list">
-                {graphs.map((graph) => (
-                  <li className="graph-row" key={graph.id}>
-                    <button
-                      type="button"
-                      className="row-open"
-                      data-graph-row
-                      onClick={() => void reopen(graph.id)}
-                      onKeyDown={(event) => {
-                        const action = rowKey(event.key)
-                        if (action === 'reopen') {
-                          event.preventDefault()
-                          void reopen(graph.id)
-                        }
-                        if (action === 'close-list') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          closeList()
-                        }
-                      }}
-                    >
-                      {graph.name}
-                    </button>
-                    <input
-                      className="name-field"
-                      aria-label={`Rename ${graph.name}`}
-                      value={drafts[graph.id] ?? graph.name}
-                      onChange={(event) => {
-                        const value = event.target.value
-                        setDrafts((current) => ({ ...current, [graph.id]: value }))
-                      }}
-                      onKeyDown={(event) => {
-                        const action = nameKey(event.key)
-                        if (action === 'rename') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          void rename(graph.id)
-                        }
-                        if (action === 'cancel-rename') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          cancelRename(graph.id)
-                        }
-                      }}
-                    />
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-        {priorRunsOpen ? (
-          <div
-            className="prior-runs-panel"
-            role="dialog"
-            aria-label="Prior runs"
-            tabIndex={-1}
-            ref={priorRunsPanelRef}
-            data-list-phase={priorRunsPhase}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape') return
-              event.preventDefault()
-              closePriorRuns()
-            }}
-          >
-            {priorRunsMessage ? <p className="graphs-message">{priorRunsMessage}</p> : null}
-            {priorRunsPhase === 'ready' && priorRuns.length > 0 ? (
-              <ul className="prior-run-list">
-                {priorRuns.map((run) => (
-                  <li className="prior-run-row" key={run.id}>
-                    <button
-                      type="button"
-                      className="row-open"
-                      data-prior-run-row
-                      onClick={() => void openPriorRun(run.id)}
-                      onKeyDown={(event) => {
-                        const action = rowKey(event.key)
-                        if (action === 'reopen') {
-                          event.preventDefault()
-                          void openPriorRun(run.id)
-                        }
-                        if (action === 'close-list') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          closePriorRuns()
-                        }
-                      }}
-                    >
-                      <span className="prior-run-title">{priorRunTitle(run)}</span>
-                      <span className="prior-run-meta">{run.routes}</span>
-                      <span className="prior-run-meta">{run.hostedCost}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
-        {historySheet ? (
-          <div
-            className="run-record"
-            role="dialog"
-            aria-label="Prior run"
-            tabIndex={-1}
-            ref={historySheetRef}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape') return
-              event.preventDefault()
-              closeHistorySheet()
-            }}
-          >
-            {historyPin ? (
-              <p className="run-record-line">
-                {historyPin.bibleVersionId == null
-                  ? 'Not canon-checked.'
-                  : `Bible ${historyBible?.label ?? ''} ${historyPin.bibleVersionId}`.trim()}
-              </p>
-            ) : null}
-            {historyPin?.exemplarSha256s?.map((sha256) => (
-              <p className="run-record-line run-record-muted" key={sha256}>
-                style exemplar {sha256}
-              </p>
-            ))}
-            {historySheet.records.map((record) => (
-              <div className="run-record-entry" key={`${record.seq}-${record.kind}`}>
-                {recordLines(record).map((line) => (
-                  <p
-                    className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
-                    key={line.text}
-                  >
-                    {line.text}
-                  </p>
-                ))}
-                {record.kind !== 'pin'
-                  ? record.sha256s.map((sha256) => (
-                      <button
-                        type="button"
-                        className="run-record-artifact"
-                        key={sha256}
-                        onClick={() => void openSheetArtifact(sha256)}
-                      >
-                        {sha256}
-                      </button>
-                    ))
-                  : null}
-              </div>
-            ))}
-          </div>
-        ) : null}
-        {exportOpen ? (
-          <div
-            className="export-dialog"
-            role="dialog"
-            aria-label="Export"
-            tabIndex={-1}
-            ref={exportPanelRef}
-            onKeyDown={onExportKeyDown}
-          >
-            <label className="export-label">
-              Directory
-              <input
-                className="export-path field-control"
-                aria-label="Export directory"
-                value={exportPath}
-                onChange={(event) => {
-                  setExportPath(event.target.value)
-                }}
-              />
-            </label>
-            {exportFailure ? <p className="export-failure">{exportFailure}</p> : null}
-            <button
-              type="button"
-              className="export-confirm"
-              disabled={exportConfirming}
-              onClick={() => void confirmExport()}
-            >
-              Confirm
-            </button>
-          </div>
-        ) : null}
-        {routesOpen ? (
-          <div
-            className="tier-routes-panel"
-            role="dialog"
-            aria-label="Tier routes"
-            tabIndex={-1}
-            ref={routesPanelRef}
-            data-routes-phase={routesPhase}
-            onKeyDown={onRoutesKeyDown}
-          >
-            {routesPhase === 'failed' ? <p className="tier-routes-message">Couldn't read the list.</p> : null}
-            {routesPhase === 'ready'
-              ? tierNames.map((tier) => {
-                  const draft = tierDrafts[tier]
-                  return (
-                    <div className="tier-row" data-tier-row={tier} key={tier}>
-                      <span className="field-label">{tier}</span>
-                      <span className={routeWordClass(draft.mode)}>{routeWord(draft.mode)}</span>
-                      <select
-                        className="field-control"
-                        aria-label={`${tier} mode`}
-                        tabIndex={-1}
-                        value={draft.mode}
-                        onChange={(event) => {
-                          const mode = event.target.value
-                          changeTierDraft(tier, { mode: mode === 'local' || mode === 'openrouter' ? mode : '' })
-                        }}
-                      >
-                        <option value="">unset</option>
-                        <option value="local">local</option>
-                        <option value="openrouter">OpenRouter</option>
-                      </select>
-                      <input
-                        className="field-control tier-stop"
-                        data-tier={tier}
-                        aria-label={`${tier} target`}
-                        value={draft.target}
-                        onChange={(event) => {
-                          changeTierDraft(tier, { target: event.target.value })
-                        }}
-                      />
-                      {draft.mode === 'local' ? (
-                        <input
-                          className="field-control"
-                          aria-label={`${tier} model`}
-                          value={draft.model}
-                          onChange={(event) => {
-                            changeTierDraft(tier, { model: event.target.value })
-                          }}
-                        />
-                      ) : null}
-                      {draft.mode === 'local' ? (
-                        <input
-                          className="field-control"
-                          aria-label={`${tier} concurrency`}
-                          tabIndex={-1}
-                          value={draft.concurrency}
-                          onChange={(event) => {
-                            changeTierDraft(tier, { concurrency: event.target.value })
-                          }}
-                        />
-                      ) : null}
-                    </div>
-                  )
-                })
-              : null}
-            {routesPhase === 'ready' ? (
-              <>
-                <button
-                  type="button"
-                  className="tier-clear tier-stop"
-                  data-clear-credential
-                  onClick={() => {
-                    void clearCredential()
-                  }}
-                >
-                  Clear credential
-                </button>
-                <label className="field-label">
-                  OpenRouter credential
-                  <input
-                    className="field-control tier-stop"
-                    type="password"
-                    data-credential
-                    aria-label="OpenRouter credential"
-                    autoComplete="off"
-                    value={credentialDraft}
-                    onChange={(event) => {
-                      setCredentialDraft(event.target.value)
-                    }}
-                  />
-                </label>
-                {credentialPresent === false ? (
-                  <p className="tier-credential-missing" aria-live="assertive">
-                    OpenRouter credential is missing. Local Tiers are still running.
-                  </p>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-        ) : null}
-        <div
-          className="flow"
-          ref={flowRef}
-          data-flow-edge-ids={rfEdges.map((edge) => edge.id).join(' ')}
-          data-return-ids={returnStrokes.map((stroke) => stroke.targetId).join(' ')}
-          onKeyDown={onFlowKeyDown}
-          onMouseDown={onFlowMouseDown}
-          onMouseUp={onFlowMouseUp}
+        <button
+          type="button"
+          className="tier-routes-open"
+          ref={tierRoutesButtonRef}
+          aria-expanded={routesOpen}
+          onClick={() => (routesOpen ? closeRoutes() : void openRoutes())}
         >
-          <ReactFlow
-            nodes={rfNodes}
-            edges={rfEdges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            nodesDraggable
-            nodesConnectable
-            onNodesChange={onFlowNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodeDragStop={onNodeDragStop}
-            deleteKeyCode={null}
-            elementsSelectable={false}
-            nodesFocusable
-            edgesFocusable={false}
-            onConnect={(connection) => {
-              if (!connection.source || !connection.target) return
-              storeEdge(connection.source, connection.sourceHandle ?? '', connection.target, connection.targetHandle ?? '')
-            }}
-            onNodeClick={(event, node) => {
-              if (event.target instanceof Element && event.target.closest('.react-flow__handle')) return
-              if (node.id !== selectedId) armed.current = null
-              setSelectedId(node.id)
-            }}
-          >
-            <ViewportPortal>
-              <svg className="return-layer">
-                {returnStrokes.map((stroke) => (
-                  <path
-                    key={stroke.id}
-                    className="return-stroke"
-                    d={`M${stroke.x1},${stroke.y1} L${stroke.x2},${stroke.y2}`}
-                    fill="none"
-                    style={{ stroke: '#767C88', strokeWidth: 1, strokeDasharray: '4 4' }}
-                  />
-                ))}
-              </svg>
-            </ViewportPortal>
-          </ReactFlow>
-        </div>
-      </section>
-      <aside
-        className="inspector"
-        aria-label="Inspector"
-        data-edit-generation={editGeneration}
-        data-gate={selectedGate ? 'yes' : 'no'}
-      >
-        {(selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
-          ? gateTargetFields.map((field) => {
-              const stored = gateDraft.targetConfig[field.key]
-              const value = typeof stored === 'string' ? stored : ''
-              if (field.kind === 'enum') {
-                return (
-                  <label className="field-label" key={`gate-target-${field.key}`}>
-                    {field.title}
-                    <select
-                      className="field-control"
-                      value={value}
-                      onChange={(event) => {
-                        changeField(field.key, event.target.value)
-                      }}
-                      onKeyDown={onFieldKeyDown}
-                    >
-                      {field.options.map((option) => (
-                        <option key={option} value={option}>
-                          {option}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )
-              }
-              if (field.kind === 'string') {
-                return (
-                  <label className="field-label" key={`gate-target-${field.key}`}>
-                    {field.title}
-                    <textarea
-                      className="field-control"
-                      value={value}
-                      onChange={(event) => {
-                        changeField(field.key, event.target.value)
-                      }}
-                      onKeyDown={onFieldKeyDown}
-                    />
-                  </label>
-                )
-              }
-              return null
-            })
-          : null}
-        {selected
-          ? fields.map((field) => {
-              const editingGate = (selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
-              if (editingGate && field.key === 'targetNodeId') return null
-              const stored = editingGate
-                ? field.key === 'checklist'
-                  ? gateDraft.checklist
-                  : field.key === 'bound'
-                    ? gateDraft.bound
-                    : selected.config[field.key]
-                : selected.config[field.key]
-              const value = typeof stored === 'string' ? stored : ''
-              if (field.kind === 'checklist') {
-                const items = checklistItems(stored)
-                return (
-                  <div className="field-label" key={field.key}>
-                    {field.title}
-                    {fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'checklist' ? (
-                      <p className="field-error">{fieldError.message}</p>
-                    ) : null}
-                    {items.map((item) => (
-                      <div className="checklist-row" key={item.itemId}>
-                        <textarea
-                          className="field-control"
-                          aria-label={field.title}
-                          value={item.text}
-                          onChange={(event) => {
-                            writeChecklist(items.map((row) => (row.itemId === item.itemId ? { ...row, text: event.target.value } : row)))
-                          }}
-                          onKeyDown={onFieldKeyDown}
-                        />
-                        <button
-                          type="button"
-                          className="checklist-remove"
-                          onClick={() => {
-                            writeChecklist(items.filter((row) => row.itemId !== item.itemId))
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      className="checklist-add"
-                      onClick={() => {
-                        writeChecklist([...items, { itemId: crypto.randomUUID().toLowerCase(), text: '' }])
-                      }}
-                    >
-                      Add
-                    </button>
-                  </div>
-                )
-              }
-              if (field.kind === 'integer') {
-                const boundValue = typeof stored === 'number' ? String(stored) : ''
-                return (
-                  <label className="field-label" key={field.key}>
-                    {field.title}
-                    {field.key === 'bound' && fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'bound' ? (
-                      <p className="field-error">{fieldError.message}</p>
-                    ) : null}
-                    <input
-                      className="field-control"
-                      value={boundValue}
-                      onChange={(event) => {
-                        changeBound(event.target.value)
-                      }}
-                      onKeyDown={onFieldKeyDown}
-                    />
-                  </label>
-                )
-              }
-              if (editingGate) return null
-              return (
-                <label className="field-label" key={field.key}>
-                  {field.title}
-                  {field.kind === 'enum' ? (
-                    <select
-                      className="field-control"
-                      value={value}
-                      onChange={(event) => {
-                        changeField(field.key, event.target.value)
-                      }}
-                      onKeyDown={onFieldKeyDown}
-                    >
-                      {field.options.map((option) => (
-                        <option key={option} value={option}>
-                          {option}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <textarea
-                      className="field-control"
-                      value={value}
-                      onChange={(event) => {
-                        changeField(field.key, event.target.value)
-                      }}
-                      onKeyDown={onFieldKeyDown}
-                    />
-                  )}
-                </label>
-              )
-            })
-          : null}
-        {selectedRuns.length > 0 ? (
-          <ol className="execution-list">
-            {selectedRuns.map((run) => (
-              <li className="execution-row" data-execution-id={run.executionId} key={run.executionId}>
-                <span className="execution-id">{run.executionId}</span>
-                <span className="execution-status" data-status={run.status}>
-                  {run.status}
-                </span>
-                {run.artifact ? (
-                  <button
-                    type="button"
-                    className="execution-artifact"
-                    onClick={() => void openArtifact(run.executionId)}
-                  >
-                    {run.artifact.sha256}
-                  </button>
-                ) : null}
-                {run.status === 'failed' ? (
-                  <button
-                    type="button"
-                    className="execution-retry"
-                    onClick={() => void admitRetry(run.executionId)}
+          Tier routes
+        </button>
+        <div className="topbar-spacer" />
+        <button
+          type="button"
+          className="export-open"
+          ref={exportButtonRef}
+          aria-expanded={exportOpen}
+          onClick={() => (exportOpen ? closeExport() : void openExport())}
+        >
+          Export
+        </button>
+        <button
+          type="button"
+          className="start"
+          onClick={() => void startGraph()}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            void startGraph()
+          }}
+        >
+          Start
+        </button>
+      </header>
+
+      {/* ── Main 3-column area ──────────────────────────────────── */}
+      <div className="main">
+        {/* ── Left sidebar ────────────────────────────────────────── */}
+        <nav className="sidebar">
+          {/* Section 1: Nodes */}
+          <div className="sidebar-section">
+            <span className="sidebar-heading">Nodes</span>
+            {typePhase === 'failed' ? (
+              <p className="notice" role="alert" data-type-list-error>Couldn't read the list.</p>
+            ) : null}
+            {typeRefusal ? (
+              <p className="notice" role="alert" data-type-refusal>That Node type is not registered.</p>
+            ) : null}
+            {typePhase === 'ready' ? (
+              <div className="node-type-offer">
+                <label className="node-type-label">
+                  Node type
+                  <input
+                    className="node-type-field"
+                    value={typeDraft}
+                    onChange={(event) => {
+                      setTypeDraft(event.target.value)
+                    }}
                     onKeyDown={(event) => {
                       if (event.key !== 'Enter') return
                       event.preventDefault()
-                      void admitRetry(run.executionId)
+                      attemptPlace()
                     }}
-                  >
-                    Run this Node again
+                  />
+                </label>
+                <button type="button" className="place" onClick={() => attemptPlace()}>
+                  Place
+                </button>
+              </div>
+            ) : null}
+            {typePhase === 'ready' ? (
+              <ul className="node-type-ids">
+                {typeIds.map((typeId) => (
+                  <li key={typeId} onClick={() => setTypeDraft(typeId)}>{typeId}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+
+          {/* Section 2: World Bible */}
+          <div className="sidebar-section">
+            <span className="sidebar-heading">World Bible</span>
+            <div className="bible-control" data-bible-phase={biblePhase}>
+              {biblePhase === 'ready' ? (
+                <label className="bible-label">
+                  World Bible
+                  <div className="bible-select-row">
+                    <select
+                      className="bible-version"
+                      value={pinnedId}
+                      onChange={(event) => {
+                        void selectBibleVersion(event.target.value)
+                      }}
+                    >
+                      <option value="">None</option>
+                      {versions.map((version) => (
+                        <option key={version.id} value={version.id}>
+                          {version.label}
+                        </option>
+                      ))}
+                    </select>
+                    {pinnedId !== '' ? (
+                      <button
+                        type="button"
+                        className="bible-delete"
+                        aria-label="Delete World Bible version"
+                        onClick={() => void deleteBibleVersion()}
+                      >
+                        Delete
+                      </button>
+                    ) : null}
+                  </div>
+                </label>
+              ) : null}
+              {biblePhase === 'failed' ? (
+                <p className="notice" role="alert" data-bible-list-error>
+                  Couldn't read the list.
+                </p>
+              ) : null}
+              {biblePhase === 'ready' ? (
+                <>
+                  <input
+                    className="bible-label-field"
+                    aria-label="Version label"
+                    value={bibleLabel}
+                    onChange={(event) => {
+                      setBibleLabel(event.target.value)
+                    }}
+                  />
+                  <textarea
+                    className="bible-text"
+                    aria-label="Version text"
+                    value={bibleText}
+                    onChange={(event) => {
+                      setBibleText(event.target.value)
+                    }}
+                  />
+                  <button type="button" className="bible-store" onClick={() => void storeVersion()}>
+                    Store
                   </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Section 3: Letter Exemplars */}
+          <div className="sidebar-section">
+            <span className="sidebar-heading">Letter Exemplars</span>
+            <div className="exemplar-control" data-exemplar-phase={exemplarPhase}>
+              {exemplarPhase === 'failed' ? (
+                <p className="notice" role="alert" data-exemplar-list-error>
+                  Couldn't read the list.
+                </p>
+              ) : null}
+              {exemplarPhase === 'ready' ? (
+                <>
+                  <input
+                    className="exemplar-file"
+                    type="file"
+                    aria-label="Exemplar"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      if (file) void uploadExemplar(file)
+                    }}
+                  />
+                  <ul className="exemplar-list">
+                    {exemplars.map((exemplar) => {
+                      const choiceIndex = chosen.indexOf(exemplar.sha256)
+                      return (
+                        <li key={exemplar.sha256}>
+                          <button
+                            type="button"
+                            className="exemplar-choose"
+                            data-sha256={exemplar.sha256}
+                            data-choice-index={choiceIndex < 0 ? undefined : choiceIndex}
+                            aria-pressed={choiceIndex >= 0}
+                            onClick={() => {
+                              chooseExemplar(exemplar.sha256)
+                            }}
+                          >
+                            {exemplar.mediaType} {exemplar.byteLength}
+                          </button>
+                          <button
+                            type="button"
+                            className="exemplar-remove"
+                            onClick={() => {
+                              removeExemplar(exemplar.sha256)
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </nav>
+
+        {/* ── Center canvas ───────────────────────────────────────── */}
+        <section
+          className="canvas"
+          data-document-id={document.id ?? ''}
+          data-node-count={document.nodes.length}
+          data-exemplar-order={chosen.join(' ')}
+        >
+          {/* Floating notices */}
+          <div className="canvas-notices">
+            {startNotice ? (
+              <p className="notice" aria-live="polite">
+                {startNotice}
+              </p>
+            ) : null}
+            {notice ? (
+              <p className="notice" role="alert">
+                {notice.code} {notice.message}
+              </p>
+            ) : null}
+          </div>
+
+          {/* React Flow canvas */}
+          <div
+            className="flow"
+            ref={flowRef}
+            data-flow-edge-ids={rfEdges.map((edge) => edge.id).join(' ')}
+            data-return-ids={returnStrokes.map((stroke) => stroke.targetId).join(' ')}
+            onKeyDown={onFlowKeyDown}
+            onMouseDown={onFlowMouseDown}
+            onMouseUp={onFlowMouseUp}
+          >
+            <ReactFlow
+              nodes={rfNodes}
+              edges={rfEdges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              nodesDraggable
+              nodesConnectable
+              onNodesChange={onFlowNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeDragStop={onNodeDragStop}
+              deleteKeyCode={null}
+              elementsSelectable={false}
+              nodesFocusable
+              edgesFocusable={false}
+              onConnect={(connection) => {
+                if (!connection.source || !connection.target) return
+                storeEdge(connection.source, connection.sourceHandle ?? '', connection.target, connection.targetHandle ?? '')
+              }}
+              onNodeClick={(event, node) => {
+                if (event.target instanceof Element && event.target.closest('.react-flow__handle')) return
+                if (node.id !== selectedId) armed.current = null
+                setSelectedId(node.id)
+              }}
+            >
+              <ViewportPortal>
+                <svg className="return-layer">
+                  {returnStrokes.map((stroke) => (
+                    <path
+                      key={stroke.id}
+                      className="return-stroke"
+                      d={`M${stroke.x1},${stroke.y1} L${stroke.x2},${stroke.y2}`}
+                      fill="none"
+                      style={{ stroke: '#767C88', strokeWidth: 1, strokeDasharray: '4 4' }}
+                    />
+                  ))}
+                </svg>
+              </ViewportPortal>
+            </ReactFlow>
+          </div>
+
+          {/* Bottom Drawer: Prior run history sheet */}
+          {historySheet ? (
+            <div
+              className="run-record"
+              role="dialog"
+              aria-label="Prior run"
+              tabIndex={-1}
+              ref={historySheetRef}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                closeHistorySheet()
+              }}
+            >
+              <div className="panel-header">
+                <span className="panel-title">Prior run</span>
+                <button
+                  type="button"
+                  className="panel-close"
+                  aria-label="Close"
+                  onClick={() => closeHistorySheet()}
+                >
+                  ×
+                </button>
+              </div>
+              {historyPin ? (
+                <p className="run-record-line">
+                  {historyPin.bibleVersionId == null
+                    ? 'Not canon-checked.'
+                    : `Bible ${historyBible?.label ?? ''} ${historyPin.bibleVersionId}`.trim()}
+                </p>
+              ) : null}
+              {historyPin?.exemplarSha256s?.map((sha256) => (
+                <p className="run-record-line run-record-muted" key={sha256}>
+                  style exemplar {sha256}
+                </p>
+              ))}
+              {historySheet.records.map((record) => (
+                <div className="run-record-entry" key={`${record.seq}-${record.kind}`}>
+                  {recordLines(record).map((line) => (
+                    <p
+                      className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
+                      key={line.text}
+                    >
+                      {line.text}
+                    </p>
+                  ))}
+                  {record.kind !== 'pin'
+                    ? record.sha256s.map((sha256) => (
+                        <button
+                          type="button"
+                          className="run-record-artifact"
+                          key={sha256}
+                          onClick={() => void openSheetArtifact(sha256)}
+                        >
+                          {sha256}
+                        </button>
+                      ))
+                    : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {/* Centered Modals: Export & Tier routes */}
+          {exportOpen ? (
+            <div
+              className="modal-backdrop"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) closeExport()
+              }}
+            >
+              <div
+                className="export-dialog"
+                role="dialog"
+                aria-label="Export"
+                tabIndex={-1}
+                ref={exportPanelRef}
+                onKeyDown={onExportKeyDown}
+              >
+                <div className="panel-header">
+                  <span className="panel-title">Export</span>
+                  <button
+                    type="button"
+                    className="panel-close"
+                    aria-label="Close"
+                    onClick={() => closeExport()}
+                  >
+                    ×
+                  </button>
+                </div>
+                <label className="export-label">
+                  Directory
+                  <input
+                    className="export-path field-control"
+                    aria-label="Export directory"
+                    value={exportPath}
+                    onChange={(event) => {
+                      setExportPath(event.target.value)
+                    }}
+                  />
+                </label>
+                {exportFailure ? <p className="export-failure">{exportFailure}</p> : null}
+                <button
+                  type="button"
+                  className="export-confirm"
+                  disabled={exportConfirming}
+                  onClick={() => void confirmExport()}
+                >
+                  Confirm
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {routesOpen ? (
+            <div
+              className="modal-backdrop"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) closeRoutes()
+              }}
+            >
+              <div
+                className="tier-routes-panel"
+                role="dialog"
+                aria-label="Tier routes"
+                tabIndex={-1}
+                ref={routesPanelRef}
+                data-routes-phase={routesPhase}
+                onKeyDown={onRoutesKeyDown}
+              >
+                <div className="panel-header">
+                  <span className="panel-title">Tier routes</span>
+                  <button
+                    type="button"
+                    className="panel-close"
+                    aria-label="Close"
+                    onClick={() => closeRoutes()}
+                  >
+                    ×
+                  </button>
+                </div>
+                {routesPhase === 'failed' ? <p className="tier-routes-message">Couldn't read the list.</p> : null}
+                {routesPhase === 'ready'
+                  ? tierNames.map((tier) => {
+                      const draft = tierDrafts[tier]
+                      return (
+                        <div className="tier-row" data-tier-row={tier} key={tier}>
+                          <span className="field-label">{tier}</span>
+                          <span className={routeWordClass(draft.mode)}>{routeWord(draft.mode)}</span>
+                          <select
+                            className="field-control"
+                            aria-label={`${tier} mode`}
+                            tabIndex={-1}
+                            value={draft.mode}
+                            onChange={(event) => {
+                              const mode = event.target.value
+                              changeTierDraft(tier, { mode: mode === 'local' || mode === 'openrouter' ? mode : '' })
+                            }}
+                          >
+                            <option value="">unset</option>
+                            <option value="local">local</option>
+                            <option value="openrouter">OpenRouter</option>
+                          </select>
+                          <input
+                            className="field-control tier-stop"
+                            data-tier={tier}
+                            aria-label={`${tier} target`}
+                            value={draft.target}
+                            onChange={(event) => {
+                              changeTierDraft(tier, { target: event.target.value })
+                            }}
+                          />
+                          {draft.mode === 'local' ? (
+                            <input
+                              className="field-control"
+                              aria-label={`${tier} model`}
+                              value={draft.model}
+                              onChange={(event) => {
+                                changeTierDraft(tier, { model: event.target.value })
+                              }}
+                            />
+                          ) : null}
+                          {draft.mode === 'local' ? (
+                            <input
+                              className="field-control"
+                              aria-label={`${tier} concurrency`}
+                              tabIndex={-1}
+                              value={draft.concurrency}
+                              onChange={(event) => {
+                                changeTierDraft(tier, { concurrency: event.target.value })
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      )
+                    })
+                  : null}
+                {routesPhase === 'ready' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="tier-clear tier-stop"
+                      data-clear-credential
+                      onClick={() => {
+                        void clearCredential()
+                      }}
+                    >
+                      Clear credential
+                    </button>
+                    <label className="field-label">
+                      OpenRouter credential
+                      <input
+                        className="field-control tier-stop"
+                        type="password"
+                        data-credential
+                        aria-label="OpenRouter credential"
+                        autoComplete="off"
+                        value={credentialDraft}
+                        onChange={(event) => {
+                          setCredentialDraft(event.target.value)
+                        }}
+                      />
+                    </label>
+                    {credentialPresent === false ? (
+                      <p className="tier-credential-missing" aria-live="assertive">
+                        OpenRouter credential is missing. Local Tiers are still running.
+                      </p>
+                    ) : null}
+                  </>
                 ) : null}
-                {opened?.sha256 && opened.executionId === run.executionId ? (
+              </div>
+            </div>
+          ) : null}
+        </section>
+
+        {/* ── Right inspector ─────────────────────────────────────── */}
+        <aside
+          className="inspector"
+          aria-label="Inspector"
+          data-edit-generation={editGeneration}
+          data-gate={selectedGate ? 'yes' : 'no'}
+        >
+          {selected ? (
+            <div className="inspector-header">
+              <span className="inspector-node-type">{selected.typeId}</span>
+              <span className="node-status" data-status={selectedStatus}>
+                {selectedStatus}
+              </span>
+              {(() => {
+                const latest = selectedRuns.at(-1)
+                const tokens = latest ? tokenText(latest.tokenIn, latest.tokenOut) : ''
+                return tokens ? <span className="inspector-cost">{tokens}</span> : null
+              })()}
+              <button
+                type="button"
+                className="inspector-node-delete"
+                aria-label="Delete node"
+                onClick={() => deleteSelectedNode()}
+              >
+                Delete node
+              </button>
+            </div>
+          ) : null}
+          {/* Inspector body — scrollable */}
+          <div className="inspector-body">
+            {(selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
+              ? gateTargetFields.map((field) => {
+                  const stored = gateDraft.targetConfig[field.key]
+                  const value = typeof stored === 'string' ? stored : ''
+                  if (field.kind === 'enum') {
+                    return (
+                      <label className="field-label" key={`gate-target-${field.key}`}>
+                        {field.title}
+                        <select
+                          className="field-control"
+                          value={value}
+                          onChange={(event) => {
+                            changeField(field.key, event.target.value)
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        >
+                          {field.options.map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )
+                  }
+                  if (field.kind === 'string') {
+                    return (
+                      <label className="field-label" key={`gate-target-${field.key}`}>
+                        {field.title}
+                        <textarea
+                          className={field.key === 'instruction' ? 'field-control inspector-instruction' : 'field-control'}
+                          value={value}
+                          onChange={(event) => {
+                            changeField(field.key, event.target.value)
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        />
+                      </label>
+                    )
+                  }
+                  return null
+                })
+              : null}
+            {selected
+              ? fields.map((field) => {
+                  const editingGate = (selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
+                  if (editingGate && field.key === 'targetNodeId') return null
+                  const stored = editingGate
+                    ? field.key === 'checklist'
+                      ? gateDraft.checklist
+                      : field.key === 'bound'
+                        ? gateDraft.bound
+                        : selected.config[field.key]
+                    : selected.config[field.key]
+                  const value = typeof stored === 'string' ? stored : ''
+                  if (field.kind === 'checklist') {
+                    const items = checklistItems(stored)
+                    return (
+                      <div className="field-label" key={field.key}>
+                        {field.title}
+                        {fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'checklist' ? (
+                          <p className="field-error">{fieldError.message}</p>
+                        ) : null}
+                        {items.map((item) => (
+                          <div className="checklist-row" key={item.itemId}>
+                            <textarea
+                              className="field-control"
+                              aria-label={field.title}
+                              value={item.text}
+                              onChange={(event) => {
+                                writeChecklist(items.map((row) => (row.itemId === item.itemId ? { ...row, text: event.target.value } : row)))
+                              }}
+                              onKeyDown={onFieldKeyDown}
+                            />
+                            <button
+                              type="button"
+                              className="checklist-remove"
+                              onClick={() => {
+                                writeChecklist(items.filter((row) => row.itemId !== item.itemId))
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          className="checklist-add"
+                          onClick={() => {
+                            writeChecklist([...items, { itemId: crypto.randomUUID().toLowerCase(), text: '' }])
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )
+                  }
+                  if (field.kind === 'integer') {
+                    const boundValue = typeof stored === 'number' ? String(stored) : ''
+                    return (
+                      <label className="field-label" key={field.key}>
+                        {field.title}
+                        {field.key === 'bound' && fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'bound' ? (
+                          <p className="field-error">{fieldError.message}</p>
+                        ) : null}
+                        <input
+                          className="field-control"
+                          value={boundValue}
+                          onChange={(event) => {
+                            changeBound(event.target.value)
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        />
+                      </label>
+                    )
+                  }
+                  if (editingGate) return null
+                  return (
+                    <label className="field-label" key={field.key}>
+                      {field.title}
+                      {field.kind === 'enum' ? (
+                        <select
+                          className="field-control"
+                          value={value}
+                          onChange={(event) => {
+                            changeField(field.key, event.target.value)
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        >
+                          {field.options.map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <textarea
+                          className={field.key === 'instruction' ? 'field-control inspector-instruction' : 'field-control'}
+                          value={value}
+                          onChange={(event) => {
+                            changeField(field.key, event.target.value)
+                          }}
+                          onKeyDown={onFieldKeyDown}
+                        />
+                      )}
+                    </label>
+                  )
+                })
+              : null}
+            {selectedRuns.length > 0 ? (
+              <ol className="execution-list">
+                {selectedRuns.map((run) => (
+                  <li className="execution-row" data-execution-id={run.executionId} key={run.executionId}>
+                    <span className="execution-id">{run.executionId}</span>
+                    <span className="execution-status" data-status={run.status}>
+                      {run.status}
+                    </span>
+                    {run.artifact ? (
+                      <button
+                        type="button"
+                        className="execution-artifact"
+                        onClick={() => void openArtifact(run.executionId)}
+                      >
+                        {run.artifact.sha256}
+                      </button>
+                    ) : null}
+                    {run.status === 'failed' ? (
+                      <button
+                        type="button"
+                        className="execution-retry"
+                        onClick={() => void admitRetry(run.executionId)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter') return
+                          event.preventDefault()
+                          void admitRetry(run.executionId)
+                        }}
+                      >
+                        Run this Node again
+                      </button>
+                    ) : null}
+                    {opened?.sha256 && opened.executionId === run.executionId ? (
+                      <button
+                        type="button"
+                        className="artifact-delete"
+                        onClick={() => void deleteOpenedArtifact()}
+                      >
+                        Delete
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+            {selectedGate ? (
+              <ol className="checklist-result">
+                {checklistRows.map((row) => (
+                  <li key={row.itemId}>
+                    <span className="checklist-item-id">{row.itemId}</span>
+                    <span className="checklist-item-result">{row.result}</span>
+                    <span className="checklist-item-reason">{row.reason ?? ''}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+            {opened &&
+            (historySheet || !opened.nodeId || (selected && opened.nodeId === selected.id)) ? (
+              <>
+                {opened.refused ? (
+                  <p className="artifact-read">Checksum did not match.</p>
+                ) : (
+                  <p className="artifact-text">{opened.text}</p>
+                )}
+                {opened.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
+                {opened.sha256 &&
+                (historySheet ||
+                  !selectedRuns.some((run) => run.executionId === opened.executionId)) ? (
                   <button
                     type="button"
                     className="artifact-delete"
@@ -2237,135 +2549,107 @@ export function Canvas({ client }: { client: GraphClient }) {
                     Delete
                   </button>
                 ) : null}
-              </li>
-            ))}
-          </ol>
-        ) : null}
-        {selectedGate ? (
-          <ol className="checklist-result">
-            {checklistRows.map((row) => (
-              <li key={row.itemId}>
-                <span className="checklist-item-id">{row.itemId}</span>
-                <span className="checklist-item-result">{row.result}</span>
-                <span className="checklist-item-reason">{row.reason ?? ''}</span>
-              </li>
-            ))}
-          </ol>
-        ) : null}
-        {selectedWaitingApproval && gateDraft ? (
-          <div className="decision-cluster" role="group" aria-label="Waiting for approval">
-            <button
-              type="button"
-              className="decision-accept"
-              onClick={() => void admitAccept()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitAccept()
-              }}
-            >
-              Accept
-            </button>
-            <button
-              type="button"
-              className="decision-action"
-              onClick={() => void admitReject()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitReject()
-              }}
-            >
-              Reject
-            </button>
-          </div>
-        ) : null}
-        {selectedNeedsDecision && gateDraft ? (
-          <div className="decision-cluster" role="group" aria-label="Needs decision">
-            <button
-              type="button"
-              className="decision-action"
-              onClick={() => void admitReject()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitReject()
-              }}
-            >
-              Reject
-            </button>
-            <button
-              type="button"
-              className="decision-action"
-              onClick={() => void admitEditAndRerun()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitEditAndRerun()
-              }}
-            >
-              Edit and rerun
-            </button>
-            <button
-              type="button"
-              className="decision-action"
-              onClick={() => void admitRaiseBound()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitRaiseBound()
-              }}
-            >
-              Raise the bound
-            </button>
-          </div>
-        ) : null}
-        {selectedIdleAfterReject && gateDraft ? (
-          <div className="decision-cluster" role="group" aria-label="Edit after reject">
-            <button
-              type="button"
-              className="decision-action"
-              onClick={() => void admitEditAndRerun()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                void admitEditAndRerun()
-              }}
-            >
-              Edit and rerun
-            </button>
-          </div>
-        ) : null}
-        {opened &&
-        (historySheet || !opened.nodeId || (selected && opened.nodeId === selected.id)) ? (
-          <>
-            {opened.refused ? (
-              <p className="artifact-read">Checksum did not match.</p>
-            ) : (
-              <p className="artifact-text">{opened.text}</p>
-            )}
-            {opened.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
-            {opened.sha256 &&
-            (historySheet ||
-              !selectedRuns.some((run) => run.executionId === opened.executionId)) ? (
-              <button
-                type="button"
-                className="artifact-delete"
-                onClick={() => void deleteOpenedArtifact()}
-              >
-                Delete
-              </button>
+              </>
             ) : null}
-          </>
-        ) : null}
-        {selected?.typeId === 'game.text'
-          ? previews.map((preview) => (
-              <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                {preview.text}
-              </p>
-            ))
-          : null}
-      </aside>
+            {selected?.typeId === 'game.text'
+              ? previews.map((preview) => (
+                  <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                    {preview.text}
+                  </p>
+                ))
+              : null}
+          </div>
+          {/* Inspector footer — sticky decision buttons */}
+          {(selectedWaitingApproval || selectedNeedsDecision || selectedIdleAfterReject) && gateDraft ? (
+            <div className="inspector-footer">
+              {selectedWaitingApproval ? (
+                <div className="decision-cluster" role="group" aria-label="Waiting for approval">
+                  <button
+                    type="button"
+                    className="decision-accept"
+                    onClick={() => void admitAccept()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitAccept()
+                    }}
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    className="decision-action"
+                    onClick={() => void admitReject()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitReject()
+                    }}
+                  >
+                    Reject
+                  </button>
+                </div>
+              ) : null}
+              {selectedNeedsDecision ? (
+                <div className="decision-cluster" role="group" aria-label="Needs decision">
+                  <button
+                    type="button"
+                    className="decision-action"
+                    onClick={() => void admitReject()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitReject()
+                    }}
+                  >
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    className="decision-action"
+                    onClick={() => void admitEditAndRerun()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitEditAndRerun()
+                    }}
+                  >
+                    Edit and rerun
+                  </button>
+                  <button
+                    type="button"
+                    className="decision-action"
+                    onClick={() => void admitRaiseBound()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitRaiseBound()
+                    }}
+                  >
+                    Raise the bound
+                  </button>
+                </div>
+              ) : null}
+              {selectedIdleAfterReject ? (
+                <div className="decision-cluster" role="group" aria-label="Edit after reject">
+                  <button
+                    type="button"
+                    className="decision-action"
+                    onClick={() => void admitEditAndRerun()}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter') return
+                      event.preventDefault()
+                      void admitEditAndRerun()
+                    }}
+                  >
+                    Edit and rerun
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </aside>
+      </div>
     </div>
   )
 }

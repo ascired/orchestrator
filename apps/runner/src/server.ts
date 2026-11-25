@@ -140,7 +140,7 @@ export function createApp(options: {
     '*',
     cors({
       origin: options.origin,
-      allowMethods: ['GET', 'POST'],
+      allowMethods: ['GET', 'POST', 'DELETE'],
       allowHeaders: ['Content-Type'],
     }),
   )
@@ -251,6 +251,21 @@ export function createApp(options: {
       return c.json({ versions: blobs.listBible() })
     } catch {
       return c.json(errorBody(errorCodes.listFailed, "Couldn't read the list."), 500)
+    }
+  })
+
+  app.on(graphCommands.deleteBibleVersion.method, graphCommands.deleteBibleVersion.path, (c) => {
+    const id = c.req.param('id')
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
+      return c.json(errorBody(errorCodes.notFound, 'No bible with that id.'), 404)
+    }
+    const blobs = options.blobs
+    if (!blobs) return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    try {
+      blobs.deleteBible(id)
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    } catch {
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be deleted.'), 500)
     }
   })
 

@@ -1409,6 +1409,9 @@ test('a failed bible or exemplar list is not an empty list', async () => {
     listBible() {
       throw new Error('disk')
     },
+    deleteBible() {
+      throw new Error('no')
+    },
     storeExemplar() {
       throw new Error('no')
     },

@@ -24,6 +24,7 @@ export type BlobStore = {
   storeBible(input: { label: string; text: string }): BibleVersion
   listBible(): BibleVersion[]
   bible(id: string): BibleVersion | null
+  deleteBible(id: string): void
   storeExemplar(bytes: Uint8Array): ExemplarRef
   listExemplars(): ExemplarRef[]
   exemplar(sha256: string): ExemplarRef | null
@@ -55,6 +56,7 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     'SELECT sha256, media_type AS mediaType, byte_length AS byteLength FROM exemplars ORDER BY rowid ASC',
   )
   const bibleHas = db.prepare('SELECT id, label, sha256 FROM bible_versions WHERE id = ?')
+  const deleteBibleRow = db.prepare('DELETE FROM bible_versions WHERE id = ?')
 
   return {
     storeBible(input) {
@@ -71,6 +73,9 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     },
     bible(id) {
       return (bibleHas.get(id) as BibleVersion | undefined) ?? null
+    },
+    deleteBible(id) {
+      deleteBibleRow.run(id)
     },
     storeExemplar(bytes) {
       const body = Buffer.from(bytes)

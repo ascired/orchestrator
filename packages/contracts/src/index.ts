@@ -5,6 +5,7 @@ export {
   checklistRowSchema,
   aggregateExecutionStatus,
   bibleVersionListSchema,
+  bibleVersionPath,
   bibleVersionSchema,
   bibleVersionStoreSchema,
   blobPath,

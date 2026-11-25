@@ -1,5 +1,6 @@
 import {
   bibleVersionListSchema,
+  bibleVersionPath,
   bibleVersionSchema,
   blobPath,
   credentialPresenceSchema,
@@ -68,6 +69,7 @@ export type GraphClient = {
   open(id: string): Promise<GraphDocument>
   listBibleVersions(): Promise<BibleVersion[]>
   storeBibleVersion(input: { label: string; text: string }): Promise<BibleVersion>
+  deleteBibleVersion(id: string): Promise<void>
   listExemplars(): Promise<ExemplarRef[]>
   storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
   readBlob(sha256: string): Promise<Uint8Array>
@@ -163,6 +165,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const parsed = bibleVersionSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
       return parsed.data
+    },
+    async deleteBibleVersion(id) {
+      const response = await fetchImpl(`${baseUrl}${bibleVersionPath(id)}`, {
+        method: graphCommands.deleteBibleVersion.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = deleteArtifactResultSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      }
     },
     async listExemplars() {
       const response = await fetchImpl(`${baseUrl}${graphCommands.listExemplars.path}`, {

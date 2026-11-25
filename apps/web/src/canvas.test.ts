@@ -106,6 +106,7 @@ type CanvasClient = Omit<
   | 'nodeTypes'
   | 'listBibleVersions'
   | 'storeBibleVersion'
+  | 'deleteBibleVersion'
   | 'listExemplars'
   | 'storeExemplar'
   | 'readBlob'
@@ -127,6 +128,7 @@ type CanvasClient = Omit<
   nodeTypes?: GraphClient['nodeTypes']
   listBibleVersions?: GraphClient['listBibleVersions']
   storeBibleVersion?: GraphClient['storeBibleVersion']
+  deleteBibleVersion?: GraphClient['deleteBibleVersion']
   listExemplars?: GraphClient['listExemplars']
   storeExemplar?: GraphClient['storeExemplar']
   readBlob?: GraphClient['readBlob']
@@ -157,6 +159,11 @@ async function render(client: CanvasClient) {
       client.storeBibleVersion ??
       (async () => {
         throw new Error('store bible should not run')
+      }),
+    deleteBibleVersion:
+      client.deleteBibleVersion ??
+      (async () => {
+        throw new Error('delete bible should not run')
       }),
     listExemplars: client.listExemplars ?? (async () => []),
     storeExemplar:
@@ -467,6 +474,12 @@ test('Enter in the row field saves that name, and Esc cancels or closes the list
   await act(async () => {
     button('Graphs').click()
   })
+  assert.equal(document.querySelector('.name-field'), null)
+  const renameBtn = document.querySelector<HTMLButtonElement>('[data-graph-rename]')
+  assert.ok(renameBtn)
+  await act(async () => {
+    renameBtn.click()
+  })
   const field = document.querySelector('.name-field')
   assert.ok(field instanceof HTMLInputElement)
   await act(async () => {
@@ -480,13 +493,34 @@ test('Enter in the row field saves that name, and Esc cancels or closes the list
   assert.equal(saves.at(-1)?.name, 'Lore')
   assert.equal(saves.at(-1)?.nodes.length, 2)
   assert.match(text(), /Lore/)
+  assert.equal(document.querySelector('.name-field'), null)
+
+  // Re-enter rename via pencil, test Esc cancel, then test checkmark confirm
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-rename]')?.click()
+  })
+  const field2 = document.querySelector('.name-field')
+  assert.ok(field2 instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(field2, 'Nope')
+    field2.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.querySelector('.name-field'), null)
+  assert.equal(document.querySelector('.graphs-panel') !== null, true)
 
   await act(async () => {
-    setInputValue(field, 'Nope')
-    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    document.querySelector<HTMLButtonElement>('[data-graph-rename]')?.click()
   })
-  assert.equal(field.value, 'Lore')
-  assert.equal(document.querySelector('.graphs-panel') !== null, true)
+  const field3 = document.querySelector('.name-field')
+  assert.ok(field3 instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(field3, 'Chronicle')
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-rename-confirm]')?.click()
+  })
+  assert.equal(saves.at(-1)?.name, 'Chronicle')
+  assert.equal(document.querySelector('.name-field'), null)
 
   const row = document.querySelector<HTMLButtonElement>('[data-graph-row]')
   assert.ok(row)
@@ -1585,17 +1619,16 @@ test('the bible control is the first tab stop and the exemplar list is before Sa
   const save = button('Save')
   const file = document.querySelector('.exemplar-file')
   assert.ok(file instanceof HTMLInputElement)
-  assert.equal(stops[0], version)
+  assert.equal(stops[0], save)
+  assert.ok(stops.indexOf(save) < stops.indexOf(start))
+  assert.ok(stops.indexOf(start) < stops.indexOf(version))
   assert.ok(stops.indexOf(version) < stops.indexOf(file))
-  assert.ok(stops.indexOf(file) < stops.indexOf(start))
-  assert.equal(stops.indexOf(save) - stops.indexOf(start), 1)
-  assert.equal(start.nextElementSibling, save)
   const list = document.querySelector('.exemplar-list')
   assert.ok(list)
   const bible = document.querySelector('.bible-control')
   assert.ok(bible)
+  assert.notEqual(save.compareDocumentPosition(bible) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
   assert.notEqual(bible.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
-  assert.notEqual(list.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
   await view.cleanup()
 })
 
@@ -4516,5 +4549,178 @@ test('inspector Delete removes the open artifact without a confirm dialog', asyn
   })
   assert.equal(deleted, sha256)
   assert.equal(document.querySelector('.artifact-text'), null)
+  await view.cleanup()
+})
+
+test('workbench shell locks viewport scroll and node-type chips populate the input', async () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  assert.match(css, /html,\s*body,\s*#root\s*\{[^}]*height:\s*100%[^}]*overflow:\s*hidden/s)
+  assert.match(css, /\.shell\s*\{[^}]*display:\s*grid[^}]*grid-template-rows:\s*48px minmax\(0,\s*1fr\)[^}]*height:\s*100dvh[^}]*overflow:\s*hidden/s)
+  assert.match(css, /\.main\s*\{[^}]*grid-template-columns:\s*320px minmax\(0,\s*1fr\) 400px/s)
+  assert.match(css, /\.sidebar\s*\{[^}]*overflow-y:\s*auto[^}]*min-height:\s*0/s)
+  assert.match(css, /\.inspector-body\s*\{[^}]*overflow-y:\s*auto[^}]*min-height:\s*0/s)
+  assert.match(css, /\.bible-text\s*\{[^}]*min-height:\s*220px/s)
+  assert.match(css, /textarea\.field-control\.inspector-instruction\s*\{[^}]*min-height:\s*180px/s)
+  assert.match(css, /textarea\.field-control\s*\{[^}]*resize:\s*none/s)
+
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [listedType]
+    },
+  })
+  const chip = document.querySelector<HTMLElement>('.node-type-ids li')
+  assert.ok(chip)
+  await act(async () => {
+    chip.click()
+  })
+  const field = document.querySelector<HTMLInputElement>('.node-type-field')
+  assert.equal(field?.value, 'fixture.sample')
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  assert.ok(document.querySelector('.graphs-panel'))
+  await act(async () => {
+    button('Graphs').click()
+  })
+  assert.equal(document.querySelector('.graphs-panel'), null)
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  assert.ok(document.querySelector('.graphs-panel'))
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.graphs-panel .panel-close')?.click()
+  })
+  assert.equal(document.querySelector('.graphs-panel'), null)
+
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.tier-routes-panel .panel-close')?.click()
+  })
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+
+  // Opening Tier routes closes an open Graphs popover (mutual exclusion)
+  await act(async () => {
+    button('Graphs').click()
+  })
+  assert.ok(document.querySelector('.graphs-panel'))
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.querySelector('.graphs-panel'), null)
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  assert.ok(document.querySelector('.modal-backdrop'))
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.tier-routes-panel .panel-close')?.click()
+  })
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+
+  await view.cleanup()
+})
+
+test('selecting a saved World Bible version populates label and text fields', async () => {
+  const content = 'No portals in the north.'
+  const view = await render({
+    ...quietClient(),
+    async listBibleVersions() {
+      return [{ id: bibleId, label: 'Tuts', sha256: textSha }]
+    },
+    async readBlob(sha256) {
+      assert.equal(sha256, textSha)
+      return new TextEncoder().encode(content)
+    },
+  })
+  await act(async () => {
+    setControlValue(bibleSelect(), bibleId)
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const label = document.querySelector<HTMLInputElement>('.bible-label-field')
+  const versionText = document.querySelector<HTMLTextAreaElement>('.bible-text')
+  assert.equal(label?.value, 'Tuts')
+  assert.equal(versionText?.value, content)
+
+  await act(async () => {
+    setControlValue(bibleSelect(), '')
+  })
+  assert.equal(label?.value, '')
+  assert.equal(versionText?.value, '')
+
+  await view.cleanup()
+})
+
+test('deleting a World Bible version removes it from the list and clears fields', async () => {
+  let versions: BibleVersion[] = [{ id: bibleId, label: 'Tuts', sha256: textSha }]
+  let deletedId: string | null = null
+  const view = await render({
+    ...quietClient(),
+    async listBibleVersions() {
+      return versions
+    },
+    async readBlob() {
+      return new TextEncoder().encode('Lore text')
+    },
+    async deleteBibleVersion(id) {
+      deletedId = id
+      versions = versions.filter((item) => item.id !== id)
+    },
+  })
+
+  assert.equal(document.querySelector('.bible-delete'), null)
+  await act(async () => {
+    setControlValue(bibleSelect(), bibleId)
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const delBtn = document.querySelector<HTMLButtonElement>('.bible-delete')
+  assert.ok(delBtn)
+  await act(async () => {
+    delBtn.click()
+  })
+  assert.equal(deletedId, bibleId)
+  assert.equal(bibleSelect().value, '')
+  assert.deepEqual([...bibleSelect().options].map((o) => o.text), ['None'])
+  assert.equal(document.querySelector<HTMLInputElement>('.bible-label-field')?.value, '')
+  assert.equal(document.querySelector<HTMLTextAreaElement>('.bible-text')?.value, '')
+  await view.cleanup()
+})
+
+test('Delete node button in inspector header removes node and its edges from canvas', async () => {
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [listedType]
+    },
+  })
+  await act(async () => {
+    setInputValue(typeField(), 'fixture.sample')
+  })
+  await act(async () => {
+    button('Place').click()
+  })
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-node-count'), '1')
+  const delNodeBtn = document.querySelector<HTMLButtonElement>('.inspector-header .inspector-node-delete')
+  assert.ok(delNodeBtn)
+  await act(async () => {
+    delNodeBtn.click()
+  })
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-node-count'), '0')
+  assert.equal(document.querySelector('.inspector')?.textContent, '')
   await view.cleanup()
 })
