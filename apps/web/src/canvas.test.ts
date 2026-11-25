@@ -11,7 +11,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
-const { Canvas } = await import('./canvas.tsx')
+const { Canvas, mergeFlowNodes } = await import('./canvas.tsx')
 
 const savedId = '00000000-0000-4000-8000-0000000000aa'
 const nodeId = '00000000-0000-4000-8000-0000000000bb'
@@ -880,6 +880,53 @@ test('save without a visit stores the defaults, and reopen keeps them', async ()
   assert.equal(mood.value, 'calm')
   assert.equal(line.value, '')
   await view.cleanup()
+})
+
+test('a label change keeps the measured box and the drag position', () => {
+  const data = {
+    executionId: '',
+    typeId: 'fixture.sample',
+    name: 'node-a',
+    instruction: '',
+    ports: [],
+    status: 'idle' as const,
+    delta: null,
+    tokenIn: null,
+    tokenOut: null,
+    artifact: null,
+    onSourceClick: () => {},
+    onTargetClick: () => {},
+    onOpenArtifact: () => {},
+  }
+  const existing = {
+    id: 'node-a',
+    type: 'card' as const,
+    position: { x: 80, y: 80 },
+    measured: { width: 240, height: 96 },
+    dragging: true,
+    selected: true,
+    data,
+  }
+  const incoming = {
+    ...existing,
+    position: { x: 0, y: 0 },
+    dragging: false,
+    selected: false,
+    measured: undefined,
+    data: { ...data, status: 'running' as const },
+  }
+  const [merged] = mergeFlowNodes([existing], [incoming], false)
+  assert.ok(merged)
+  assert.deepEqual(merged.measured, { width: 240, height: 96 })
+  assert.deepEqual(merged.position, { x: 80, y: 80 })
+  assert.equal(merged.dragging, true)
+  assert.equal(merged.selected, true)
+  assert.equal(merged.data.status, 'running')
+  assert.equal(merged.style, undefined)
+  const adopted = mergeFlowNodes([existing], [{ ...incoming, position: { x: 30, y: 40 } }], true)
+  assert.deepEqual(adopted[0]?.position, { x: 30, y: 40 })
+  assert.deepEqual(adopted[0]?.measured, { width: 240, height: 96 })
+  assert.equal(adopted[0]?.dragging, false)
 })
 
 test('a later node skips a position that is already taken', async () => {

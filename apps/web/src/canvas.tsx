@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import {
   Handle,
   Position,
   ReactFlow,
+  useEdgesState,
+  useNodesState,
   ViewportPortal,
   type Edge as FlowEdge,
   type Node as FlowNode,
@@ -35,7 +37,7 @@ import { GraphRequestError, type GraphClient } from './api.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
 
 const emptyDocument: GraphSave = { schemaVersion: 1, nodes: [], edges: [] }
-const cardWidth = 180
+const cardWidth = 240
 const cardHeight = 64
 
 type Notice = { code: string; message: string }
@@ -188,9 +190,13 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
 }
 
 const nodeTypes = { card: GraphNode }
+const edgeTypes = {}
 
 export function Canvas({ client }: { client: GraphClient }) {
   const [document, setDocument] = useState<GraphSave>(emptyDocument)
+  const [adoptedDocument, setAdoptedDocument] = useState<GraphSave | null>(null)
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CardNode>([])
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<FlowEdge>([])
   const [listOpen, setListOpen] = useState(false)
   const [listPhase, setListPhase] = useState<ListPhase>('unread')
   const [graphs, setGraphs] = useState<GraphSummary[]>([])
@@ -255,6 +261,18 @@ export function Canvas({ client }: { client: GraphClient }) {
   const artifactRequest = useRef(0)
   const focusFields = useRef(false)
   const documentRef = useRef(document)
+  const sourceClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
+  const targetClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
+  const openArtifactRef = useRef<(executionId: string) => void>(() => {})
+  const emitSourceClick = useCallback((nodeId: string, portId: string) => {
+    sourceClickRef.current(nodeId, portId)
+  }, [])
+  const emitTargetClick = useCallback((nodeId: string, portId: string) => {
+    targetClickRef.current(nodeId, portId)
+  }, [])
+  const emitOpenArtifact = useCallback((executionId: string) => {
+    openArtifactRef.current(executionId)
+  }, [])
   const flowRef = useRef<HTMLDivElement>(null)
   const dragFrom = useRef<ArmedPort | null>(null)
   const armed = useRef<ArmedPort | null>(null)
@@ -709,6 +727,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     saving.current = true
     try {
       const saved = await client.save(saveBody(document))
+      setAdoptedDocument(saved)
       setDocument(saved)
       setNotice(null)
       setStartNotice(null)
@@ -961,6 +980,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     try {
       const opened = await client.open(id)
       documentRef.current = opened
+      setAdoptedDocument(opened)
       dragFrom.current = null
       armed.current = null
       setDocument(opened)
@@ -976,7 +996,10 @@ export function Canvas({ client }: { client: GraphClient }) {
       const opened = await client.open(id)
       const saved = await client.save(renameBody(opened, drafts[id] ?? ''))
       remember({ id: saved.id, name: saved.name })
-      setDocument((current) => (current.id === id ? saved : current))
+      if (documentRef.current.id === id) {
+        setAdoptedDocument(saved)
+        setDocument(saved)
+      }
       setNotice(null)
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -1091,27 +1114,32 @@ export function Canvas({ client }: { client: GraphClient }) {
     storeEdge(from.nodeId, from.portId, nodeId, port)
   }
 
-  const onNodesChange: OnNodesChange<CardNode> = (changes) => {
-    if (changes.getByType('position').length === 0) return
+  const onFlowNodesChange: OnNodesChange<CardNode> = (changes) => {
+    onNodesChange(changes)
+    const settled = changes.getByType('position').flatMap((change) => {
+      if (change.dragging !== false || !change.position) return []
+      return [{ id: change.id, position: change.position }]
+    })
+    if (settled.length === 0) return
+    writePositions(settled)
+  }
+
+  function onNodeDragStop(_event: MouseEvent | TouchEvent, _node: CardNode, nodes: CardNode[]) {
+    writePositions(nodes.map((node) => ({ id: node.id, position: node.position })))
+  }
+
+  function writePositions(movedNodes: readonly { id: string; position: { x: number; y: number } }[]) {
+    const moved = new Map(movedNodes.map((node) => [node.id, node.position]))
     const current = documentRef.current
-    const nextNodes = changes.applyTo(
-      current.nodes.map((node) => ({
-        id: node.id,
-        type: 'card' as const,
-        position: node.position,
-        data: {} as CardData,
-      })),
-    )
-    const byId = new Map(nextNodes.map((node) => [node.id, node.position]))
-    let moved = false
-    const nodes = current.nodes.map((node) => {
-      const position = byId.get(node.id)
+    let changed = false
+    const nextNodes = current.nodes.map((node) => {
+      const position = moved.get(node.id)
       if (!position || (position.x === node.position.x && position.y === node.position.y)) return node
-      moved = true
+      changed = true
       return { ...node, position: { x: position.x, y: position.y } }
     })
-    if (!moved) return
-    const next = { ...current, nodes }
+    if (!changed) return
+    const next = { ...current, nodes: nextNodes }
     documentRef.current = next
     setDocument(next)
   }
@@ -1420,50 +1448,25 @@ export function Canvas({ client }: { client: GraphClient }) {
   const fields = schemaFields(selectedSchema)
   const gateTargetType = gateDraft ? types.find((entry) => entry.typeId === gateDraft.targetTypeId) : undefined
   const gateTargetFields = schemaFields(gateTargetType?.configSchema)
-  const flowNodes: CardNode[] = document.nodes.map((node) => {
-    const executions = runsByNode.get(node.id) ?? []
-    const latest = executions.at(-1)
-    const status = aggregateExecutionStatus(executions.map((execution) => execution.status))
-    return {
-      id: node.id,
-      type: 'card',
-      position: node.position,
-      selected: node.id === selectedId,
-      focusable: true,
-      initialWidth: cardWidth,
-      initialHeight: cardHeight,
-      data: {
-        executionId: latest?.executionId ?? '',
-        typeId: node.typeId,
-        name: nodeName(node.config, node.id),
-        instruction: instructionText(
-          types.find((entry) => entry.typeId === node.typeId)?.configSchema,
-          node.config,
-        ),
-        ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
-          id: port.id,
-          direction: port.direction,
-        })),
-        status,
-        delta: executions.find((execution) => execution.status === status && execution.delta)?.delta ?? null,
-        tokenIn: latest?.tokenIn ?? null,
-        tokenOut: latest?.tokenOut ?? null,
-        artifact: latest?.artifact ?? null,
-        onSourceClick,
-        onTargetClick,
-        onOpenArtifact: (executionId) => {
-          void openArtifact(executionId)
-        },
-      },
-    }
-  })
-  const flowEdges: FlowEdge[] = document.edges.map((edge) => ({
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    sourceHandle: edge.sourcePort,
-    targetHandle: edge.targetPort,
-  }))
+  sourceClickRef.current = onSourceClick
+  targetClickRef.current = onTargetClick
+  openArtifactRef.current = (executionId) => {
+    void openArtifact(executionId)
+  }
+  useEffect(() => {
+    const adopt = adoptedDocument === document
+    setRfNodes((existing) =>
+      mergeFlowNodes(
+        existing,
+        document.nodes.map((node) => cardNode(node, runsFor(nodeRuns, node.id), types, node.id === selectedId, emitSourceClick, emitTargetClick, emitOpenArtifact)),
+        adopt,
+      ),
+    )
+    if (adopt) setAdoptedDocument(null)
+  }, [adoptedDocument, document, emitOpenArtifact, emitSourceClick, emitTargetClick, nodeRuns, selectedId, setRfNodes, types])
+  useEffect(() => {
+    setRfEdges((existing) => mergeFlowEdges(existing, document.edges))
+  }, [document.edges, setRfEdges])
   const returnStrokes = document.nodes.flatMap((node) => {
     const entry = types.find((item) => item.typeId === node.typeId)
     const targetId = node.config.targetNodeId
@@ -1474,10 +1477,10 @@ export function Canvas({ client }: { client: GraphClient }) {
       {
         id: node.id,
         targetId,
-        x1: node.position.x + 12,
-        y1: node.position.y + 32,
-        x2: target.position.x + 12,
-        y2: target.position.y + 32,
+        x1: (rfNodes.find((item) => item.id === node.id)?.position.x ?? node.position.x) + 12,
+        y1: (rfNodes.find((item) => item.id === node.id)?.position.y ?? node.position.y) + 32,
+        x2: (rfNodes.find((item) => item.id === target.id)?.position.x ?? target.position.x) + 12,
+        y2: (rfNodes.find((item) => item.id === target.id)?.position.y ?? target.position.y) + 32,
       },
     ]
   })
@@ -1993,19 +1996,23 @@ export function Canvas({ client }: { client: GraphClient }) {
         <div
           className="flow"
           ref={flowRef}
-          data-flow-edge-ids={flowEdges.map((edge) => edge.id).join(' ')}
+          data-flow-edge-ids={rfEdges.map((edge) => edge.id).join(' ')}
           data-return-ids={returnStrokes.map((stroke) => stroke.targetId).join(' ')}
           onKeyDown={onFlowKeyDown}
           onMouseDown={onFlowMouseDown}
           onMouseUp={onFlowMouseUp}
         >
           <ReactFlow
-            nodes={flowNodes}
-            edges={flowEdges}
+            nodes={rfNodes}
+            edges={rfEdges}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
             nodesDraggable
             nodesConnectable
-            onNodesChange={onNodesChange}
+            onNodesChange={onFlowNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeDragStop={onNodeDragStop}
+            deleteKeyCode={null}
             elementsSelectable={false}
             nodesFocusable
             edgesFocusable={false}
@@ -2484,6 +2491,121 @@ function defaultConfig(schema: Record<string, unknown>): Record<string, unknown>
     else if (field.kind === 'checklist') config[field.key] = []
   }
   return config
+}
+
+function runsFor(nodeRuns: Record<string, NodeRun>, graphNodeId: string): NodeRun[] {
+  const runs: NodeRun[] = []
+  for (const run of Object.values(nodeRuns)) {
+    if (run.graphNodeId === graphNodeId) runs.push(run)
+  }
+  return runs
+}
+
+function cardNode(
+  node: GraphSave['nodes'][number],
+  runs: readonly NodeRun[],
+  types: readonly NodeTypeEntry[],
+  selected: boolean,
+  onSourceClick: CardData['onSourceClick'],
+  onTargetClick: CardData['onTargetClick'],
+  onOpenArtifact: CardData['onOpenArtifact'],
+): CardNode {
+  const latest = runs.at(-1)
+  const status = aggregateExecutionStatus(runs.map((execution) => execution.status))
+  const schema = types.find((entry) => entry.typeId === node.typeId)?.configSchema
+  return {
+    id: node.id,
+    type: 'card',
+    position: node.position,
+    selected,
+    focusable: true,
+    initialWidth: cardWidth,
+    measured: { width: cardWidth, height: cardHeight },
+    data: {
+      executionId: latest?.executionId ?? '',
+      typeId: node.typeId,
+      name: nodeName(node.config, node.id),
+      instruction: instructionText(schema, node.config),
+      ports: (types.find((entry) => entry.typeId === node.typeId)?.ports ?? []).map((port) => ({
+        id: port.id,
+        direction: port.direction,
+      })),
+      status,
+      delta: runs.find((execution) => execution.status === status && execution.delta)?.delta ?? null,
+      tokenIn: latest?.tokenIn ?? null,
+      tokenOut: latest?.tokenOut ?? null,
+      artifact: latest?.artifact ?? null,
+      onSourceClick,
+      onTargetClick,
+      onOpenArtifact,
+    },
+  }
+}
+
+function sameCardData(a: CardData, b: CardData): boolean {
+  if (
+    a.executionId !== b.executionId ||
+    a.typeId !== b.typeId ||
+    a.name !== b.name ||
+    a.instruction !== b.instruction ||
+    a.status !== b.status ||
+    a.delta !== b.delta ||
+    a.tokenIn !== b.tokenIn ||
+    a.tokenOut !== b.tokenOut ||
+    (a.artifact?.sha256 ?? '') !== (b.artifact?.sha256 ?? '') ||
+    a.ports.length !== b.ports.length
+  ) {
+    return false
+  }
+  return a.ports.every((port, index) => port.id === b.ports[index]?.id && port.direction === b.ports[index]?.direction)
+}
+
+export function mergeFlowNodes(existing: readonly CardNode[], incoming: readonly CardNode[], adoptPosition: boolean): CardNode[] {
+  const byId = new Map(existing.map((node) => [node.id, node]))
+  let changed = adoptPosition || existing.length !== incoming.length
+  const next = incoming.map((node) => {
+    const prev = byId.get(node.id)
+    if (!prev) {
+      changed = true
+      return node
+    }
+    const selected = !adoptPosition && prev.dragging ? prev.selected : node.selected
+    const position = adoptPosition ? node.position : prev.position
+    const data = sameCardData(prev.data, node.data) ? prev.data : node.data
+    if (!adoptPosition && prev.selected === selected && data === prev.data && prev.position === position) return prev
+    changed = true
+    return { ...prev, data, selected, position, ...(adoptPosition ? { dragging: false } : {}) }
+  })
+  if (!changed && next.every((node, index) => node === existing[index])) return existing as CardNode[]
+  return next
+}
+
+function mergeFlowEdges(existing: readonly FlowEdge[], edges: GraphSave['edges']): FlowEdge[] {
+  const byId = new Map(existing.map((edge) => [edge.id, edge]))
+  let changed = existing.length !== edges.length
+  const next = edges.map((edge) => {
+    const prev = byId.get(edge.id)
+    if (
+      prev &&
+      prev.source === edge.source &&
+      prev.target === edge.target &&
+      prev.sourceHandle === edge.sourcePort &&
+      prev.targetHandle === edge.targetPort
+    ) {
+      return prev
+    }
+    changed = true
+    const base: FlowEdge = {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: edge.sourcePort,
+      targetHandle: edge.targetPort,
+    }
+    return prev ? { ...prev, ...base } : base
+  })
+  if (!changed && next.every((edge, index) => edge === existing[index])) return existing as FlowEdge[]
+  return next
 }
 
 function instructionText(schema: Record<string, unknown> | undefined, config: Record<string, unknown>): string {

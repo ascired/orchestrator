@@ -334,6 +334,8 @@ select:focus,
 .react-flow__node {
   box-sizing: border-box;
   width: 240px;
+  min-width: 240px;
+  max-width: 240px;
   padding: 12px;
   color: var(--ink);
   background: var(--raised);
