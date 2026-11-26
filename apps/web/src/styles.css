@@ -985,6 +985,7 @@ select.field-control {
 
 .return-layer {
   position: absolute;
+  z-index: -1;
   overflow: visible;
   top: 0;
   left: 0;

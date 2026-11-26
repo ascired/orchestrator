@@ -924,6 +924,7 @@ test('a label change keeps the measured box and the drag position', () => {
     instruction: '',
     emotions: [],
     ports: [],
+    aim: false,
     status: 'idle' as const,
     delta: null,
     tokenIn: null,
@@ -1326,7 +1327,9 @@ test('aiming a critic draws a return stroke that is not an edge, and a bad aim k
   await place('core.critic-text')
   const critic = graphNodes()[1]
   assert.ok(critic)
-  assert.equal(critic.querySelector('.react-flow__handle'), null)
+  assert.equal(critic.querySelectorAll('.react-flow__handle').length, 1)
+  assert.ok(critic.querySelector('.react-flow__handle.source.react-flow__handle-bottom'))
+  assert.equal(critic.querySelector('.react-flow__handle.target'), null)
   assert.equal(critic.querySelector('.node-type')?.textContent, 'core.critic-text')
   assert.equal(critic.querySelector('.node-name')?.textContent, critic.getAttribute('data-id'))
   assert.equal(critic.querySelector('.node-status')?.textContent, 'idle')
@@ -1395,6 +1398,81 @@ test('aiming a critic draws a return stroke that is not an edge, and a bad aim k
     reopened.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
   assert.equal(document.activeElement?.classList.contains('field-control'), true)
+  await view.cleanup()
+})
+
+test('dragging or clicking a critic handle aims that node and stores no edge', async () => {
+  const saves: { nodes: { id: string; config: Record<string, unknown> }[]; edges: { id: string }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [linkedType, imageOutType, criticType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+  })
+  await place('fixture.linked')
+  const textNode = graphNodes()[0]
+  assert.ok(textNode)
+  const textId = textNode.getAttribute('data-id') ?? ''
+  await place('core.critic-text')
+  const critic = graphNodes()[1]
+  assert.ok(critic)
+  await act(async () => {
+    portHandle(critic, 'source').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  await act(async () => {
+    portHandle(textNode, 'source').dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }))
+  })
+  assert.equal(returnIds(), textId)
+  assert.equal(flowEdgeIds(), '')
+  assert.equal(document.querySelector('.return-stroke') instanceof SVGElement, true)
+  assert.equal(textNode.classList.contains('selected'), true)
+
+  await place('fixture.image')
+  const image = graphNodes()[2]
+  assert.ok(image)
+  await act(async () => {
+    portHandle(critic, 'source').click()
+  })
+  await act(async () => {
+    image.click()
+  })
+  assert.equal(returnIds(), textId)
+  assert.equal(flowEdgeIds(), '')
+  assert.equal(critic.classList.contains('selected'), true)
+  const badAim = [...document.querySelectorAll('[role="alert"]')].find((item) =>
+    item.textContent?.includes('That critic cannot target that node.'),
+  )
+  assert.ok(badAim)
+  assert.match(badAim.textContent ?? '', /edge-refused/)
+
+  critic.focus()
+  await act(async () => {
+    critic.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  assert.equal(document.activeElement, textNode)
+  await act(async () => {
+    textNode.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  assert.equal(returnIds(), textId)
+  assert.equal(flowEdgeIds(), '')
+  assert.equal(textNode.classList.contains('selected'), true)
+
+  await act(async () => {
+    button('Save').click()
+  })
+  const posted = saves.at(-1)
+  assert.ok(posted)
+  assert.equal(posted.edges.length, 0)
+  assert.equal(posted.nodes.find((node) => node.id !== textId && node.id !== image.getAttribute('data-id'))?.config.targetNodeId, textId)
   await view.cleanup()
 })
 

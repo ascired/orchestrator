@@ -106,6 +106,7 @@ type CardData = {
   instruction: string
   emotions: string[]
   ports: PortView[]
+  aim: boolean
   status: ExecutionStatus
   delta: string | null
   tokenIn: number | null
@@ -221,6 +222,18 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
             }}
           />
         ))}
+      {data.aim ? (
+        <Handle
+          id="aim"
+          type="source"
+          position={Position.Bottom}
+          tabIndex={-1}
+          onClick={(event) => {
+            event.stopPropagation()
+            data.onSourceClick(id, 'aim')
+          }}
+        />
+      ) : null}
     </>
   )
 }
@@ -317,6 +330,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const flowRef = useRef<HTMLDivElement>(null)
   const dragFrom = useRef<ArmedPort | null>(null)
   const armed = useRef<ArmedPort | null>(null)
+  const justAimed = useRef(false)
+  const gestureAimed = useRef(false)
   const recentConnection = useRef('')
   documentRef.current = document
 
@@ -1224,6 +1239,11 @@ export function Canvas({ client }: { client: GraphClient }) {
       openInspector(id)
       return
     }
+    if (isCriticNode(selectedId)) {
+      const stored = aimCritic(selectedId, id)
+      if (stored) armed.current = null
+      return
+    }
     const source = documentRef.current.nodes.find((item) => item.id === selectedId)
     const destination = documentRef.current.nodes.find((item) => item.id === id)
     const stored = storeEdge(selectedId, portId(source?.typeId, 'out'), id, portId(destination?.typeId, 'in'))
@@ -1243,6 +1263,17 @@ export function Canvas({ client }: { client: GraphClient }) {
     const from = dragFrom.current
     dragFrom.current = null
     if (!from) return
+    if (isCriticNode(from.nodeId)) {
+      const nodeId = nodeIdFrom(event.target)
+      if (!nodeId || nodeId === from.nodeId) return
+      gestureAimed.current = true
+      queueMicrotask(() => {
+        gestureAimed.current = false
+      })
+      armed.current = null
+      aimCritic(from.nodeId, nodeId)
+      return
+    }
     const handle = handleFrom(event.target)
     if (!handle?.classList.contains('target')) return
     const nodeId = handle.getAttribute('data-nodeid')
@@ -1283,14 +1314,26 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function onSourceClick(nodeId: string, portId: string) {
+    if (justAimed.current) return
+    const from = armed.current
+    if (from && from.nodeId !== nodeId && isCriticNode(from.nodeId)) {
+      armed.current = null
+      aimCritic(from.nodeId, nodeId)
+      return
+    }
     armed.current = { nodeId, portId }
     setSelectedId(nodeId)
   }
 
   function onTargetClick(nodeId: string, portId: string) {
+    if (justAimed.current) return
     const from = armed.current
     if (!from) return
     armed.current = null
+    if (isCriticNode(from.nodeId)) {
+      aimCritic(from.nodeId, nodeId)
+      return
+    }
     storeEdge(from.nodeId, from.portId, nodeId, portId)
   }
 
@@ -1319,6 +1362,38 @@ export function Canvas({ client }: { client: GraphClient }) {
 
   function clearEdgeNotice() {
     setNotice((current) => (current?.code === errorCodes.edgeRefused ? null : current))
+  }
+
+  function isCriticNode(nodeId: string): boolean {
+    const node = documentRef.current.nodes.find((item) => item.id === nodeId)
+    if (!node) return false
+    const entry = types.find((item) => item.typeId === node.typeId)
+    return entry != null && entry.targetMediaType !== null
+  }
+
+  function aimCritic(criticId: string, targetId: string): boolean {
+    const current = documentRef.current
+    const critic = current.nodes.find((node) => node.id === criticId)
+    if (!critic) return false
+    const nodes = current.nodes.map((node) =>
+      node.id === criticId ? { ...node, config: { ...node.config, targetNodeId: targetId } } : node,
+    )
+    const message = refusedCriticTarget(nodes, types)
+    if (message) {
+      setNotice({ code: errorCodes.edgeRefused, message })
+      return false
+    }
+    justAimed.current = true
+    queueMicrotask(() => {
+      justAimed.current = false
+    })
+    const next = { ...current, nodes }
+    documentRef.current = next
+    setDocument(next)
+    if (targetId !== selectedId) armed.current = null
+    setSelectedId(targetId)
+    clearEdgeNotice()
+    return true
   }
 
   function storeEdge(sourceId: string, sourcePort: string, targetId: string, targetPort: string): boolean {
@@ -1875,14 +1950,24 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (!entry || entry.targetMediaType === null || typeof targetId !== 'string' || targetId === '') return []
     const target = document.nodes.find((item) => item.id === targetId)
     if (!target) return []
+    const critic = rfNodes.find((item) => item.id === node.id)
+    const criticX = critic?.position.x ?? node.position.x
+    const criticY = critic?.position.y ?? node.position.y
+    const criticWidth = critic?.measured?.width ?? cardWidth
+    const criticHeight = critic?.measured?.height ?? cardHeight
+    const aimed = rfNodes.find((item) => item.id === target.id)
+    const aimedX = aimed?.position.x ?? target.position.x
+    const aimedY = aimed?.position.y ?? target.position.y
+    const aimedWidth = aimed?.measured?.width ?? cardWidth
+    const aimedHeight = aimed?.measured?.height ?? cardHeight
     return [
       {
         id: node.id,
         targetId,
-        x1: (rfNodes.find((item) => item.id === node.id)?.position.x ?? node.position.x) + 12,
-        y1: (rfNodes.find((item) => item.id === node.id)?.position.y ?? node.position.y) + 32,
-        x2: (rfNodes.find((item) => item.id === target.id)?.position.x ?? target.position.x) + 12,
-        y2: (rfNodes.find((item) => item.id === target.id)?.position.y ?? target.position.y) + 32,
+        x1: criticX + criticWidth / 2,
+        y1: criticY + criticHeight,
+        x2: aimedX + aimedWidth / 2,
+        y2: aimedY + aimedHeight / 2,
       },
     ]
   })
@@ -2343,10 +2428,22 @@ export function Canvas({ client }: { client: GraphClient }) {
               edgesFocusable={false}
               onConnect={(connection) => {
                 if (!connection.source || !connection.target) return
+                if (isCriticNode(connection.source)) {
+                  if (gestureAimed.current) return
+                  aimCritic(connection.source, connection.target)
+                  return
+                }
                 storeEdge(connection.source, connection.sourceHandle ?? '', connection.target, connection.targetHandle ?? '')
               }}
               onNodeClick={(event, node) => {
+                if (justAimed.current) return
                 if (event.target instanceof Element && event.target.closest('.react-flow__handle')) return
+                const from = armed.current
+                if (from && from.nodeId !== node.id && isCriticNode(from.nodeId)) {
+                  armed.current = null
+                  aimCritic(from.nodeId, node.id)
+                  return
+                }
                 if (node.id !== selectedId) armed.current = null
                 setSelectedId(node.id)
               }}
@@ -3520,6 +3617,7 @@ function cardNode(
         id: port.id,
         direction: port.direction,
       })),
+      aim: types.find((entry) => entry.typeId === node.typeId)?.targetMediaType != null,
       status,
       delta: runs.find((execution) => execution.status === status && execution.delta)?.delta ?? null,
       tokenIn: latest?.tokenIn ?? null,
@@ -3545,6 +3643,7 @@ function sameCardData(a: CardData, b: CardData): boolean {
     a.tokenIn !== b.tokenIn ||
     a.tokenOut !== b.tokenOut ||
     (a.artifact?.sha256 ?? '') !== (b.artifact?.sha256 ?? '') ||
+    a.aim !== b.aim ||
     a.ports.length !== b.ports.length
   ) {
     return false
@@ -3628,6 +3727,15 @@ function handleFrom(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element)) return null
   const handle = target.closest('.react-flow__handle')
   return handle instanceof HTMLElement ? handle : null
+}
+
+function nodeIdFrom(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null
+  const handle = target.closest('.react-flow__handle')
+  const fromHandle = handle?.getAttribute('data-nodeid')
+  if (fromHandle) return fromHandle
+  const id = target.closest('.react-flow__node')?.getAttribute('data-id')
+  return id || null
 }
 
 function gridPosition(index: number): { x: number; y: number } {
