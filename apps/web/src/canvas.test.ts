@@ -647,12 +647,14 @@ test('Enter and Place on an unregistered id add no node', async () => {
   assert.equal(document.querySelector('[data-type-refusal]')?.textContent, 'That Node type is not registered.')
   assert.equal(nodeCount(), '0')
   assert.equal(saved, 0)
+  assert.equal(document.querySelector('.react-flow__node'), null)
   await act(async () => {
     button('Place').click()
   })
   assert.equal(document.querySelector('[data-type-refusal]')?.textContent, 'That Node type is not registered.')
   assert.equal(nodeCount(), '0')
   assert.equal(saved, 0)
+  assert.equal(document.querySelector('.react-flow__node'), null)
   await view.cleanup()
 })
 
@@ -675,12 +677,14 @@ test('a blank field is not an attempt', async () => {
   })
   assert.equal(document.querySelector('[data-type-refusal]'), null)
   assert.equal(nodeCount(), '0')
+  assert.equal(document.querySelector('.react-flow__node'), null)
   await act(async () => {
     button('Place').click()
   })
   assert.equal(document.querySelector('[data-type-refusal]'), null)
   assert.equal(text().includes('That Node type is not registered.'), false)
   assert.equal(nodeCount(), '0')
+  assert.equal(document.querySelector('.react-flow__node'), null)
 
   await act(async () => {
     setInputValue(field, 'game.text')
@@ -728,6 +732,12 @@ function setControlValue(field: HTMLSelectElement | HTMLTextAreaElement, value: 
   field.dispatchEvent(new window.Event('change', { bubbles: true }))
 }
 
+async function settlePlaceFocus() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
 async function place(typeId: string) {
   await act(async () => {
     setInputValue(typeField(), typeId)
@@ -735,6 +745,7 @@ async function place(typeId: string) {
   await act(async () => {
     button('Place').click()
   })
+  await settlePlaceFocus()
 }
 
 test('a listed id is added and selected, and the node reads idle', async () => {
@@ -765,6 +776,7 @@ test('a listed id is added and selected, and the node reads idle', async () => {
   assert.equal(saved, 0)
   const node = graphNodes()[0]
   assert.ok(node)
+  assert.equal(document.activeElement, node)
   const toolbar = document.querySelector('.toolbar')
   assert.ok(toolbar)
   assert.equal((toolbar.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, true)
@@ -785,6 +797,18 @@ test('a listed id is added and selected, and the node reads idle', async () => {
   assert.deepEqual([...mood.options].map((option) => option.value), ['calm', 'sharp'])
   assert.equal(mood.value, 'calm')
   assert.equal(line.value, '')
+  const field = typeField()
+  await act(async () => {
+    field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await settlePlaceFocus()
+  const placed = graphNodes()
+  assert.equal(placed.length, 2)
+  assert.equal(placed[0]?.classList.contains('selected'), false)
+  assert.equal(placed[1]?.classList.contains('selected'), true)
+  assert.equal(document.activeElement, placed[1])
+  assert.equal(placed[1]?.getAttribute('aria-label'), `fixture.sample ${placed[1]?.getAttribute('data-id')}`)
+  assert.deepEqual([...document.querySelectorAll('.inspector .field-label')].map(labelTitle), ['Mood', 'Line'])
   await view.cleanup()
 })
 
@@ -5137,6 +5161,7 @@ test('Delete node button in inspector header removes node and its edges from can
   await act(async () => {
     button('Place').click()
   })
+  await settlePlaceFocus()
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-node-count'), '1')
   const delNodeBtn = document.querySelector<HTMLButtonElement>('.inspector-header .inspector-node-delete')
   assert.ok(delNodeBtn)
@@ -5399,6 +5424,7 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
   await act(async () => {
     button('Place').click()
   })
+  await settlePlaceFocus()
   placedNodeId = savedDocs[0]?.nodes[0]?.id ?? document.querySelector<HTMLElement>('.react-flow__node')?.dataset.id ?? ''
   await act(async () => {
     document.querySelector<HTMLElement>('.react-flow__node')?.click()

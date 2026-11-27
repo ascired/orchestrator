@@ -321,6 +321,9 @@ export function Canvas({ client }: { client: GraphClient }) {
   const artifactRequest = useRef(0)
   const bibleReadRequest = useRef(0)
   const focusFields = useRef(false)
+  const placeFocusId = useRef<string | null>(null)
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
   const documentRef = useRef(document)
   const sourceClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
   const targetClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
@@ -573,6 +576,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     focusFields.current = false
     globalThis.document.querySelector<HTMLElement>('.inspector .field-control')?.focus()
   }, [selectedId])
+
+  useEffect(() => {
+    const id = placeFocusId.current
+    if (!id) return
+    const timer = setTimeout(() => {
+      if (placeFocusId.current !== id) return
+      placeFocusId.current = null
+      if (selectedIdRef.current !== id) return
+      const node = globalThis.document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)
+      node?.focus({ preventScroll: true, focusVisible: false })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [rfNodes])
 
   async function startGraph() {
     if (starting.current) return
@@ -1273,6 +1289,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     const id = crypto.randomUUID().toLowerCase()
     setTypeRefusal(false)
     if (id !== selectedId) armed.current = null
+    placeFocusId.current = id
     setSelectedId(id)
     setInspectorPane('node')
     setDocument((current) => ({
@@ -3789,6 +3806,7 @@ function cardNode(
     type: 'card',
     position: node.position,
     selected,
+    ariaLabel: `${node.typeId} ${nodeName(node.config, node.id)}`,
     focusable: true,
     initialWidth: cardWidth,
     measured: { width: cardWidth, height: cardHeight },

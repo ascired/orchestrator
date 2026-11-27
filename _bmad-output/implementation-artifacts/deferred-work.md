@@ -27,9 +27,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-save-tier-routes.md`
   summary: A later tier can still be refused after an earlier tier in the same Save was already stored.
   evidence: Save writes text, then image, then vision. A bad local concurrency is refused before any write. A runner refusal of a later tier leaves the earlier rows stored, because each tier is its own command.
-- source_spec: none
-  summary: After Place, focus the new node on the canvas as well as showing its settings in the right panel.
-  evidence: Split from the 2026-11-27 report so the deleted-exemplar reload and checksum failure can ship on its own. Node focus after Place does not depend on exemplar storage.
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
   summary: Closing Tier routes stores a typed OpenRouter key, including on Esc, and the tests require that store.
   evidence: `writeSetTiers` sends a non-empty credential draft on Save, close, Esc, backdrop, Graphs, Prior runs, and Export. This was already in the working tree before the exemplar delete.
@@ -60,3 +57,9 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
   summary: The tier-route spec is marked done while its notes disagree with storing the credential on close.
   evidence: `spec-save-tier-routes.md` says close does not store the credential. The working tree stores a non-empty draft on close. Pre-existing spec file.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-focus-new-node-after-place.md`
+  summary: A focused card can still be moved with the arrow keys.
+  evidence: Nodes were already draggable and focusable. Place now focuses the new card, so those keys apply immediately. Changing that would alter drag for every focused card.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-focus-new-node-after-place.md`
+  summary: The card description may still tell the user that Enter or Space selects it and Delete removes it.
+  evidence: Unverified. The installed flow bundle sets aria-roledescription to "node" and points aria-describedby at another element, and that bundle does not contain the Enter, Space, and Delete sentence. Reading the described-by element after Place would prove it. Medium if the sentence is actually announced.
