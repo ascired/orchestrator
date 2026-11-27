@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-19-2026 15:01
-last_updated: 11-25-2026 22:30
+last_updated: 11-27-2026 13:05
 project: orchestrator
 project_key: NOKEY
 tracking_system: file-system
@@ -61,7 +61,7 @@ development_status:
   2-4-apply-geometry-on-this-machine: review
   epic-2-retrospective: optional
 
-  epic-3: backlog
-  3-1-record-the-step-the-decision-and-what-it-is-for: backlog
+  epic-3: in-progress
+  3-1-record-the-step-the-decision-and-what-it-is-for: review
   3-2-follow-the-record-to-the-game-run: backlog
   epic-3-retrospective: optional

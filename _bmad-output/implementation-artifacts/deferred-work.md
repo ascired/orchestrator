@@ -18,3 +18,9 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-1-13-rerun-finished-work-from-cache.md`
   summary: The cross-run cache table has no TTL, size cap, or eviction and grows with every successful write.
   evidence: Spec Never excludes delete-blob cache GC for this story; eviction belongs with Story 1.15 when blob delete drops citing cache rows.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-3-1-record-the-step-the-decision-and-what-it-is-for.md`
+  summary: The 2026-11-18 documents list still calls the UX notes a draft and points at the folder, while DESIGN.md and EXPERIENCE.md are both final.
+  evidence: Both UX files have `status: final`. The line was already in the record, and this story's frozen approach keeps it.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-3-1-record-the-step-the-decision-and-what-it-is-for.md`
+  summary: The record's open-choices sentence does not say the local adapter wire format is still unchosen.
+  evidence: The spine defers that format to this file. This story's acceptance list is runtime, weights, and which tier is local, and the frozen approach keeps that sentence.

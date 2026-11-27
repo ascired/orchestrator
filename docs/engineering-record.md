@@ -12,8 +12,8 @@ Living notes for a reader who was not in the build. Each entry is a step that ha
 
 **Documents.**
 
-- Requirements (final): `_bmad-output/planning-artifacts/prds/prd-orchestrator-2026-11-18/prd.md` and `addendum.md` beside it.
+- Requirements (final): `_bmad-output/planning-artifacts/prds/prd-orchestrator-2026-11-18/prd.md`.
 - UX (draft): `_bmad-output/planning-artifacts/ux-designs/ux-orchestrator-2026-11-18/`.
-- Architecture spine: not written yet. Add its path here when it exists.
+- Architecture spine (final): `_bmad-output/planning-artifacts/architecture/architecture-orchestrator-2026-11-18/ARCHITECTURE-SPINE.md`.
 
 Runtime, local model weights, and which of the text, image, and vision tiers run locally are not chosen. They get their own entry when they are.
