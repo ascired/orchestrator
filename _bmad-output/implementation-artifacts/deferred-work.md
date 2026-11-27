@@ -28,9 +28,6 @@
   summary: A later tier can still be refused after an earlier tier in the same Save was already stored.
   evidence: Save writes text, then image, then vision. A bad local concurrency is refused before any write. A runner refusal of a later tier leaves the earlier rows stored, because each tier is its own command.
 - source_spec: none
-  summary: Show or hide a letter exemplar from the eye icon beside the row, as a toggle, instead of opening it by clicking the file.
-  evidence: Split from the 2026-11-27 report so the deleted-exemplar reload and checksum failure can ship on its own. The eye control is a separate interaction change.
-- source_spec: none
   summary: After Place, focus the new node on the canvas as well as showing its settings in the right panel.
   evidence: Split from the 2026-11-27 report so the deleted-exemplar reload and checksum failure can ship on its own. Node focus after Place does not depend on exemplar storage.
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`

@@ -1150,6 +1150,7 @@ textarea::placeholder {
 
 .exemplar-choose {
   flex: 1;
+  min-width: 0;
   padding: 0;
   text-align: left;
   background: transparent;
@@ -1157,15 +1158,38 @@ textarea::placeholder {
   font-size: 12px;
   font-family: "IBM Plex Mono", monospace;
   color: var(--muted);
-  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.exemplar-choose[aria-pressed="true"] {
+.exemplar-choose[data-choice-index] {
   color: var(--accent);
   font-weight: 600;
+}
+
+.exemplar-eye {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.exemplar-eye[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.exemplar-eye-icon {
+  display: block;
 }
 
 .exemplar-remove {

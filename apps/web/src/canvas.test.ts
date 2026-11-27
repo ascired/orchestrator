@@ -1607,7 +1607,10 @@ function bibleSelect(): HTMLSelectElement {
 }
 
 function exemplarButton(mediaType: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('.exemplar-choose')].find((item) => item.textContent?.includes(mediaType))
+  const row = [...document.querySelectorAll('.exemplar-list li')].find((item) =>
+    item.querySelector('.exemplar-choose')?.textContent?.includes(mediaType),
+  )
+  const found = row?.querySelector('.exemplar-eye')
   if (!(found instanceof HTMLButtonElement)) throw new Error(`Missing exemplar ${mediaType}`)
   return found
 }
@@ -1740,15 +1743,21 @@ test('choosing an exemplar appends it once and remove drops it', async () => {
     },
   })
   const choose = exemplarButton(textMediaType)
-  await act(async () => {
-    choose.click()
-  })
+  const label = document.querySelector('.exemplar-choose')
+  assert.ok(label instanceof HTMLElement)
+  assert.equal(label instanceof HTMLButtonElement, false)
   await act(async () => {
     choose.click()
   })
   assert.equal(choose.getAttribute('aria-pressed'), 'true')
-  assert.equal(choose.getAttribute('data-choice-index'), '0')
-  assert.equal(document.querySelectorAll('.exemplar-choose[aria-pressed="true"]').length, 1)
+  assert.equal(label.getAttribute('data-choice-index'), '0')
+  assert.equal(document.querySelectorAll('.exemplar-choose[data-choice-index]').length, 1)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  await act(async () => {
+    choose.click()
+  })
+  assert.equal(choose.getAttribute('aria-pressed'), 'false')
+  assert.equal(label.getAttribute('data-choice-index'), '0')
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
   await act(async () => {
     button('Remove').click()
@@ -1881,9 +1890,6 @@ test('the game.text inspector shows text exemplars and hides pngs', async () => 
   await act(async () => {
     exemplarButton(pngMediaType).click()
   })
-  await act(async () => {
-    exemplarButton(textMediaType).click()
-  })
   const shown = [...document.querySelectorAll('[aria-label="style exemplar"]')]
   assert.equal(shown.length, 1)
   assert.equal(shown[0]?.textContent, 'Hold the tone.')
@@ -1920,6 +1926,84 @@ test('a bad exemplar read says the checksum did not match', async () => {
   assert.equal(shown?.textContent, 'Checksum did not match.')
   assert.equal(text().includes('stored-file-body'), false)
   assert.equal((document.querySelector('.inspector')?.textContent ?? '').includes(textSha), false)
+  await view.cleanup()
+})
+
+test('the eye shows or hides a letter and the label does not open it', async () => {
+  const otherSha = 'ef'.repeat(32)
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      return [
+        { sha256: textSha, mediaType: textMediaType, byteLength: 14 },
+        { sha256: otherSha, mediaType: textMediaType, byteLength: 8 },
+      ]
+    },
+    async readBlob(sha256) {
+      if (sha256 === textSha) return new TextEncoder().encode('Hold the tone.')
+      if (sha256 === otherSha) return new TextEncoder().encode('Second letter.')
+      throw new Error('missing')
+    },
+  })
+  const label = document.querySelector(`.exemplar-choose[data-sha256="${textSha}"]`)
+  const eye = document.querySelector(`.exemplar-eye[data-sha256="${textSha}"]`)
+  const otherEye = document.querySelector(`.exemplar-eye[data-sha256="${otherSha}"]`)
+  const remove = label?.parentElement?.querySelector('.exemplar-remove')
+  assert.ok(label instanceof HTMLElement)
+  assert.equal(label instanceof HTMLButtonElement, false)
+  assert.equal(label.tagName, 'SPAN')
+  assert.ok(eye instanceof HTMLButtonElement)
+  assert.ok(otherEye instanceof HTMLButtonElement)
+  assert.ok(remove instanceof HTMLButtonElement)
+  assert.notEqual(label.compareDocumentPosition(eye) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
+  assert.notEqual(eye.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING, 0)
+
+  await act(async () => {
+    label.click()
+  })
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
+  assert.equal(eye.getAttribute('aria-pressed'), 'false')
+  assert.equal(label.getAttribute('data-choice-index'), null)
+
+  await act(async () => {
+    eye.click()
+  })
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]')?.textContent, 'Hold the tone.')
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  assert.equal(eye.getAttribute('aria-pressed'), 'true')
+  assert.equal(label.getAttribute('data-choice-index'), '0')
+
+  await act(async () => {
+    otherEye.click()
+  })
+  let visible = [...document.querySelectorAll('.inspector [aria-label="style exemplar"]')].map((item) => item.textContent)
+  assert.deepEqual(visible, ['Hold the tone.', 'Second letter.'])
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
+  assert.equal(otherEye.getAttribute('aria-pressed'), 'true')
+
+  await act(async () => {
+    label.click()
+  })
+  visible = [...document.querySelectorAll('.inspector [aria-label="style exemplar"]')].map((item) => item.textContent)
+  assert.deepEqual(visible, ['Hold the tone.', 'Second letter.'])
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
+  assert.equal(eye.getAttribute('aria-pressed'), 'true')
+
+  await act(async () => {
+    eye.click()
+  })
+  visible = [...document.querySelectorAll('.inspector [aria-label="style exemplar"]')].map((item) => item.textContent)
+  assert.deepEqual(visible, ['Second letter.'])
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
+  assert.equal(eye.getAttribute('aria-pressed'), 'false')
+  assert.equal(label.getAttribute('data-choice-index'), '0')
+  assert.equal(otherEye.getAttribute('aria-pressed'), 'true')
+
+  await act(async () => {
+    eye.click()
+  })
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
   await view.cleanup()
 })
 
@@ -5162,7 +5246,7 @@ test('game.icon shows png style exemplars, media-type image compare, and refuses
     button('Icons').click()
   })
   await act(async () => {
-    document.querySelectorAll<HTMLButtonElement>('.exemplar-choose').forEach((el) => el.click())
+    document.querySelectorAll<HTMLButtonElement>('.exemplar-eye').forEach((el) => el.click())
   })
   await act(async () => {
     document.querySelector<HTMLElement>('.react-flow__node')?.click()
@@ -5325,7 +5409,7 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
     document.querySelector<HTMLElement>('.react-flow__node')?.click()
   })
   await act(async () => {
-    document.querySelector<HTMLButtonElement>('.exemplar-choose')?.click()
+    document.querySelector<HTMLButtonElement>('.exemplar-eye')?.click()
   })
   await act(async () => {
     document.querySelector<HTMLElement>('.react-flow__node')?.click()
@@ -5713,7 +5797,7 @@ test('grouped portrait gate sheet renders all children of one parent in index or
     button('Grouped Portraits').click()
   })
   // Choose two exemplars in reverse order to verify start order is preserved
-  const exemplarButtons = [...document.querySelectorAll<HTMLButtonElement>('.exemplar-choose')]
+  const exemplarButtons = [...document.querySelectorAll<HTMLButtonElement>('.exemplar-eye')]
   assert.equal(exemplarButtons.length, 2)
   await act(async () => {
     exemplarButtons[1]?.click()

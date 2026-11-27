@@ -267,6 +267,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exemplarPhase, setExemplarPhase] = useState<BiblePhase>('unread')
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
   const [chosen, setChosen] = useState<string[]>([])
+  const [shown, setShown] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
   const [imageZoom, setImageZoom] = useState<number>(4)
   const [routesOpen, setRoutesOpen] = useState(false)
@@ -505,6 +506,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
     const wanted = new Map<string, typeof textMediaType | typeof pngMediaType>()
     for (const sha256 of chosen) {
+      if (!shown.includes(sha256)) continue
       const item = exemplars.find((exemplar) => exemplar.sha256 === sha256)
       if (!item) continue
       if (browsing) {
@@ -559,7 +561,14 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => {
       cancelled = true
     }
-  }, [client, selectedId, chosen, exemplars, types])
+  }, [client, selectedId, chosen, shown, exemplars, types])
+
+  useEffect(() => {
+    setShown((current) => {
+      const live = current.filter((sha256) => exemplars.some((item) => item.sha256 === sha256))
+      return live.length === current.length ? current : live
+    })
+  }, [exemplars])
 
   useEffect(() => {
     if (!focusFields.current) return
@@ -1596,9 +1605,14 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  function chooseExemplar(sha256: string) {
+  function toggleExemplar(sha256: string) {
+    if (shown.includes(sha256)) {
+      setShown((current) => current.filter((item) => item !== sha256))
+      return
+    }
     setInspectorPane('exemplar')
     setChosen((current) => (current.includes(sha256) ? current : [...current, sha256]))
+    setShown((current) => (current.includes(sha256) ? current : [...current, sha256]))
   }
 
   async function removeExemplar(sha256: string) {
@@ -2448,17 +2462,32 @@ export function Canvas({ client }: { client: GraphClient }) {
                       const choiceIndex = chosen.indexOf(exemplar.sha256)
                       return (
                         <li key={exemplar.sha256}>
-                          <button
-                            type="button"
+                          <span
                             className="exemplar-choose"
                             data-sha256={exemplar.sha256}
                             data-choice-index={choiceIndex < 0 ? undefined : choiceIndex}
-                            aria-pressed={choiceIndex >= 0}
-                            onClick={() => {
-                              chooseExemplar(exemplar.sha256)
-                            }}
                           >
                             {exemplar.mediaType} {exemplar.byteLength}
+                          </span>
+                          <button
+                            type="button"
+                            className="exemplar-eye"
+                            data-sha256={exemplar.sha256}
+                            aria-pressed={shown.includes(exemplar.sha256)}
+                            aria-label={`Show ${exemplar.mediaType}`}
+                            onClick={() => {
+                              toggleExemplar(exemplar.sha256)
+                            }}
+                          >
+                            <svg className="exemplar-eye-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                              <path
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.75"
+                                d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"
+                              />
+                              <circle cx="12" cy="12" r="2.25" fill="currentColor" />
+                            </svg>
                           </button>
                           <button
                             type="button"
