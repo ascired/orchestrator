@@ -1163,11 +1163,6 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
-.exemplar-choose[data-choice-index] {
-  color: var(--accent);
-  font-weight: 600;
-}
-
 .exemplar-eye {
   flex: 0 0 auto;
   display: inline-flex;

@@ -266,7 +266,6 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [bibleText, setBibleText] = useState('')
   const [exemplarPhase, setExemplarPhase] = useState<BiblePhase>('unread')
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
-  const [chosen, setChosen] = useState<string[]>([])
   const [shown, setShown] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
   const [imageZoom, setImageZoom] = useState<number>(4)
@@ -505,10 +504,9 @@ export function Canvas({ client }: { client: GraphClient }) {
       return
     }
     const wanted = new Map<string, typeof textMediaType | typeof pngMediaType>()
-    for (const sha256 of chosen) {
+    for (const item of exemplars) {
+      const sha256 = item.sha256
       if (!shown.includes(sha256)) continue
-      const item = exemplars.find((exemplar) => exemplar.sha256 === sha256)
-      if (!item) continue
       if (browsing) {
         if (item.mediaType === textMediaType || item.mediaType === pngMediaType) wanted.set(sha256, item.mediaType)
       } else if (imageOutput && item.mediaType === pngMediaType) {
@@ -561,7 +559,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => {
       cancelled = true
     }
-  }, [client, selectedId, chosen, shown, exemplars, types])
+  }, [client, selectedId, shown, exemplars, types])
 
   useEffect(() => {
     setShown((current) => {
@@ -591,7 +589,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         const started = await client.startRun({
           graphId: current.id,
           bibleVersionId: pinnedId === '' ? null : pinnedId,
-          exemplarSha256s: [...chosen],
+          exemplarSha256s: exemplars.map((item) => item.sha256),
         })
         stopRun.current?.()
         activeRunId.current = started.runId
@@ -1611,7 +1609,6 @@ export function Canvas({ client }: { client: GraphClient }) {
       return
     }
     setInspectorPane('exemplar')
-    setChosen((current) => (current.includes(sha256) ? current : [...current, sha256]))
     setShown((current) => (current.includes(sha256) ? current : [...current, sha256]))
   }
 
@@ -1619,7 +1616,6 @@ export function Canvas({ client }: { client: GraphClient }) {
     try {
       await client.deleteExemplar(sha256)
       setExemplars((current) => current.filter((item) => item.sha256 !== sha256))
-      setChosen((current) => current.filter((item) => item !== sha256))
       setPreviews((current) => current.filter((preview) => preview.sha256 !== sha256))
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -2459,14 +2455,9 @@ export function Canvas({ client }: { client: GraphClient }) {
                   />
                   <ul className="exemplar-list">
                     {exemplars.map((exemplar) => {
-                      const choiceIndex = chosen.indexOf(exemplar.sha256)
                       return (
                         <li key={exemplar.sha256}>
-                          <span
-                            className="exemplar-choose"
-                            data-sha256={exemplar.sha256}
-                            data-choice-index={choiceIndex < 0 ? undefined : choiceIndex}
-                          >
+                          <span className="exemplar-choose" data-sha256={exemplar.sha256}>
                             {exemplar.mediaType} {exemplar.byteLength}
                           </span>
                           <button
@@ -2513,7 +2504,7 @@ export function Canvas({ client }: { client: GraphClient }) {
           className="canvas"
           data-document-id={document.id ?? ''}
           data-node-count={document.nodes.length}
-          data-exemplar-order={chosen.join(' ')}
+          data-exemplar-order={exemplars.map((item) => item.sha256).join(' ')}
         >
           {/* Floating notices */}
           <div className="canvas-notices">

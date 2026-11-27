@@ -1746,18 +1746,16 @@ test('choosing an exemplar appends it once and remove drops it', async () => {
   const label = document.querySelector('.exemplar-choose')
   assert.ok(label instanceof HTMLElement)
   assert.equal(label instanceof HTMLButtonElement, false)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
   await act(async () => {
     choose.click()
   })
   assert.equal(choose.getAttribute('aria-pressed'), 'true')
-  assert.equal(label.getAttribute('data-choice-index'), '0')
-  assert.equal(document.querySelectorAll('.exemplar-choose[data-choice-index]').length, 1)
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
   await act(async () => {
     choose.click()
   })
   assert.equal(choose.getAttribute('aria-pressed'), 'false')
-  assert.equal(label.getAttribute('data-choice-index'), '0')
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
   await act(async () => {
     button('Remove').click()
@@ -1774,7 +1772,7 @@ test('choosing an exemplar appends it once and remove drops it', async () => {
   })
   assert.equal(uploads.length, 1)
   assert.deepEqual([...uploads[0]], [...payload])
-  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), pngSha)
   assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', new RegExp(pngMediaType.replace('/', '\\/')))
   await view.cleanup()
 })
@@ -1962,17 +1960,15 @@ test('the eye shows or hides a letter and the label does not open it', async () 
     label.click()
   })
   assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
-  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
   assert.equal(eye.getAttribute('aria-pressed'), 'false')
-  assert.equal(label.getAttribute('data-choice-index'), null)
 
   await act(async () => {
     eye.click()
   })
   assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]')?.textContent, 'Hold the tone.')
-  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
   assert.equal(eye.getAttribute('aria-pressed'), 'true')
-  assert.equal(label.getAttribute('data-choice-index'), '0')
 
   await act(async () => {
     otherEye.click()
@@ -1997,7 +1993,6 @@ test('the eye shows or hides a letter and the label does not open it', async () 
   assert.deepEqual(visible, ['Second letter.'])
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${otherSha}`)
   assert.equal(eye.getAttribute('aria-pressed'), 'false')
-  assert.equal(label.getAttribute('data-choice-index'), '0')
   assert.equal(otherEye.getAttribute('aria-pressed'), 'true')
 
   await act(async () => {
@@ -5796,7 +5791,7 @@ test('grouped portrait gate sheet renders all children of one parent in index or
   await act(async () => {
     button('Grouped Portraits').click()
   })
-  // Choose two exemplars in reverse order to verify start order is preserved
+  // Both loaded exemplars are attached in list order. The eyes only show them.
   const exemplarButtons = [...document.querySelectorAll<HTMLButtonElement>('.exemplar-eye')]
   assert.equal(exemplarButtons.length, 2)
   await act(async () => {
@@ -5823,11 +5818,11 @@ test('grouped portrait gate sheet renders all children of one parent in index or
   assert.ok(sheet)
   assert.ok(sheet.textContent?.includes('Same person is your call.'))
 
-  // Exemplars rendered once in start order (exemplarSha2 then pngSha)
+  // Exemplars rendered once in list order (pngSha then exemplarSha2)
   const exemplarImgs = [...sheet.querySelectorAll<HTMLImageElement>('img[aria-label="style exemplar"]')]
   assert.equal(exemplarImgs.length, 2)
-  assert.equal(exemplarImgs[0]?.src.includes(Buffer.from(exemplarBytes2).toString('base64')), true)
-  assert.equal(exemplarImgs[1]?.src.includes(Buffer.from(pngBytes).toString('base64')), true)
+  assert.equal(exemplarImgs[0]?.src.includes(Buffer.from(pngBytes).toString('base64')), true)
+  assert.equal(exemplarImgs[1]?.src.includes(Buffer.from(exemplarBytes2).toString('base64')), true)
 
   // Only portraitA's children appear, in child-index order (calm, angry, sad); portraitB's happy is excluded
   const childSections = [...sheet.querySelectorAll<HTMLElement>('.portrait-gate-child')]
