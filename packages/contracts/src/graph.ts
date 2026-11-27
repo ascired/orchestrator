@@ -541,6 +541,7 @@ export const graphCommands = {
   deleteBibleVersion: { method: 'DELETE', path: '/bible-versions/:id' },
   storeExemplar: { method: 'POST', path: '/exemplars' },
   listExemplars: { method: 'GET', path: '/exemplars' },
+  deleteExemplar: { method: 'DELETE', path: '/exemplars/:sha256' },
   readBlob: { method: 'GET', path: '/blobs/:sha256' },
   deleteArtifact: { method: 'DELETE', path: '/blobs/:sha256' },
   setTierRoute: { method: 'POST', path: '/tier-routes' },
@@ -563,6 +564,10 @@ export function openGraphPath(id: string): string {
 
 export function bibleVersionPath(id: string): string {
   return graphCommands.deleteBibleVersion.path.replace(':id', encodeURIComponent(id))
+}
+
+export function exemplarPath(sha256: string): string {
+  return graphCommands.deleteExemplar.path.replace(':sha256', encodeURIComponent(sha256))
 }
 
 export function listRunsPath(graphId: string): string {

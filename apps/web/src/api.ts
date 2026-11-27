@@ -13,6 +13,7 @@ import {
   editAndRerunResultSchema,
   errorBodySchema,
   exemplarListSchema,
+  exemplarPath,
   exemplarRefSchema,
   graphCommands,
   graphDocumentSchema,
@@ -75,6 +76,7 @@ export type GraphClient = {
   readBlob(sha256: string): Promise<Uint8Array>
   listRuns(graphId: string): Promise<RunSummary[]>
   deleteArtifact(sha256: string): Promise<void>
+  deleteExemplar(sha256: string): Promise<void>
   listTierRoutes(): Promise<TierRouteList>
   setTierRoute(input: {
     tier: string
@@ -220,6 +222,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
     async deleteArtifact(sha256) {
       const response = await fetchImpl(`${baseUrl}${blobPath(sha256)}`, {
         method: graphCommands.deleteArtifact.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = deleteArtifactResultSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      }
+    },
+    async deleteExemplar(sha256) {
+      const response = await fetchImpl(`${baseUrl}${exemplarPath(sha256)}`, {
+        method: graphCommands.deleteExemplar.method,
       })
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)

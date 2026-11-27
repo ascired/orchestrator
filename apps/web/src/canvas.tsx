@@ -257,6 +257,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [typeDraft, setTypeDraft] = useState('')
   const [typeRefusal, setTypeRefusal] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [inspectorPane, setInspectorPane] = useState<'node' | 'exemplar'>('exemplar')
   const [editGeneration, setEditGeneration] = useState(0)
   const [biblePhase, setBiblePhase] = useState<BiblePhase>('unread')
   const [versions, setVersions] = useState<BibleVersion[]>([])
@@ -305,6 +306,12 @@ export function Canvas({ client }: { client: GraphClient }) {
   const tierRoutesButtonRef = useRef<HTMLButtonElement>(null)
   const routesPanelRef = useRef<HTMLDivElement>(null)
   const routesWasOpen = useRef(false)
+  const tierDraftsRef = useRef(tierDrafts)
+  const routesOpenRef = useRef(routesOpen)
+  const routesPhaseRef = useRef(routesPhase)
+  const noticeRef = useRef(notice)
+  const credentialDraftRef = useRef(credentialDraft)
+  const routesPersist = useRef<Promise<boolean> | null>(null)
   const saving = useRef(false)
   const starting = useRef(false)
   const stopRun = useRef<(() => void) | null>(null)
@@ -334,6 +341,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   const gestureAimed = useRef(false)
   const recentConnection = useRef('')
   documentRef.current = document
+  tierDraftsRef.current = tierDrafts
+  routesOpenRef.current = routesOpen
+  routesPhaseRef.current = routesPhase
+  noticeRef.current = notice
+  credentialDraftRef.current = credentialDraft
 
   useEffect(() => {
     function release(event: MouseEvent) {
@@ -486,28 +498,39 @@ export function Canvas({ client }: { client: GraphClient }) {
   useEffect(() => {
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
     const imageOutput = node ? isImageOutputNode(types, node.typeId) : false
-    if (node?.typeId !== 'game.text' && !imageOutput) {
+    const browsing = !node
+    if (node && node.typeId !== 'game.text' && !imageOutput) {
       setPreviews([])
       return
     }
-    const wantedMediaType = imageOutput ? pngMediaType : textMediaType
-    const ids = chosen.filter((sha256) =>
-      exemplars.some((item) => item.sha256 === sha256 && item.mediaType === wantedMediaType),
-    )
+    const wanted = new Map<string, typeof textMediaType | typeof pngMediaType>()
+    for (const sha256 of chosen) {
+      const item = exemplars.find((exemplar) => exemplar.sha256 === sha256)
+      if (!item) continue
+      if (browsing) {
+        if (item.mediaType === textMediaType || item.mediaType === pngMediaType) wanted.set(sha256, item.mediaType)
+      } else if (imageOutput && item.mediaType === pngMediaType) {
+        wanted.set(sha256, pngMediaType)
+      } else if (!imageOutput && item.mediaType === textMediaType) {
+        wanted.set(sha256, textMediaType)
+      }
+    }
+    const ids = [...wanted.keys()]
     if (ids.length === 0) {
       setPreviews([])
       return
     }
     setPreviews((current) =>
-      current.filter((preview) => preview.mediaType === wantedMediaType && ids.includes(preview.sha256)),
+      current.filter((preview) => ids.includes(preview.sha256) && preview.mediaType === wanted.get(preview.sha256)),
     )
     let cancelled = false
     async function loadPreviews() {
       const next: StylePreview[] = []
       for (const sha256 of ids) {
+        const mediaType = wanted.get(sha256)
         try {
           const bytes = await client.readBlob(sha256)
-          if (wantedMediaType === pngMediaType) {
+          if (mediaType === pngMediaType) {
             const hash = await digestHex(bytes)
             const dims = pngDimensions(bytes)
             if (hash !== sha256 || !dims) {
@@ -523,7 +546,7 @@ export function Canvas({ client }: { client: GraphClient }) {
             })
           }
         } catch {
-          if (wantedMediaType === pngMediaType) {
+          if (mediaType === pngMediaType) {
             next.push({ sha256, mediaType: pngMediaType, url: null, error: 'Checksum did not match.' })
           } else {
             next.push({ sha256, mediaType: textMediaType, text: 'Checksum did not match.' })
@@ -878,6 +901,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   async function openList() {
+    if (!(await persistSetTiers())) return
     setPriorRunsOpen(false)
     setRoutesOpen(false)
     setExportOpen(false)
@@ -902,6 +926,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   async function openPriorRuns() {
     const graphId = documentRef.current.id
     if (!graphId) return
+    if (!(await persistSetTiers())) return
     setListOpen(false)
     setRoutesOpen(false)
     setExportOpen(false)
@@ -961,7 +986,8 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  function closeRoutes() {
+  async function closeRoutes() {
+    if (!(await persistSetTiers())) return
     setRoutesOpen(false)
   }
 
@@ -971,6 +997,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     try {
       const result = await client.openRun(runId)
       if (!hasExportableAccept(result.records)) return
+      if (!(await persistSetTiers())) return
       setListOpen(false)
       setPriorRunsOpen(false)
       setRoutesOpen(false)
@@ -1035,7 +1062,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   function onRoutesKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') {
       event.preventDefault()
-      closeRoutes()
+      void closeRoutes()
       return
     }
     const target = event.target
@@ -1069,8 +1096,11 @@ export function Canvas({ client }: { client: GraphClient }) {
     void sendTier(tier)
   }
 
-  async function sendTier(tier: TierName) {
-    const draft = tierDrafts[tier]
+  async function sendTier(
+    tier: TierName,
+    draft = tierDraftsRef.current[tier],
+    keepNotice = false,
+  ): Promise<boolean> {
     const input: { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } = {
       tier,
       mode: draft.mode,
@@ -1081,7 +1111,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       const concurrency = Number(draft.concurrency)
       if (!Number.isInteger(concurrency) || concurrency < 1) {
         setNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
-        return
+        return false
       }
       input.concurrency = concurrency
     }
@@ -1096,20 +1126,72 @@ export function Canvas({ client }: { client: GraphClient }) {
           model: saved.model ?? '',
         },
       }))
-      setNotice(null)
+      if (!keepNotice) setNotice(null)
+      return true
     } catch (error) {
       setNotice(noticeFrom(error))
+      return false
     }
   }
 
-  async function storeCredential() {
+  function routeDraftRefused(draft: TierDraft): boolean {
+    if (draft.mode !== 'local' || draft.concurrency.trim() === '') return false
+    const concurrency = Number(draft.concurrency)
+    return !Number.isInteger(concurrency) || concurrency < 1
+  }
+
+  async function writeSetTiers(): Promise<boolean> {
+    if (!routesOpenRef.current || routesPhaseRef.current !== 'ready') return true
+    const drafts = tierDraftsRef.current
+    if (tierNames.some((tier) => drafts[tier].mode !== '' && routeDraftRefused(drafts[tier]))) {
+      setNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
+      return false
+    }
+    for (const tier of tierNames) {
+      if (drafts[tier].mode === '') continue
+      const stored = await sendTier(tier, drafts[tier], true)
+      if (!stored) return false
+    }
+    const secret = credentialDraftRef.current
+    if (secret.trim() !== '') {
+      const stored = await storeCredential(secret, false, true)
+      if (!stored) return false
+    }
+    if (noticeRef.current && routePanelNotice(noticeRef.current)) setNotice(null)
+    return true
+  }
+
+  async function persistSetTiers(): Promise<boolean> {
+    if (routesPersist.current) return routesPersist.current
+    const run = writeSetTiers()
+    routesPersist.current = run
     try {
-      await client.setOpenRouterCredential(credentialDraft)
+      return await run
+    } finally {
+      if (routesPersist.current === run) routesPersist.current = null
+    }
+  }
+
+  async function storeCredential(
+    secret = credentialDraftRef.current,
+    emptyIsError = true,
+    keepNotice = false,
+  ): Promise<boolean> {
+    if (secret.trim() === '') {
+      if (!emptyIsError) return true
+      setNotice({ code: errorCodes.invalidCredential, message: 'That credential cannot be stored.' })
+      return false
+    }
+    try {
+      await client.setOpenRouterCredential(secret)
+      credentialDraftRef.current = ''
       setCredentialDraft('')
       setCredentialPresent(true)
-      setNotice(null)
+      if (!keepNotice) setNotice(null)
+      return true
     } catch (error) {
       setNotice(noticeFrom(error))
+      return false
     }
   }
 
@@ -1185,6 +1267,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     setTypeRefusal(false)
     if (id !== selectedId) armed.current = null
     setSelectedId(id)
+    setInspectorPane('node')
     setDocument((current) => ({
       ...current,
       nodes: [
@@ -1206,6 +1289,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function openInspector(id: string) {
+    setInspectorPane('node')
     if (selectedId === id) {
       globalThis.document.querySelector<HTMLElement>('.inspector .field-control')?.focus()
       return
@@ -1213,6 +1297,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     focusFields.current = true
     if (id !== selectedId) armed.current = null
     setSelectedId(id)
+    setInspectorPane('node')
   }
 
   function onFlowKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -1323,6 +1408,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
     armed.current = { nodeId, portId }
     setSelectedId(nodeId)
+    setInspectorPane('node')
   }
 
   function onTargetClick(nodeId: string, portId: string) {
@@ -1511,11 +1597,19 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function chooseExemplar(sha256: string) {
+    setInspectorPane('exemplar')
     setChosen((current) => (current.includes(sha256) ? current : [...current, sha256]))
   }
 
-  function removeExemplar(sha256: string) {
-    setChosen((current) => current.filter((item) => item !== sha256))
+  async function removeExemplar(sha256: string) {
+    try {
+      await client.deleteExemplar(sha256)
+      setExemplars((current) => current.filter((item) => item.sha256 !== sha256))
+      setChosen((current) => current.filter((item) => item !== sha256))
+      setPreviews((current) => current.filter((preview) => preview.sha256 !== sha256))
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
   }
 
   function commitConfig(nodeId: string, config: Record<string, unknown>) {
@@ -2187,7 +2281,7 @@ export function Canvas({ client }: { client: GraphClient }) {
           className="tier-routes-open"
           ref={tierRoutesButtonRef}
           aria-expanded={routesOpen}
-          onClick={() => (routesOpen ? closeRoutes() : void openRoutes())}
+          onClick={() => (routesOpen ? void closeRoutes() : void openRoutes())}
         >
           Tier routes
         </button>
@@ -2399,7 +2493,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                 {startNotice}
               </p>
             ) : null}
-            {notice ? (
+            {notice && !(routesOpen && routePanelNotice(notice)) ? (
               <p className="notice" role="alert">
                 {notice.code} {notice.message}
               </p>
@@ -2450,6 +2544,11 @@ export function Canvas({ client }: { client: GraphClient }) {
                 }
                 if (node.id !== selectedId) armed.current = null
                 setSelectedId(node.id)
+                setInspectorPane('node')
+              }}
+              onPaneClick={() => {
+                setSelectedId(null)
+                setInspectorPane('exemplar')
               }}
             >
               <ViewportPortal>
@@ -2587,7 +2686,7 @@ export function Canvas({ client }: { client: GraphClient }) {
             <div
               className="modal-backdrop"
               onMouseDown={(event) => {
-                if (event.target === event.currentTarget) closeRoutes()
+                if (event.target === event.currentTarget) void closeRoutes()
               }}
             >
               <div
@@ -2605,7 +2704,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                     type="button"
                     className="panel-close"
                     aria-label="Close"
-                    onClick={() => closeRoutes()}
+                    onClick={() => void closeRoutes()}
                   >
                     ×
                   </button>
@@ -2701,6 +2800,14 @@ export function Canvas({ client }: { client: GraphClient }) {
                         OpenRouter credential is missing. Local Tiers are still running.
                       </p>
                     ) : null}
+                    {notice && routePanelNotice(notice) ? (
+                      <p className="tier-routes-message" role="alert">
+                        {notice.code} {notice.message}
+                      </p>
+                    ) : null}
+                    <button type="button" className="tier-save tier-stop" onClick={() => void closeRoutes()}>
+                      Save
+                    </button>
                   </>
                 ) : null}
               </div>
@@ -2719,7 +2826,7 @@ export function Canvas({ client }: { client: GraphClient }) {
               : 'no'
           }
         >
-          {selected ? (
+          {selected && inspectorPane === 'node' ? (
             <div className="inspector-header">
               <span className="inspector-node-type">{selected.typeId}</span>
               <span className="node-status" data-status={selectedStatus}>
@@ -2742,6 +2849,27 @@ export function Canvas({ client }: { client: GraphClient }) {
           ) : null}
           {/* Inspector body — scrollable */}
           <div className="inspector-body">
+            {inspectorPane === 'exemplar'
+              ? previews.map((preview) =>
+                  preview.mediaType === textMediaType ? (
+                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                      {preview.text}
+                    </p>
+                  ) : preview.url ? (
+                    <img
+                      key={preview.sha256}
+                      className="style-exemplar style-exemplar-image"
+                      aria-label="style exemplar"
+                      alt="style exemplar"
+                      src={preview.url}
+                    />
+                  ) : (
+                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+                      {preview.error}
+                    </p>
+                  ),
+                )
+              : null}
             {(selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
               ? gateTargetFields.map((field) => {
                   const stored = gateDraft.targetConfig[field.key]
@@ -2786,7 +2914,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   return null
                 })
               : null}
-            {selected
+            {inspectorPane === 'node' && selected
               ? fields.map((field) => {
                   const editingGate = (selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
                   if (editingGate && field.key === 'targetNodeId') return null
@@ -3315,33 +3443,6 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ) : null}
               </>
             ) : null}
-            {selected?.typeId === 'game.text'
-              ? previews.map((preview) =>
-                  preview.mediaType === textMediaType ? (
-                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                      {preview.text}
-                    </p>
-                  ) : null,
-                )
-              : !portraitGateActive && selectedIsImageOutput && (!opened || opened.refused || opened.mediaType !== 'image')
-                ? previews.map((preview) =>
-                    preview.mediaType === pngMediaType ? (
-                      preview.url ? (
-                        <img
-                          key={preview.sha256}
-                          className="style-exemplar style-exemplar-image"
-                          aria-label="style exemplar"
-                          alt="style exemplar"
-                          src={preview.url}
-                        />
-                      ) : (
-                        <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                          {preview.error}
-                        </p>
-                      )
-                    ) : null,
-                  )
-                : null}
           </div>
           {/* Inspector footer — sticky decision buttons */}
           {(selectedWaitingApproval || selectedNeedsDecision || selectedIdleAfterReject) && gateDraft ? (
@@ -3521,6 +3622,10 @@ function routeWordClass(mode: TierDraft['mode']): string {
   if (mode === 'local') return 'tier-mode-local'
   if (mode === 'openrouter') return 'tier-mode-hosted'
   return 'tier-mode-unset'
+}
+
+function routePanelNotice(notice: Notice): boolean {
+  return notice.code === errorCodes.invalidRoute || notice.code === errorCodes.invalidCredential
 }
 
 function noticeFrom(error: unknown): Notice {

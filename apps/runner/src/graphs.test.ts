@@ -11,6 +11,7 @@ import {
   deleteArtifactResultSchema,
   editAndRerunPath,
   errorCodes,
+  exemplarPath,
   exportRunPath,
   graphCommands,
   listRunsPath,
@@ -1339,6 +1340,134 @@ test('the same exemplar bytes add no second file or row', async () => {
   }
 })
 
+test('deleting an exemplar removes its row and file', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-blobs-'))
+  const db = new Database(':memory:')
+  const cache = createCacheStore(db)
+  const app = createApp({
+    store: createGraphStore(db),
+    origin,
+    registry: loadPacks(),
+    blobs: createBlobStore(db, dataDir),
+    cache,
+  })
+  try {
+    const text = Buffer.from('Hold the tone.', 'utf8')
+    const stored = (await (await postExemplar(app, text)).json()) as ExemplarRef
+    cache.put('cited', {
+      kind: 'generator',
+      refs: [
+        {
+          sha256: stored.sha256,
+          mediaType: textMediaType,
+          byteLength: text.length,
+          meta: { kind: 'lore', canonChecked: 'no' },
+        },
+      ],
+    })
+    cache.put('other', {
+      kind: 'generator',
+      refs: [
+        {
+          sha256: 'ab'.repeat(32),
+          mediaType: textMediaType,
+          byteLength: 1,
+          meta: { kind: 'lore', canonChecked: 'no' },
+        },
+      ],
+    })
+    const deleted = await app.request(exemplarPath(stored.sha256), { method: graphCommands.deleteExemplar.method })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await deleted.json()), { ok: true })
+    const listed = (await (await app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, [])
+    assert.equal(existsSync(join(dataDir, 'blobs', stored.sha256)), false)
+    assert.equal(cache.get('cited'), null)
+    assert.ok(cache.get('other'))
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('removing an exemplar whose file is already gone deletes the row', async () => {
+  const fixture = openBlobApp()
+  try {
+    const text = Buffer.from('Hold the tone.', 'utf8')
+    const stored = (await (await postExemplar(fixture.app, text)).json()) as ExemplarRef
+    unlinkSync(join(fixture.dataDir, 'blobs', stored.sha256))
+    const still = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(still.exemplars, [stored])
+    const deleted = await fixture.app.request(exemplarPath(stored.sha256), {
+      method: graphCommands.deleteExemplar.method,
+    })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await deleted.json()), { ok: true })
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, [])
+    assert.equal(existsSync(join(fixture.dataDir, 'blobs', stored.sha256)), false)
+    const again = await fixture.app.request(exemplarPath(stored.sha256), {
+      method: graphCommands.deleteExemplar.method,
+    })
+    assert.equal(again.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await again.json()), { ok: true })
+    const bad = await fixture.app.request(exemplarPath('short'), { method: graphCommands.deleteExemplar.method })
+    assert.equal(bad.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await bad.json()), { ok: true })
+    const after = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(after.exemplars, [])
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('removing an exemplar unlinks a file that a bible version still names', async () => {
+  const fixture = openBlobApp()
+  try {
+    const text = 'shared canon'
+    const bible = (await (await postBible(fixture.app, { label: 'Lore', text })).json()) as BibleVersion
+    const stored = (await (await postExemplar(fixture.app, Buffer.from(text, 'utf8'))).json()) as ExemplarRef
+    assert.equal(stored.sha256, bible.sha256)
+    const deleted = await fixture.app.request(exemplarPath(stored.sha256), {
+      method: graphCommands.deleteExemplar.method,
+    })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await deleted.json()), { ok: true })
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, [])
+    assert.equal(existsSync(join(fixture.dataDir, 'blobs', stored.sha256)), false)
+    const versions = (await (await fixture.app.request('/bible-versions')).json()) as { versions: BibleVersion[] }
+    assert.deepEqual(versions.versions, [bible])
+    const reread = await fixture.app.request(blobPath(bible.sha256))
+    assert.equal(reread.status, 400)
+    const mismatch = (await reread.json()) as { error: { code: string; message: string } }
+    assert.equal(mismatch.error.code, errorCodes.checksumMismatch)
+    assert.equal(mismatch.error.message, 'Checksum did not match.')
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('artifact delete of an exemplar file leaves the exemplar row', async () => {
+  const fixture = openBlobApp()
+  try {
+    const text = Buffer.from('Hold the tone.', 'utf8')
+    const stored = (await (await postExemplar(fixture.app, text)).json()) as ExemplarRef
+    const deleted = await fixture.app.request(blobPath(stored.sha256), { method: graphCommands.deleteArtifact.method })
+    assert.equal(deleted.status, 200)
+    assert.deepEqual(deleteArtifactResultSchema.parse(await deleted.json()), { ok: true })
+    assert.equal(existsSync(join(fixture.dataDir, 'blobs', stored.sha256)), false)
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: ExemplarRef[] }
+    assert.deepEqual(listed.exemplars, [stored])
+    const reread = await fixture.app.request(blobPath(stored.sha256))
+    assert.equal(reread.status, 400)
+    const mismatch = (await reread.json()) as { error: { code: string; message: string } }
+    assert.equal(mismatch.error.code, errorCodes.checksumMismatch)
+    assert.equal(mismatch.error.message, 'Checksum did not match.')
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
 test('bytes that are not text or a png are not stored', async () => {
   const fixture = openBlobApp()
   try {
@@ -1445,6 +1574,9 @@ test('a failed bible or exemplar list is not an empty list', async () => {
       throw new Error('no')
     },
     delete() {
+      throw new Error('no')
+    },
+    removeExemplar() {
       throw new Error('no')
     },
     bible() {

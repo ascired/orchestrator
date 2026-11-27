@@ -5,6 +5,7 @@ import {
   decideRunPath,
   editAndRerunPath,
   errorCodes,
+  exemplarPath,
   exportRunPath,
   graphCommands,
   listRunsPath,
@@ -143,7 +144,7 @@ test('bible and exemplar calls use the command table and ignore a client hash', 
   })
 })
 
-test('listRuns and deleteArtifact use the shared commands', async () => {
+test('listRuns, deleteArtifact, and deleteExemplar use the shared commands', async () => {
   const graphId = '00000000-0000-4000-8000-0000000000aa'
   const runId = '00000000-0000-4000-8000-0000000000f1'
   const sha256 = 'ab'.repeat(32)
@@ -169,6 +170,9 @@ test('listRuns and deleteArtifact use the shared commands', async () => {
   await client.deleteArtifact(sha256)
   assert.equal(calls[1]?.method, graphCommands.deleteArtifact.method)
   assert.equal(calls[1]?.url, `http://127.0.0.1:8787${blobPath(sha256)}`)
+  await client.deleteExemplar(sha256)
+  assert.equal(calls[2]?.method, graphCommands.deleteExemplar.method)
+  assert.equal(calls[2]?.url, `http://127.0.0.1:8787${exemplarPath(sha256)}`)
 
   const failed = createRunnerClient(async () =>
     jsonResponse(500, { error: { code: 'list-failed', message: "Couldn't read the list." } }),

@@ -27,6 +27,7 @@ export {
   executionStatusSchema,
   executionStatuses,
   exemplarListSchema,
+  exemplarPath,
   exemplarRefSchema,
   gatewayPartSchema,
   gatewayRequestSchema,

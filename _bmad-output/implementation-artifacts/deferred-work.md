@@ -24,3 +24,42 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-3-1-record-the-step-the-decision-and-what-it-is-for.md`
   summary: The record's open-choices sentence does not say the local adapter wire format is still unchosen.
   evidence: The spine defers that format to this file. This story's acceptance list is runtime, weights, and which tier is local, and the frozen approach keeps that sentence.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-save-tier-routes.md`
+  summary: A later tier can still be refused after an earlier tier in the same Save was already stored.
+  evidence: Save writes text, then image, then vision. A bad local concurrency is refused before any write. A runner refusal of a later tier leaves the earlier rows stored, because each tier is its own command.
+- source_spec: none
+  summary: Show or hide a letter exemplar from the eye icon beside the row, as a toggle, instead of opening it by clicking the file.
+  evidence: Split from the 2026-11-27 report so the deleted-exemplar reload and checksum failure can ship on its own. The eye control is a separate interaction change.
+- source_spec: none
+  summary: After Place, focus the new node on the canvas as well as showing its settings in the right panel.
+  evidence: Split from the 2026-11-27 report so the deleted-exemplar reload and checksum failure can ship on its own. Node focus after Place does not depend on exemplar storage.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: Closing Tier routes stores a typed OpenRouter key, including on Esc, and the tests require that store.
+  evidence: `writeSetTiers` sends a non-empty credential draft on Save, close, Esc, backdrop, Graphs, Prior runs, and Export. This was already in the working tree before the exemplar delete.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: A tier save can close over drafts and a credential captured at the start of the request.
+  evidence: `writeSetTiers` copies the drafts once and reuses one in-flight promise. A change typed while that request is running is not the payload that gets stored. Pre-existing tier-route work.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: A refused later tier leaves earlier tiers stored, and no test holds a valid tier back when a sibling concurrency is refused.
+  evidence: Each tier is its own command. The local pre-check returns before any write, but only a single invalid tier is tested. Pre-existing tier-route work.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: A tier-panel failure other than an invalid route or credential stays on the canvas notice, and a successful Enter clears it.
+  evidence: Only `invalid-route` and `invalid-credential` are shown in the dialog. Pre-existing tier-route work.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: Prior runs and Export persist open tier edits, and no test covers those two exits.
+  evidence: Both buttons call `persistSetTiers`, and the only covered exit is Graphs. Removing those two calls would still leave the current tests green. Pre-existing tier-route work.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: Some selection paths set the selected node without switching the inspector to the node pane.
+  evidence: Start's field error, artifact publish, critic aim, and edge store set `selectedId` only. Pre-existing inspector pane.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: The exemplar pane still uses the selected node's preview filter and still shows that node's gate chrome.
+  evidence: Choosing a letter while a non-text node is selected clears previews, and the decision footer is not tied to the pane. Pre-existing inspector pane.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: A selected text or image node no longer shows its style exemplar beside its settings.
+  evidence: The style-exemplar block renders only on the exemplar pane. Pre-existing inspector pane.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: The exemplar pane's png image is never asserted.
+  evidence: Pane tests check the text `Hold the tone.` A png branch that rendered nothing would still pass. Pre-existing inspector pane.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-fix-deleted-exemplar-reload.md`
+  summary: The tier-route spec is marked done while its notes disagree with storing the credential on close.
+  evidence: `spec-save-tier-routes.md` says close does not store the credential. The working tree stores a non-empty draft on close. Pre-existing spec file.

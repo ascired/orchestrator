@@ -32,6 +32,7 @@ export type BlobStore = {
   writeBytes(bytes: Uint8Array): { sha256: string; byteLength: number }
   read(sha256: string): { bytes: Buffer; mediaType: string }
   delete(sha256: string): void
+  removeExemplar(sha256: string): void
 }
 
 export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore {
@@ -57,6 +58,7 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
   )
   const bibleHas = db.prepare('SELECT id, label, sha256 FROM bible_versions WHERE id = ?')
   const deleteBibleRow = db.prepare('DELETE FROM bible_versions WHERE id = ?')
+  const deleteExemplarRow = db.prepare('DELETE FROM exemplars WHERE sha256 = ?')
 
   return {
     storeBible(input) {
@@ -121,6 +123,13 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     },
     delete(sha256) {
       if (!/^[0-9a-f]{64}$/.test(sha256)) return
+      const file = join(dataDir, 'blobs', sha256)
+      if (!existsSync(file)) return
+      unlinkSync(file)
+    },
+    removeExemplar(sha256) {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) return
+      deleteExemplarRow.run(sha256)
       const file = join(dataDir, 'blobs', sha256)
       if (!existsSync(file)) return
       unlinkSync(file)

@@ -294,6 +294,19 @@ export function createApp(options: {
     }
   })
 
+  app.on(graphCommands.deleteExemplar.method, graphCommands.deleteExemplar.path, (c) => {
+    const blobs = options.blobs
+    const sha256 = c.req.param('sha256') ?? ''
+    if (!blobs) return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    try {
+      blobs.removeExemplar(sha256)
+      options.cache?.dropRefsIncluding(sha256)
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    } catch {
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    }
+  })
+
   app.on(graphCommands.readBlob.method, graphCommands.readBlob.path, (c) => {
     const blobs = options.blobs
     if (!blobs) {

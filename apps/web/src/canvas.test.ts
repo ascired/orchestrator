@@ -112,6 +112,7 @@ type CanvasClient = Omit<
   | 'readBlob'
   | 'listRuns'
   | 'deleteArtifact'
+  | 'deleteExemplar'
   | 'listTierRoutes'
   | 'setTierRoute'
   | 'setOpenRouterCredential'
@@ -134,6 +135,7 @@ type CanvasClient = Omit<
   readBlob?: GraphClient['readBlob']
   listRuns?: GraphClient['listRuns']
   deleteArtifact?: GraphClient['deleteArtifact']
+  deleteExemplar?: GraphClient['deleteExemplar']
   listTierRoutes?: GraphClient['listTierRoutes']
   setTierRoute?: GraphClient['setTierRoute']
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
@@ -185,6 +187,11 @@ async function render(client: CanvasClient) {
       client.deleteArtifact ??
       (async () => {
         throw new Error('delete should not run')
+      }),
+    deleteExemplar:
+      client.deleteExemplar ??
+      (async () => {
+        throw new Error('delete exemplar should not run')
       }),
     listTierRoutes:
       client.listTierRoutes ??
@@ -1714,6 +1721,7 @@ test('the bible control is the first tab stop and the exemplar list is before Sa
 
 test('choosing an exemplar appends it once and remove drops it', async () => {
   const uploads: Uint8Array[] = []
+  const deleted: string[] = []
   let exemplars: ExemplarRef[] = [{ sha256: textSha, mediaType: textMediaType, byteLength: 5 }]
   const view = await render({
     ...quietClient(),
@@ -1725,6 +1733,10 @@ test('choosing an exemplar appends it once and remove drops it', async () => {
       const ref: ExemplarRef = { sha256: pngSha, mediaType: pngMediaType, byteLength: bytes.byteLength }
       exemplars = [...exemplars, ref]
       return ref
+    },
+    async deleteExemplar(sha256) {
+      deleted.push(sha256)
+      exemplars = exemplars.filter((item) => item.sha256 !== sha256)
     },
   })
   const choose = exemplarButton(textMediaType)
@@ -1741,7 +1753,8 @@ test('choosing an exemplar appends it once and remove drops it', async () => {
   await act(async () => {
     button('Remove').click()
   })
-  assert.equal(choose.getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(deleted, [textSha])
+  assert.equal(document.querySelector('.exemplar-choose'), null)
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), '')
 
   const payload = new Uint8Array([3, 1, 4])
@@ -1910,6 +1923,63 @@ test('a bad exemplar read says the checksum did not match', async () => {
   await view.cleanup()
 })
 
+test('a chosen exemplar shows in the inspector when no node is selected', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 14 }]
+    },
+    async readBlob() {
+      return new TextEncoder().encode('Hold the tone.')
+    },
+  })
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  const shown = document.querySelector('.inspector [aria-label="style exemplar"]')
+  assert.equal(shown?.textContent, 'Hold the tone.')
+  assert.equal(document.querySelector('.inspector-header'), null)
+  await view.cleanup()
+})
+
+test('the inspector switches between an exemplar and the node settings', async () => {
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async listExemplars() {
+      return [{ sha256: textSha, mediaType: textMediaType, byteLength: 14 }]
+    },
+    async readBlob() {
+      return new TextEncoder().encode('Hold the tone.')
+    },
+  })
+  await place('game.text')
+  assert.ok(document.querySelector('.inspector select'))
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
+  await act(async () => {
+    exemplarButton(textMediaType).click()
+  })
+  assert.equal(document.querySelector('.inspector select'), null)
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]')?.textContent, 'Hold the tone.')
+  await act(async () => {
+    document.querySelector<HTMLElement>('.react-flow__node')?.click()
+  })
+  assert.ok(document.querySelector('.inspector select'))
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
+  const pane = document.querySelector('.react-flow__pane')
+  assert.ok(pane instanceof HTMLElement)
+  await act(async () => {
+    pane.click()
+  })
+  assert.equal(document.querySelector('.inspector select'), null)
+  assert.equal(document.querySelector('.inspector-header'), null)
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]')?.textContent, 'Hold the tone.')
+  await view.cleanup()
+})
+
 test('a failed exemplar list does not look empty', async () => {
   const view = await render({
     ...quietClient(),
@@ -2059,6 +2129,10 @@ test('Tab moves through the tiers, Clear credential, and the credential field', 
   assert.equal(credential.getAttribute('aria-label'), 'OpenRouter credential')
   assert.equal(document.activeElement, credential)
   assert.equal(document.querySelector('.tier-credential-missing'), null)
+  await act(async () => {
+    pressKey('Tab')
+  })
+  assert.equal(document.activeElement, document.querySelector('.tier-save'))
   await view.cleanup()
 })
 
@@ -2173,13 +2247,15 @@ test('Enter stores a tier, Esc returns to Tier routes, and the secret is not ref
     pressKey('Escape')
   })
   assert.equal(document.querySelector('.tier-routes-panel'), null)
-  assert.equal(secret, '')
+  assert.equal(secret, 'sk-unsent')
   await act(async () => {
     button('Tier routes').click()
   })
   const reopenedBlank = document.querySelector('[data-credential]')
   assert.ok(reopenedBlank instanceof HTMLInputElement)
   assert.equal(reopenedBlank.value, '')
+  assert.equal(document.querySelector('.tier-credential-missing'), null)
+  assert.equal(text().includes('sk-unsent'), false)
   await act(async () => {
     reopenedBlank.focus()
     setInputValue(reopenedBlank, 'sk-route-secret')
@@ -2301,8 +2377,195 @@ test('a rejected tier or credential shows the notice', async () => {
   await act(async () => {
     pressKey('Enter')
   })
-  assert.match(text(), /invalid-credential/)
-  assert.match(text(), /That credential cannot be stored\./)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /invalid-credential/)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /That credential cannot be stored\./)
+  await view.cleanup()
+})
+
+test('Save and close store the tiers that are set and show them on the next open', async () => {
+  const stored = new Map<
+    string,
+    {
+      tier: 'text' | 'image' | 'vision'
+      mode: 'local' | 'openrouter'
+      target: string
+      concurrency: number | null
+      model: string | null
+    }
+  >()
+  const sent: string[] = []
+  let secret = ''
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [...stored.values()], credentialPresent: secret !== '' }
+    },
+    async setTierRoute(input) {
+      sent.push(input.tier)
+      const route = {
+        tier: input.tier as 'text' | 'image' | 'vision',
+        mode: input.mode as 'local' | 'openrouter',
+        target: input.target,
+        concurrency: input.mode === 'local' ? (input.concurrency ?? 1) : null,
+        model: input.mode === 'local' ? (input.model ?? 'local') : null,
+      }
+      stored.set(input.tier, route)
+      return route
+    },
+    async setOpenRouterCredential(value) {
+      secret = value
+      return { credentialPresent: true }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:11434/v1')
+  })
+  const save = document.querySelector('.tier-save')
+  assert.ok(save instanceof HTMLButtonElement)
+  await act(async () => {
+    save.click()
+  })
+  assert.deepEqual(sent, ['text'])
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(tierMode('text').value, 'local')
+  assert.equal(tierTarget('text').value, 'http://127.0.0.1:11434/v1')
+  assert.equal(tierMode('image').value, '')
+
+  await act(async () => {
+    setControlValue(tierMode('vision'), 'openrouter')
+    setInputValue(tierTarget('vision'), 'author/model')
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.tier-routes-panel .panel-close')?.click()
+  })
+  assert.deepEqual(sent, ['text', 'text', 'vision'])
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(tierTarget('vision').value, 'author/model')
+  const credential = document.querySelector('[data-credential]')
+  assert.ok(credential instanceof HTMLInputElement)
+  await act(async () => {
+    credential.focus()
+    setInputValue(credential, 'sk-unsent')
+  })
+  await act(async () => {
+    pressKey('Escape')
+  })
+  assert.equal(secret, 'sk-unsent')
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.querySelector('.tier-credential-missing'), null)
+  assert.equal(text().includes('sk-unsent'), false)
+  const backdrop = document.querySelector('.modal-backdrop')
+  assert.ok(backdrop instanceof HTMLElement)
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+    setInputValue(tierTarget('image'), 'http://127.0.0.1:9/v1')
+  })
+  await act(async () => {
+    backdrop.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  assert.equal(stored.get('image')?.target, 'http://127.0.0.1:9/v1')
+  assert.equal(stored.get('image')?.mode, 'local')
+  assert.equal(secret, 'sk-unsent')
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  await view.cleanup()
+})
+
+test('a route that cannot be stored keeps the panel open', async () => {
+  let called = false
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoute() {
+      called = true
+      throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  const concurrency = document.querySelector('[aria-label="text concurrency"]')
+  assert.ok(concurrency instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(concurrency, '0')
+  })
+  const save = document.querySelector('.tier-save')
+  assert.ok(save instanceof HTMLButtonElement)
+  await act(async () => {
+    save.click()
+  })
+  assert.equal(called, false)
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  assert.match(text(), /That route cannot be stored\./)
+  await act(async () => {
+    setInputValue(concurrency, '1')
+    setInputValue(tierTarget('text'), 'not a url')
+  })
+  await act(async () => {
+    save.click()
+  })
+  assert.equal(called, true)
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /invalid-route/)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /That route cannot be stored\./)
+  await view.cleanup()
+})
+
+test('opening Graphs stores a set tier and leaves a graph notice in place', async () => {
+  const sent: string[] = []
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoute(input) {
+      sent.push(input.tier)
+      return {
+        tier: 'text' as const,
+        mode: 'local' as const,
+        target: input.target,
+        concurrency: input.concurrency ?? 1,
+        model: input.model ?? 'local',
+      }
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.match(text(), /The graph could not be saved\./)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:11434/v1')
+  })
+  await act(async () => {
+    button('Graphs').click()
+  })
+  assert.deepEqual(sent, ['text'])
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  assert.ok(document.querySelector('.graphs-panel'))
+  assert.match(text(), /The graph could not be saved\./)
   await view.cleanup()
 })
 
@@ -5065,6 +5328,9 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
     document.querySelector<HTMLButtonElement>('.exemplar-choose')?.click()
   })
   await act(async () => {
+    document.querySelector<HTMLElement>('.react-flow__node')?.click()
+  })
+  await act(async () => {
     const charInput = document.querySelector<HTMLTextAreaElement>('.inspector textarea.field-control')
     if (charInput) {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -5097,7 +5363,7 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
 
   const nodeEmotions = [...document.querySelectorAll('.react-flow__node .node-emotions li')].map((el) => el.textContent)
   assert.deepEqual(nodeEmotions, ['calm', 'angry'])
-  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 1)
+  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 0)
 
   await act(async () => {
     button('Start').click()
