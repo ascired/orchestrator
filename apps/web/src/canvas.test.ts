@@ -482,6 +482,7 @@ test('Enter in the row field saves that name, and Esc cancels or closes the list
   })
   const field = document.querySelector('.name-field')
   assert.ok(field instanceof HTMLInputElement)
+  assert.equal(field.placeholder, 'Graph name')
   await act(async () => {
     field.focus()
     setInputValue(field, 'Lore')
@@ -3997,6 +3998,7 @@ test('export closes the dialog on success', async () => {
   })
   const field = document.querySelector<HTMLInputElement>('.export-path')
   assert.ok(field)
+  assert.equal(field.placeholder, 'Folder on this machine')
   await act(async () => {
     setInputValue(field, 'C:\\pack\\out')
     button('Confirm').click()
@@ -5745,6 +5747,12 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
   })
   await place('game.pixel')
   const labels = [...document.querySelectorAll('.inspector .field-control')].map((item) => item.getAttribute('aria-label'))
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="crop x"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas columns"]')?.placeholder, 'How many columns')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="pixel-grid cellSize"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas cellWidth"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas cellHeight"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector('.inspector input[type="checkbox"]')?.getAttribute('placeholder'), null)
   assert.deepEqual(labels, [
     'remove-background',
     'crop x',
@@ -5791,5 +5799,68 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
     crop: { x: 1, y: 2, width: 3, height: 4 },
   })
   assert.equal(Object.hasOwn(saves[1]?.nodes[0]?.config ?? {}, 'palette'), false)
+  await act(async () => {
+    button('Add').click()
+  })
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="palette"]')?.placeholder, '#aabbcc')
+  await view.cleanup()
+})
+
+test('empty text boxes name the value they want', async () => {
+  const hintType: NodeTypeEntry = {
+    typeId: 'fixture.hints',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      properties: {
+        instruction: { type: 'string', title: 'Instruction' },
+        emotions: { type: 'array', items: { type: 'string' }, title: 'Emotions' },
+      },
+    },
+    ports: [],
+    targetMediaType: null,
+  }
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [hintType]
+    },
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+  })
+  assert.equal(typeField().placeholder, 'game.text')
+  assert.equal(document.querySelector<HTMLInputElement>('.bible-label-field')?.placeholder, 'Version name')
+  assert.equal(document.querySelector<HTMLTextAreaElement>('.bible-text')?.placeholder, 'Canon text stored with this version')
+  assert.equal(document.querySelector('.exemplar-file')?.getAttribute('placeholder'), null)
+  await place('fixture.hints')
+  const instruction = document.querySelector<HTMLTextAreaElement>('.inspector textarea')
+  assert.ok(instruction)
+  assert.equal(instruction.placeholder, 'What this node should write or draw')
+  assert.equal(document.querySelector('.field-hint')?.textContent, 'One emotion, for example angry')
+  await act(async () => {
+    button('Add').click()
+  })
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="Emotions"]')?.placeholder, 'One emotion, for example angry')
+  assert.equal(document.querySelector('.field-hint'), null)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const target = document.querySelector<HTMLInputElement>('[aria-label="text target"]')
+  assert.ok(target)
+  assert.equal(target.placeholder, 'Local URL or OpenRouter model id')
+  assert.equal(document.querySelector('[aria-label="text model"]'), null)
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  assert.equal(document.querySelector<HTMLInputElement>('[aria-label="text target"]')?.placeholder, 'http://127.0.0.1:11434/v1')
+  assert.equal(document.querySelector<HTMLInputElement>('[aria-label="text model"]')?.placeholder, 'Local model name')
+  assert.equal(document.querySelector<HTMLInputElement>('[aria-label="text concurrency"]')?.placeholder, 'Jobs at once, 1 or more')
+  await act(async () => {
+    setControlValue(tierMode('text'), 'openrouter')
+  })
+  assert.equal(document.querySelector<HTMLInputElement>('[aria-label="text target"]')?.placeholder, 'Model id, for example openai/gpt-4o')
+  assert.equal(document.querySelector('[aria-label="text model"]'), null)
+  assert.equal(document.querySelector<HTMLInputElement>('[data-credential]')?.placeholder, 'Replace the stored key')
   await view.cleanup()
 })

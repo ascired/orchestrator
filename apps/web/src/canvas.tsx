@@ -2039,6 +2039,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                             <input
                               className="name-field"
                               aria-label={`Rename ${graph.name}`}
+                              placeholder="Graph name"
                               autoFocus
                               value={drafts[graph.id] ?? graph.name}
                               onChange={(event) => {
@@ -2233,6 +2234,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   Node type
                   <input
                     className="node-type-field"
+                    placeholder="game.text"
                     value={typeDraft}
                     onChange={(event) => {
                       setTypeDraft(event.target.value)
@@ -2303,6 +2305,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   <input
                     className="bible-label-field"
                     aria-label="Version label"
+                    placeholder="Version name"
                     value={bibleLabel}
                     onChange={(event) => {
                       setBibleLabel(event.target.value)
@@ -2311,6 +2314,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   <textarea
                     className="bible-text"
                     aria-label="Version text"
+                    placeholder="Canon text stored with this version"
                     value={bibleText}
                     onChange={(event) => {
                       setBibleText(event.target.value)
@@ -2560,6 +2564,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   <input
                     className="export-path field-control"
                     aria-label="Export directory"
+                    placeholder="Folder on this machine"
                     value={exportPath}
                     onChange={(event) => {
                       setExportPath(event.target.value)
@@ -2631,6 +2636,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                             className="field-control tier-stop"
                             data-tier={tier}
                             aria-label={`${tier} target`}
+                            placeholder={tierTargetPlaceholder(draft.mode)}
                             value={draft.target}
                             onChange={(event) => {
                               changeTierDraft(tier, { target: event.target.value })
@@ -2640,6 +2646,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                             <input
                               className="field-control"
                               aria-label={`${tier} model`}
+                              placeholder="Local model name"
                               value={draft.model}
                               onChange={(event) => {
                                 changeTierDraft(tier, { model: event.target.value })
@@ -2650,6 +2657,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                             <input
                               className="field-control"
                               aria-label={`${tier} concurrency`}
+                              placeholder="Jobs at once, 1 or more"
                               tabIndex={-1}
                               value={draft.concurrency}
                               onChange={(event) => {
@@ -2680,6 +2688,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         type="password"
                         data-credential
                         aria-label="OpenRouter credential"
+                        placeholder={credentialPresent ? 'Replace the stored key' : 'OpenRouter API key'}
                         autoComplete="off"
                         value={credentialDraft}
                         onChange={(event) => {
@@ -2764,6 +2773,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         {field.title}
                         <textarea
                           className={field.key === 'instruction' ? 'field-control inspector-instruction' : 'field-control'}
+                          placeholder={controlPlaceholder(field.key, field.title, 'string')}
                           value={value}
                           onChange={(event) => {
                             changeField(field.key, event.target.value)
@@ -2793,6 +2803,9 @@ export function Canvas({ client }: { client: GraphClient }) {
                     return (
                       <div className="field-label" key={field.key}>
                         {field.title}
+                        {items.length === 0 ? (
+                          <p className="field-hint">{controlPlaceholder(field.key, field.title, 'checklist')}</p>
+                        ) : null}
                         {fieldError && selected?.id === fieldError.nodeId && fieldError.field === 'checklist' ? (
                           <p className="field-error">{fieldError.message}</p>
                         ) : null}
@@ -2801,6 +2814,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                             <textarea
                               className="field-control"
                               aria-label={field.title}
+                              placeholder={controlPlaceholder(field.key, field.title, 'checklist')}
                               value={item.text}
                               onChange={(event) => {
                                 writeChecklist(items.map((row) => (row.itemId === item.itemId ? { ...row, text: event.target.value } : row)))
@@ -2859,6 +2873,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                               <input
                                 className="field-control"
                                 aria-label={`${field.title} ${property.title}`}
+                                placeholder={controlPlaceholder(property.key, property.title, 'integer-property')}
                                 value={typeof current === 'number' ? String(current) : ''}
                                 onChange={(event) => {
                                   writeIntegerProperty(
@@ -2886,6 +2901,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         ) : null}
                         <input
                           className="field-control"
+                          placeholder={controlPlaceholder(field.key, field.title, 'integer')}
                           value={boundValue}
                           onChange={(event) => {
                             changeBound(event.target.value)
@@ -2903,11 +2919,15 @@ export function Canvas({ client }: { client: GraphClient }) {
                     return (
                       <div className="field-label" key={field.key}>
                         {field.title}
+                        {items.length === 0 ? (
+                          <p className="field-hint">{controlPlaceholder(field.key, field.title, 'string-array')}</p>
+                        ) : null}
                         {items.map((item, index) => (
                           <div className="checklist-row" key={index}>
                             <input
                               className="field-control"
                               aria-label={field.title}
+                              placeholder={controlPlaceholder(field.key, field.title, 'string-array')}
                               value={item}
                               onChange={(event) => {
                                 writeStringArray(
@@ -2964,6 +2984,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                       ) : (
                         <textarea
                           className={field.key === 'instruction' ? 'field-control inspector-instruction' : 'field-control'}
+                          placeholder={controlPlaceholder(field.key, field.title, 'string')}
                           value={value}
                           onChange={(event) => {
                             changeField(field.key, event.target.value)
@@ -3505,6 +3526,45 @@ function routeWordClass(mode: TierDraft['mode']): string {
 function noticeFrom(error: unknown): Notice {
   if (error instanceof GraphRequestError) return { code: error.code, message: error.message }
   return { code: 'invalid-graph', message: 'The graph could not be saved.' }
+}
+
+function tierTargetPlaceholder(mode: string): string {
+  if (mode === 'local') return 'http://127.0.0.1:11434/v1'
+  if (mode === 'openrouter') return 'Model id, for example openai/gpt-4o'
+  return 'Local URL or OpenRouter model id'
+}
+
+function controlPlaceholder(
+  key: string,
+  title: string,
+  kind: 'string' | 'integer' | 'string-array' | 'checklist' | 'integer-property',
+): string {
+  if (kind === 'checklist') return key === 'checklist' ? 'What the critic should check' : 'One entry'
+  if (kind === 'string-array') {
+    if (key === 'emotions') return 'One emotion, for example angry'
+    if (key === 'palette') return '#aabbcc'
+    return 'One entry'
+  }
+  if (kind === 'integer' || kind === 'integer-property') {
+    if (key === 'bound') return 'Retry limit, 0 or more'
+    if (key === 'columns') return 'How many columns'
+    if (
+      key === 'x' ||
+      key === 'y' ||
+      key === 'width' ||
+      key === 'height' ||
+      key === 'cellSize' ||
+      key === 'cellWidth' ||
+      key === 'cellHeight'
+    ) {
+      return 'Pixels'
+    }
+    return 'Whole number'
+  }
+  if (key === 'instruction') return 'What this node should write or draw'
+  if (key === 'character') return 'Character name'
+  if (key === 'targetNodeId') return 'Id of the node this critic aims at'
+  return `Enter ${title}`
 }
 
 function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[] {
