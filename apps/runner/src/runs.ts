@@ -25,6 +25,7 @@ export type RecordEntry = {
   executionId: string | null
   sha256s: string[]
   rows?: ChecklistRow[]
+  misses?: { itemId: string; reason: string }[]
   action?: 'reject' | 'accept'
   bibleVersionId?: string | null
   exemplarSha256s?: string[]
@@ -80,6 +81,8 @@ export type RunStore = {
   settled(runId: string): boolean
   onSettled(runId: string, listener: () => void): () => void
   reopen(runId: string): void
+  remove(runId: string): boolean
+  removeByGraph(graphId: string): void
   claimFailed(
     runId: string,
     executionId: string,
@@ -164,6 +167,24 @@ export function createRunStore(db: SqliteDatabase): RunStore {
   const listByGraph = db.prepare(
     'SELECT id, snapshot FROM runs WHERE graph_id = ? ORDER BY rowid DESC',
   )
+  const listIdsByGraph = db.prepare('SELECT id FROM runs WHERE graph_id = ?')
+  const deleteRecordsByRun = db.prepare('DELETE FROM record_entries WHERE run_id = ?')
+  const deleteExecutionsByRun = db.prepare('DELETE FROM executions WHERE run_id = ?')
+  const deleteRunRow = db.prepare('DELETE FROM runs WHERE id = ?')
+  const deleteRunCascade = db.transaction((runId: string) => {
+    deleteRecordsByRun.run(runId)
+    deleteExecutionsByRun.run(runId)
+    return deleteRunRow.run(runId).changes > 0
+  })
+  const deleteGraphRuns = db.transaction((graphId: string) => {
+    const rows = listIdsByGraph.all(graphId) as { id: string }[]
+    for (const row of rows) {
+      deleteRecordsByRun.run(row.id)
+      deleteExecutionsByRun.run(row.id)
+      deleteRunRow.run(row.id)
+      live.delete(row.id)
+    }
+  })
 
   const createAll = db.transaction(
     (input: {
@@ -221,6 +242,8 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       }
       const checklist = checklistRows(body.rows)
       if (checklist) entry.rows = checklist
+      const misses = missRows(body.misses)
+      if (misses) entry.misses = misses
       if (body.action === 'reject' || body.action === 'accept') entry.action = body.action
       if ('bibleVersionId' in body) entry.bibleVersionId = body.bibleVersionId as string | null
       if ('exemplarSha256s' in body) entry.exemplarSha256s = stringList(body.exemplarSha256s)
@@ -243,6 +266,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       const seq = (nextSeq.get(runId) as { seq: number }).seq
       const body: Record<string, unknown> = { sha256s: entry.sha256s }
       if (entry.rows !== undefined) body.rows = entry.rows
+      if (entry.misses !== undefined) body.misses = entry.misses
       if (entry.action !== undefined) body.action = entry.action
       if (entry.bibleVersionId !== undefined) body.bibleVersionId = entry.bibleVersionId
       if (entry.exemplarSha256s !== undefined) body.exemplarSha256s = entry.exemplarSha256s
@@ -343,6 +367,13 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     reopen(runId) {
       ensure(runId).settled = false
     },
+    remove(runId) {
+      live.delete(runId)
+      return deleteRunCascade(runId)
+    },
+    removeByGraph(graphId) {
+      deleteGraphRuns(graphId)
+    },
     claimFailed(runId, executionId) {
       if (readRun.get(runId) === undefined) return { result: 'missing-run' }
       const row = readExecution.get(runId, executionId) as { graphNodeId: string } | undefined
@@ -376,6 +407,19 @@ function checklistRows(value: unknown): ChecklistRow[] | undefined {
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : []
+}
+
+function missRows(value: unknown): { itemId: string; reason: string }[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: { itemId: string; reason: string }[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined
+    const itemId = (item as { itemId?: unknown }).itemId
+    const reason = (item as { reason?: unknown }).reason
+    if (typeof itemId !== 'string' || itemId === '' || typeof reason !== 'string') return undefined
+    out.push({ itemId, reason })
+  }
+  return out
 }
 
 function integerOrNull(value: unknown): number | null {

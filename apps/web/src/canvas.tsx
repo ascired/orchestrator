@@ -83,6 +83,11 @@ type GateActionTarget = {
 type GateDraft = GateActionTarget & {
   targetTypeId: string
 }
+type ChecklistRound = {
+  seq: number
+  rows: ChecklistRow[] | null
+  rawSha256: string | null
+}
 type PortraitGateChild = GateActionTarget & {
   index: number
   emotion: string
@@ -276,6 +281,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [credentialDraft, setCredentialDraft] = useState('')
   const [nodeRuns, setNodeRuns] = useState<Record<string, NodeRun>>({})
   const [checklistRows, setChecklistRows] = useState<ChecklistRow[]>([])
+  const [checklistRounds, setChecklistRounds] = useState<ChecklistRound[]>([])
+  const [acceptedKeys, setAcceptedKeys] = useState<Set<string>>(() => new Set())
   const [gateDraft, setGateDraft] = useState<GateDraft | null>(null)
   const [portraitGate, setPortraitGate] = useState<PortraitGateState | null>(null)
   const [portraitZoom, setPortraitZoom] = useState<Record<string, number>>({})
@@ -612,6 +619,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         artifactRequest.current += 1
         pendingRetries.current.clear()
         setNodeRuns({})
+        setAcceptedKeys(new Set())
         setPortraitGate(null)
         setPortraitZoom({})
         setOpened(null)
@@ -693,7 +701,12 @@ export function Canvas({ client }: { client: GraphClient }) {
         action: 'accept',
       })
       setNotice(null)
-      setStartNotice(null)
+      setStartNotice('Accepted. Ready to export.')
+      setAcceptedKeys((current) => {
+        const next = new Set(current)
+        next.add(`${target.targetExecutionId}:${target.sha256}`)
+        return next
+      })
       if (activeRunId.current !== runId) return
       resubscribe(runId)
     } catch (error) {
@@ -719,6 +732,13 @@ export function Canvas({ client }: { client: GraphClient }) {
       })
       setNotice(null)
       setStartNotice('Returned to idle.')
+      setAcceptedKeys((current) => {
+        const key = `${target.targetExecutionId}:${target.sha256 ?? ''}`
+        if (!current.has(key)) return current
+        const next = new Set(current)
+        next.delete(key)
+        return next
+      })
       if (clearDraft) setGateDraft(null)
       if (activeRunId.current !== runId) return
       resubscribe(runId)
@@ -866,6 +886,15 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
+  async function openCriticOutput(sha256: string) {
+    await publishArtifact({
+      executionId: gateDraft?.criticExecutionId ?? selectedRuns.at(-1)?.executionId ?? '',
+      nodeId: selected?.id ?? '',
+      sha256,
+      canonChecked: pinnedId !== '' ? 'yes' : 'no',
+    })
+  }
+
   async function openSheetArtifact(sha256: string) {
     if (!historySheet) return
     const record = historySheet.records.find((entry) => entry.sha256s.includes(sha256))
@@ -944,6 +973,53 @@ export function Canvas({ client }: { client: GraphClient }) {
   function closeList() {
     setRenamingId(null)
     setListOpen(false)
+  }
+
+  async function deleteSavedGraph(id: string) {
+    try {
+      await client.deleteGraph(id)
+      setGraphs((current) => current.filter((graph) => graph.id !== id))
+      setDrafts((current) => {
+        const next = { ...current }
+        delete next[id]
+        return next
+      })
+      if (renamingId === id) setRenamingId(null)
+      if (documentRef.current.id === id) {
+        activeRunId.current = null
+        stashedNodeRuns.current = null
+        setDocument(emptyDocument)
+        setAdoptedDocument(emptyDocument)
+        setSelectedId(null)
+        setPriorRuns([])
+        setPriorRunsPhase('unread')
+        setHistorySheet(null)
+        setNodeRuns({})
+        setOpened(null)
+        setGateDraft(null)
+        setPortraitGate(null)
+      }
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  async function deletePriorRun(runId: string) {
+    try {
+      await client.deleteRun(runId)
+      setPriorRuns((current) => current.filter((run) => run.id !== runId))
+      if (activeRunId.current === runId) {
+        activeRunId.current = null
+        setNodeRuns({})
+        setOpened(null)
+        setGateDraft(null)
+        setPortraitGate(null)
+      }
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
   }
 
   async function openPriorRuns() {
@@ -1790,6 +1866,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   useEffect(() => {
     if (!shouldLoadGateDraft) {
       setChecklistRows((current) => (current.length === 0 ? current : []))
+      setChecklistRounds((current) => (current.length === 0 ? current : []))
       setGateDraft((current) => (current === null ? current : null))
       return
     }
@@ -1804,16 +1881,12 @@ export function Canvas({ client }: { client: GraphClient }) {
       .then((result) => {
         if (cancelled) return
         if (selectedGate) {
-          const match = result.records
-            .filter(
-              (record) =>
-                record.kind === 'checklist-result' &&
-                record.executionId !== null &&
-                ids.has(record.executionId),
-            )
-            .at(-1)
-          setChecklistRows(match?.rows ?? [])
+          const rounds = buildChecklistRounds(result.records, ids)
+          setChecklistRounds(rounds)
+          const lastParsed = [...rounds].reverse().find((round) => round.rows !== null)
+          setChecklistRows(lastParsed?.rows ?? [])
         } else {
+          setChecklistRounds([])
           setChecklistRows([])
         }
         const refuseGateDraft = () => {
@@ -1885,6 +1958,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       })
       .catch(() => {
         if (!cancelled) {
+          setChecklistRounds([])
           setChecklistRows([])
           setGateDraft(null)
           if (selectedStatus === 'needs decision' || selectedStatus === 'waiting for approval') {
@@ -2223,6 +2297,15 @@ export function Canvas({ client }: { client: GraphClient }) {
                             >
                               ✎
                             </button>
+                            <button
+                              type="button"
+                              className="row-delete"
+                              data-graph-delete
+                              aria-label={`Delete ${graph.name}`}
+                              onClick={() => void deleteSavedGraph(graph.id)}
+                            >
+                              ×
+                            </button>
                           </>
                         )}
                       </li>
@@ -2295,6 +2378,15 @@ export function Canvas({ client }: { client: GraphClient }) {
                         <span className="prior-run-title">{priorRunTitle(run)}</span>
                         <span className="prior-run-meta">{run.routes}</span>
                         <span className="prior-run-meta">{run.hostedCost}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="row-delete"
+                        data-prior-run-delete
+                        aria-label={`Delete run ${run.id.slice(0, 8)}`}
+                        onClick={() => void deletePriorRun(run.id)}
+                      >
+                        ×
                       </button>
                     </li>
                   ))}
@@ -2643,10 +2735,10 @@ export function Canvas({ client }: { client: GraphClient }) {
               ))}
               {historySheet.records.map((record) => (
                 <div className="run-record-entry" key={`${record.seq}-${record.kind}`}>
-                  {recordLines(record).map((line) => (
+                  {recordLines(record, historySheet.snapshot).map((line, index) => (
                     <p
                       className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
-                      key={line.text}
+                      key={`${record.seq}-${index}`}
                     >
                       {line.text}
                     </p>
@@ -2859,6 +2951,12 @@ export function Canvas({ client }: { client: GraphClient }) {
           data-edit-generation={editGeneration}
           data-gate={
             selectedGate || (portraitGateActive && portraitGate !== null && portraitGate.nodeId === selected?.id)
+              ? 'yes'
+              : 'no'
+          }
+          data-gate-wide={
+            (selectedGate && selectedType?.targetMediaType === 'image') ||
+            (portraitGateActive && portraitGate !== null && portraitGate.nodeId === selected?.id)
               ? 'yes'
               : 'no'
           }
@@ -3205,17 +3303,76 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ))}
               </ol>
             ) : null}
-            {selectedGate ? (
-              <ol className="checklist-result">
-                {checklistRows.map((row) => (
-                  <li key={row.itemId}>
-                    <span className="checklist-item-id">{row.itemId}</span>
-                    <span className="checklist-item-result">{row.result}</span>
-                    <span className="checklist-item-reason">{row.reason ?? ''}</span>
-                  </li>
-                ))}
-              </ol>
-            ) : null}
+            {selectedGate ? (() => {
+              const items = gateDraft?.checklist ?? checklistItems(selected?.config.checklist)
+              const labelById = new Map(items.map((item) => [item.itemId, item.text]))
+              const latestDelta = [...selectedRuns].reverse().find((run) => run.delta)?.delta ?? null
+              const renderChecklistList = (rows: ChecklistRow[]) => (
+                <ol className="checklist-result">
+                  {rows.map((row) => {
+                    const itemText = labelById.get(row.itemId)
+                    return (
+                      <li key={row.itemId}>
+                        <span className="checklist-item-id">{row.itemId}</span>
+                        {itemText ? <span className="checklist-item-text">{itemText}</span> : null}
+                        <span className="checklist-item-result">{row.result}</span>
+                        <span className="checklist-item-reason">{row.reason ?? ''}</span>
+                      </li>
+                    )
+                  })}
+                </ol>
+              )
+              if (checklistRounds.length === 0) {
+                return latestDelta ? <p className="checklist-decision-note">{latestDelta}</p> : null
+              }
+              if (checklistRounds.length === 1) {
+                const only = checklistRounds[0]!
+                if (only.rows) return renderChecklistList(only.rows)
+                return (
+                  <div className="checklist-round">
+                    <p className="checklist-decision-note">
+                      {latestDelta ?? 'Critic response could not be parsed as checklist JSON.'}
+                    </p>
+                    {only.rawSha256 ? (
+                      <button
+                        type="button"
+                        className="run-record-artifact"
+                        onClick={() => void openCriticOutput(only.rawSha256!)}
+                      >
+                        View critic output
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              }
+              return (
+                <div className="checklist-rounds">
+                  {checklistRounds.map((round, index) => (
+                    <div className="checklist-round" key={round.seq}>
+                      <p className="checklist-round-title">{`Run ${index + 1} of ${checklistRounds.length}`}</p>
+                      {round.rows ? (
+                        renderChecklistList(round.rows)
+                      ) : (
+                        <>
+                          <p className="checklist-decision-note">
+                            {latestDelta ?? 'Critic response could not be parsed as checklist JSON.'}
+                          </p>
+                          {round.rawSha256 ? (
+                            <button
+                              type="button"
+                              className="run-record-artifact"
+                              onClick={() => void openCriticOutput(round.rawSha256!)}
+                            >
+                              View critic output
+                            </button>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )
+            })() : null}
             {portraitGateActive && portraitGate && selected && portraitGate.nodeId === selected.id ? (
               <div className="portrait-gate-sheet">
                 <p className="portrait-gate-note">Same person is your call.</p>
@@ -3486,18 +3643,24 @@ export function Canvas({ client }: { client: GraphClient }) {
             <div className="inspector-footer">
               {selectedWaitingApproval ? (
                 <div className="decision-cluster" role="group" aria-label="Waiting for approval">
-                  <button
-                    type="button"
-                    className="decision-accept"
-                    onClick={() => void admitAccept()}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter') return
-                      event.preventDefault()
-                      void admitAccept()
-                    }}
-                  >
-                    Accept
-                  </button>
+                  {(() => {
+                    const accepted = acceptedKeys.has(`${gateDraft.targetExecutionId}:${gateDraft.sha256 ?? ''}`)
+                    return (
+                      <button
+                        type="button"
+                        className="decision-accept"
+                        disabled={accepted}
+                        onClick={() => void admitAccept()}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter') return
+                          event.preventDefault()
+                          void admitAccept()
+                        }}
+                      >
+                        {accepted ? 'Accepted ✓' : 'Accept'}
+                      </button>
+                    )
+                  })()}
                   <button
                     type="button"
                     className="decision-action"
@@ -3603,25 +3766,97 @@ function nodeRunsFromOpenRun(result: OpenRunResult): Record<string, NodeRun> {
   return next
 }
 
-function recordLines(record: OpenRunRecord): { text: string; muted: boolean }[] {
+function buildChecklistRounds(
+  records: readonly OpenRunRecord[],
+  criticExecutionIds: ReadonlySet<string>,
+): ChecklistRound[] {
+  const rounds: ChecklistRound[] = []
+  let pendingCall: OpenRunRecord | null = null
+  for (const record of records) {
+    if (record.executionId === null || !criticExecutionIds.has(record.executionId)) continue
+    if (record.kind === 'model-call') {
+      if (pendingCall) {
+        rounds.push({ seq: pendingCall.seq, rows: null, rawSha256: pendingCall.sha256s[0] ?? null })
+      }
+      pendingCall = record
+      continue
+    }
+    if (record.kind === 'checklist-result') {
+      rounds.push({
+        seq: record.seq,
+        rows: record.rows ?? [],
+        rawSha256: pendingCall?.sha256s[0] ?? null,
+      })
+      pendingCall = null
+    }
+  }
+  if (pendingCall) {
+    rounds.push({ seq: pendingCall.seq, rows: null, rawSha256: pendingCall.sha256s[0] ?? null })
+  }
+  return rounds
+}
+
+function snapshotLookup(snapshot: unknown): {
+  typeByExecutionId: Map<string, string>
+  checklistTextById: Map<string, string>
+} {
+  const typeByExecutionId = new Map<string, string>()
+  const checklistTextById = new Map<string, string>()
+  const plan = planFromSnapshot(snapshot)
+  if (!plan) return { typeByExecutionId, checklistTextById }
+  for (const execution of plan) {
+    typeByExecutionId.set(execution.id, execution.typeId)
+    for (const item of checklistItems(execution.config.checklist)) {
+      checklistTextById.set(item.itemId, item.text)
+    }
+  }
+  return { typeByExecutionId, checklistTextById }
+}
+
+function recordLines(record: OpenRunRecord, snapshot?: unknown): { text: string; muted: boolean }[] {
   if (record.kind === 'pin') return []
+  const { typeByExecutionId, checklistTextById } = snapshotLookup(snapshot)
+  const nodeType = record.executionId ? typeByExecutionId.get(record.executionId) : undefined
+  const label = nodeType ?? record.executionId ?? ''
   if (record.kind === 'model-call') {
     const mode = record.mode === 'openrouter' || record.mode === 'local' ? record.mode : ''
     const hosted =
       record.mode === 'local' || record.mode === undefined
         ? 'Hosted cost 0.'
         : `Hosted cost ${record.amount ?? '0'}.`
-    return [
+    const lines: { text: string; muted: boolean }[] = [
       {
-        text: [record.tier, mode, hosted].filter((part) => part !== '').join(' · '),
+        text: [nodeType, record.tier, mode, hosted].filter((part) => part !== undefined && part !== '').join(' · '),
         muted: false,
       },
     ]
+    if (record.misses && record.misses.length > 0) {
+      lines.push({ text: `Rework feedback sent (${record.misses.length}):`, muted: false })
+      for (const miss of record.misses) {
+        const itemLabel = checklistTextById.get(miss.itemId) || miss.itemId
+        lines.push({ text: `- ${itemLabel}: ${miss.reason}`, muted: true })
+      }
+    }
+    return lines
   }
   if (record.kind === 'cache-hit') {
     return [{ text: 'Hosted cost 0.', muted: false }]
   }
-  return [{ text: record.kind, muted: true }]
+  if (record.kind === 'checklist-result') {
+    const lines: { text: string; muted: boolean }[] = [
+      { text: label ? `${label} · checklist-result` : 'checklist-result', muted: false },
+    ]
+    for (const row of record.rows ?? []) {
+      const itemLabel = checklistTextById.get(row.itemId) || row.itemId
+      const reason = row.reason ? ` — ${row.reason}` : ''
+      lines.push({ text: `- ${itemLabel}: ${row.result}${reason}`, muted: true })
+    }
+    return lines
+  }
+  if (record.kind === 'gate-decision') {
+    return [{ text: `gate-decision · ${record.action ?? ''}`.trim(), muted: true }]
+  }
+  return [{ text: label ? `${record.kind} · ${label}` : record.kind, muted: true }]
 }
 
 function blankTierDrafts(): Record<TierName, TierDraft> {

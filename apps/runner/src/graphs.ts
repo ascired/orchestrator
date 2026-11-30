@@ -15,6 +15,7 @@ export type GraphStore = {
   save(input: GraphSave): GraphDocument
   list(): GraphSummary[]
   open(id: string): GraphDocument | null
+  remove(id: string): boolean
 }
 
 export function createGraphStore(db: SqliteDatabase): GraphStore {
@@ -31,6 +32,7 @@ export function createGraphStore(db: SqliteDatabase): GraphStore {
       document = excluded.document`)
   const readList = db.prepare('SELECT id, name FROM graphs ORDER BY name, id')
   const readOne = db.prepare('SELECT document FROM graphs WHERE id = ?')
+  const deleteOne = db.prepare('DELETE FROM graphs WHERE id = ?')
 
   return {
     save(input: GraphSave) {
@@ -52,6 +54,9 @@ export function createGraphStore(db: SqliteDatabase): GraphStore {
       const row = readOne.get(id) as { document: string } | undefined
       if (!row) return null
       return graphDocumentSchema.parse(JSON.parse(row.document))
+    },
+    remove(id: string) {
+      return deleteOne.run(id).changes > 0
     },
   }
 }

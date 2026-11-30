@@ -472,6 +472,13 @@ export const openRunExecutionSchema = z
   })
   .strict()
 
+export const criticMissSchema = z
+  .object({
+    itemId: z.string().min(1),
+    reason: z.string(),
+  })
+  .strict()
+
 export const openRunRecordSchema = z
   .object({
     seq: z.number().int().positive(),
@@ -488,6 +495,7 @@ export const openRunRecordSchema = z
     executionId: executionIdSchema.nullable(),
     sha256s: z.array(sha256Hex),
     rows: z.array(checklistRowSchema).optional(),
+    misses: z.array(criticMissSchema).optional(),
     action: z.enum(['reject', 'accept']).optional(),
     bibleVersionId: lowercaseUuid.nullable().optional(),
     exemplarSha256s: z.array(sha256Hex).optional(),
@@ -534,7 +542,9 @@ export const graphCommands = {
   saveGraph: { method: 'POST', path: '/graphs' },
   listGraphs: { method: 'GET', path: '/graphs' },
   openGraph: { method: 'GET', path: '/graphs/:id' },
+  deleteGraph: { method: 'DELETE', path: '/graphs/:id' },
   listRuns: { method: 'GET', path: '/graphs/:graphId/runs' },
+  deleteRun: { method: 'DELETE', path: '/runs/:runId' },
   listNodeTypes: { method: 'GET', path: '/node-types' },
   storeBibleVersion: { method: 'POST', path: '/bible-versions' },
   listBibleVersions: { method: 'GET', path: '/bible-versions' },
@@ -560,6 +570,14 @@ export const graphCommands = {
 
 export function openGraphPath(id: string): string {
   return graphCommands.openGraph.path.replace(':id', encodeURIComponent(id))
+}
+
+export function deleteGraphPath(id: string): string {
+  return graphCommands.deleteGraph.path.replace(':id', encodeURIComponent(id))
+}
+
+export function deleteRunPath(runId: string): string {
+  return graphCommands.deleteRun.path.replace(':runId', encodeURIComponent(runId))
 }
 
 export function bibleVersionPath(id: string): string {

@@ -7,6 +7,8 @@ import {
   decideResultSchema,
   decideRunPath,
   deleteArtifactResultSchema,
+  deleteGraphPath,
+  deleteRunPath,
   exportResultSchema,
   exportRunPath,
   editAndRerunPath,
@@ -68,6 +70,7 @@ export type GraphClient = {
   list(): Promise<GraphSummary[]>
   nodeTypes(): Promise<NodeTypeEntry[]>
   open(id: string): Promise<GraphDocument>
+  deleteGraph(id: string): Promise<void>
   listBibleVersions(): Promise<BibleVersion[]>
   storeBibleVersion(input: { label: string; text: string }): Promise<BibleVersion>
   deleteBibleVersion(id: string): Promise<void>
@@ -75,6 +78,7 @@ export type GraphClient = {
   storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
   readBlob(sha256: string): Promise<Uint8Array>
   listRuns(graphId: string): Promise<RunSummary[]>
+  deleteRun(runId: string): Promise<void>
   deleteArtifact(sha256: string): Promise<void>
   deleteExemplar(sha256: string): Promise<void>
   listTierRoutes(): Promise<TierRouteList>
@@ -145,6 +149,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
         method: graphCommands.openGraph.method,
       })
       return readDocument(response)
+    },
+    async deleteGraph(id) {
+      const response = await fetchImpl(`${baseUrl}${deleteGraphPath(id)}`, {
+        method: graphCommands.deleteGraph.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = deleteArtifactResultSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      }
     },
     async listBibleVersions() {
       const response = await fetchImpl(`${baseUrl}${graphCommands.listBibleVersions.path}`, {
@@ -218,6 +233,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
         throw new GraphRequestError('list-failed', "Couldn't read the list.")
       }
       return parsed.data.runs
+    },
+    async deleteRun(runId) {
+      const response = await fetchImpl(`${baseUrl}${deleteRunPath(runId)}`, {
+        method: graphCommands.deleteRun.method,
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = deleteArtifactResultSchema.safeParse(body)
+      if (!parsed.success) {
+        throw new GraphRequestError('invalid-graph', 'The runner returned an unreadable response.')
+      }
     },
     async deleteArtifact(sha256) {
       const response = await fetchImpl(`${baseUrl}${blobPath(sha256)}`, {

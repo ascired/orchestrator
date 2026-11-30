@@ -14,6 +14,8 @@ export {
   decideResultSchema,
   decideRunPath,
   deleteArtifactResultSchema,
+  deleteGraphPath,
+  deleteRunPath,
   exportBodySchema,
   exportResultSchema,
   exportRunPath,

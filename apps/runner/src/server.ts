@@ -205,6 +205,19 @@ export function createApp(options: {
     }
   })
 
+  app.on(graphCommands.deleteGraph.method, graphCommands.deleteGraph.path, (c) => {
+    const id = c.req.param('id')
+    if (!id) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    try {
+      const removed = options.store.remove(id)
+      if (!removed) return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+      options.runs?.removeByGraph(id)
+      return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+    } catch {
+      return c.json(errorBody(errorCodes.notFound, 'No graph with that id.'), 404)
+    }
+  })
+
   app.on(graphCommands.listRuns.method, graphCommands.listRuns.path, (c) => {
     const graphId = c.req.param('graphId') ?? ''
     const document = options.store.open(graphId)
@@ -838,6 +851,15 @@ export function createApp(options: {
     )
   })
 
+  app.on(graphCommands.deleteRun.method, graphCommands.deleteRun.path, (c) => {
+    const runs = options.runs
+    const runId = c.req.param('runId') ?? ''
+    if (!runs || !runs.remove(runId)) {
+      return c.json(errorBody(errorCodes.notFound, 'No run with that id.'), 404)
+    }
+    return c.json(deleteArtifactResultSchema.parse({ ok: true }))
+  })
+
   app.on(graphCommands.subscribeRun.method, graphCommands.subscribeRun.path, (c) => {
     const runs = options.runs
     if (!runs) return c.json(errorBody(errorCodes.notFound, 'Not found.'), 404)
@@ -1367,6 +1389,7 @@ function launchTextRun(input: {
                   at: new Date().toISOString(),
                   executionId,
                   sha256s: [result.sha256],
+                  ...(missList.length > 0 ? { misses: missList } : {}),
                   tier: 'image',
                   mode: result.mode,
                   amount: result.amount,
@@ -1520,6 +1543,7 @@ function launchTextRun(input: {
               at: new Date().toISOString(),
               executionId,
               sha256s: [result.sha256],
+              ...(missList.length > 0 ? { misses: missList } : {}),
               tier: 'text',
               mode: result.mode,
               amount: result.amount,
@@ -1731,27 +1755,59 @@ function configMatches(schema: Record<string, unknown>, config: Record<string, u
   }
 }
 
-function checklistOf(config: Record<string, unknown>): { itemId: string }[] {
+function checklistOf(config: Record<string, unknown>): { itemId: string; text: string }[] {
   if (!Array.isArray(config.checklist)) return []
-  const items: { itemId: string }[] = []
+  const items: { itemId: string; text: string }[] = []
   for (const item of config.checklist) {
     if (!isPlainObject(item) || typeof item.itemId !== 'string' || item.itemId === '') continue
-    items.push({ itemId: item.itemId })
+    items.push({ itemId: item.itemId, text: typeof item.text === 'string' ? item.text : '' })
   }
   return items
+}
+
+function criticPrompt(checklist: readonly { itemId: string; text: string }[]): string {
+  const items = checklist.map((item) => `- ${item.itemId}: ${item.text}`).join('\n')
+  return [
+    'Evaluate the candidate output against every checklist item below.',
+    'Respond with a JSON array only (no markdown fences or extra text), one object per item:',
+    '[{"itemId":"<itemId>","result":"met"|"missed","reason":"<concise reason when missed>"}]',
+    'Checklist:',
+    items,
+  ].join('\n')
+}
+
+function extractJsonCandidate(text: string): string {
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const fenced = /```(?:json)?\s*\r?\n([\s\S]*?)```/i.exec(withoutThink)
+  if (fenced && fenced[1]) return fenced[1].trim()
+  if (withoutThink.startsWith('[') || withoutThink.startsWith('{')) return withoutThink
+  const start = withoutThink.indexOf('[')
+  const end = withoutThink.lastIndexOf(']')
+  if (start !== -1 && end > start) return withoutThink.slice(start, end + 1).trim()
+  return withoutThink
+}
+
+function unwrapJudgmentArray(parsed: unknown): unknown[] | null {
+  if (Array.isArray(parsed)) return parsed
+  if (!isPlainObject(parsed)) return null
+  for (const key of ['results', 'checklist', 'items', 'rows', 'evaluation']) {
+    if (Array.isArray(parsed[key])) return parsed[key] as unknown[]
+  }
+  return null
 }
 
 function judgmentRows(text: string, checklist: readonly { itemId: string }[]): ChecklistRow[] | null {
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = JSON.parse(extractJsonCandidate(text))
   } catch {
     return null
   }
-  if (!Array.isArray(parsed)) return null
+  const list = unwrapJudgmentArray(parsed)
+  if (!list) return null
   const known = new Set(checklist.map((item) => item.itemId))
   const byId = new Map<string, ChecklistRow>()
-  for (const entry of parsed) {
+  for (const entry of list) {
     if (!isPlainObject(entry) || typeof entry.itemId !== 'string') return null
     if (!known.has(entry.itemId)) continue
     if (entry.result === 'met') {
@@ -1868,11 +1924,16 @@ async function judgeTarget(options: {
     visionRoute: options.vision,
     credential: input.tierRoutes.readCredential(),
   })
+  const checklist = checklistOf(critic.config)
   const request: GatewayRequest = {
     tier,
     bibleSha256: options.bibleSha256,
     exemplarSha256s: exemplars,
-    parts: [{ sha256: outcome.ref.sha256 }, ...exemplars.map((sha256) => ({ sha256 }))],
+    parts: [
+      { sha256: outcome.ref.sha256 },
+      ...exemplars.map((sha256) => ({ sha256 })),
+      ...(tier === 'text' && checklist.length > 0 ? [{ text: criticPrompt(checklist) }] : []),
+    ],
   }
   let result: Awaited<ReturnType<ReturnType<typeof createGateway>['call']>>
   try {
@@ -1897,9 +1958,9 @@ async function judgeTarget(options: {
     tokenIn: result.tokenIn,
     tokenOut: result.tokenOut,
   })
-  const rows = typeof result.text === 'string' ? judgmentRows(result.text, checklistOf(critic.config)) : null
+  const rows = typeof result.text === 'string' ? judgmentRows(result.text, checklist) : null
   if (!rows) {
-    countedCritic(options, result.tokenIn, result.tokenOut)
+    countedCritic(options, result.tokenIn, result.tokenOut, 'Critic response was not valid checklist JSON.')
     return
   }
   input.runs.append(input.runId, {
@@ -1960,13 +2021,14 @@ function countedCritic(
   },
   tokenIn: number | null = null,
   tokenOut: number | null = null,
+  delta: string | null = null,
 ) {
   const { execution, critic, control } = options
   if ((options.spent.get(critic.id) ?? 0) < boundOf(critic)) {
-    options.retryTarget(execution, critic, [], null, tokenIn, tokenOut, control)
+    options.retryTarget(execution, critic, [], delta, tokenIn, tokenOut, control)
     return
   }
-  options.emit(critic, 'needs decision', null, null, tokenIn, tokenOut)
+  options.emit(critic, 'needs decision', delta, null, tokenIn, tokenOut)
   options.holding.delete(execution.id)
 }
 

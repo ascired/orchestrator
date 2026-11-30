@@ -164,7 +164,7 @@ select:focus {
   overflow: hidden;
 }
 
-.main:has(> .inspector[data-gate="yes"]) {
+.main:has(> .inspector[data-gate-wide="yes"]) {
   grid-template-columns: 320px minmax(0, 1fr) 50%;
 }
 
@@ -457,6 +457,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   width: 360px;
+  min-width: 0;
+  max-width: 100%;
   padding: 16px;
   height: 100%;
   overflow: hidden;
@@ -464,12 +466,12 @@ select:focus {
   border-left: 1px solid var(--line);
 }
 
-.inspector[data-gate="yes"] {
+.inspector[data-gate-wide="yes"] {
   width: 50%;
 }
 
 .main > .inspector,
-.main > .inspector[data-gate="yes"] {
+.main > .inspector[data-gate-wide="yes"] {
   width: 100%;
   padding: 0;
 }
@@ -527,6 +529,9 @@ select:focus {
 
 .inspector-footer {
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 12px 16px;
   border-top: 1px solid var(--line);
   background: var(--raised);
@@ -949,7 +954,8 @@ textarea::placeholder {
 }
 
 .row-rename-open,
-.row-rename-confirm {
+.row-rename-confirm,
+.row-delete {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -970,6 +976,12 @@ textarea::placeholder {
   color: var(--ink);
   background: var(--surface);
   border-color: var(--line);
+}
+
+.row-delete:hover {
+  color: var(--danger);
+  background: var(--surface);
+  border-color: var(--danger);
 }
 
 .row-rename-confirm {
@@ -1419,6 +1431,44 @@ textarea::placeholder {
 
 .checklist-item-result {
   font-weight: 600;
+}
+
+.checklist-item-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.checklist-rounds {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.checklist-round {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.checklist-round-title {
+  margin: 0;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.checklist-decision-note {
+  margin: 0;
+  font-size: 12px;
+  color: #8A4B08;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* ── Image compare ──────────────────────────────────────────────── */

@@ -9,6 +9,8 @@ import {
   blobPath,
   decideRunPath,
   deleteArtifactResultSchema,
+  deleteGraphPath,
+  deleteRunPath,
   editAndRerunPath,
   errorCodes,
   exemplarPath,
@@ -211,6 +213,9 @@ test('an empty list is an object and a failed list is not an array', async () =>
       },
       open() {
         return null
+      },
+      remove() {
+        return false
       },
     },
   })
@@ -7512,6 +7517,86 @@ test('game.pixel posts ops, fails closed, and copies a cache hit without the wor
     })
     assert.equal(accepted.status, 200)
     assert.equal(calls.length, 1)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('critic receives checklist items, strips fenced JSON, and logs rework misses on retried model-call', async () => {
+  const contents: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const content = requestContent(init)
+    contents.push(content)
+    if (!content.includes('Checklist:')) {
+      const attempt = contents.filter((item) => !item.includes('Checklist:')).length
+      return chatResponse(attempt === 1 ? 'OUT:first' : 'OUT:second')
+    }
+    const criticAttempt = contents.filter((item) => item.includes('Checklist:')).length
+    if (criticAttempt === 1) {
+      return chatResponse(
+        '```json\n[{"itemId":"' + runItem + '","result":"missed","reason":"too short"},{"itemId":"' + runNodeC + '","result":"met","reason":null}]\n```',
+      )
+    }
+    return chatResponse(
+      '```json\n[{"itemId":"' + runItem + '","result":"missed","reason":"still off tone"},{"itemId":"' + runNodeC + '","result":"met","reason":null}]\n```',
+    )
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write'), criticNode(runNodeA, 1)], edges: [] })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'needs decision')
+    const criticCalls = contents.filter((item) => item.includes('Checklist:'))
+    assert.equal(criticCalls.length, 2)
+    assert.equal(criticCalls[0]?.includes(runItem), true)
+    assert.equal(criticCalls[0]?.includes('voice'), true)
+    const targetExecutionId = executionFor(fixture.runs, runId, runNodeA).id
+    const generatorCalls = fixture.runs
+      .records(runId)
+      .filter((entry) => entry.kind === 'model-call' && entry.executionId === targetExecutionId)
+    assert.equal(generatorCalls.length, 2)
+    assert.equal(generatorCalls[0]?.misses, undefined)
+    assert.deepEqual(generatorCalls[1]?.misses, [{ itemId: runItem, reason: 'too short' }])
+    const checklistResults = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(checklistResults.length, 2)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('DELETE /runs/:runId and DELETE /graphs/:id remove runs and graphs', async () => {
+  const fixture = runFixture(async () => chatResponse('Draft'))
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write')], edges: [] })
+    ).json()) as GraphDocument
+    const first = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(first.runId))
+    const second = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(second.runId))
+
+    const delRun = await fixture.app.request(deleteRunPath(first.runId), { method: graphCommands.deleteRun.method })
+    assert.equal(delRun.status, 200)
+    assert.deepEqual(await delRun.json(), { ok: true })
+    assert.equal(fixture.runs.has(first.runId), false)
+    assert.equal(fixture.runs.has(second.runId), true)
+
+    const missingRun = await fixture.app.request(deleteRunPath(first.runId), { method: graphCommands.deleteRun.method })
+    assert.equal(missingRun.status, 404)
+
+    const delGraph = await fixture.app.request(deleteGraphPath(saved.id), { method: graphCommands.deleteGraph.method })
+    assert.equal(delGraph.status, 200)
+    assert.deepEqual(await delGraph.json(), { ok: true })
+    assert.equal(fixture.store.open(saved.id), null)
+    assert.equal(fixture.runs.has(second.runId), false)
+
+    const missingGraph = await fixture.app.request(deleteGraphPath(saved.id), { method: graphCommands.deleteGraph.method })
+    assert.equal(missingGraph.status, 404)
   } finally {
     fixture.close()
   }

@@ -125,6 +125,8 @@ type CanvasClient = Omit<
   | 'raiseTheBound'
   | 'openRun'
   | 'subscribeRun'
+  | 'deleteGraph'
+  | 'deleteRun'
 > & {
   nodeTypes?: GraphClient['nodeTypes']
   listBibleVersions?: GraphClient['listBibleVersions']
@@ -134,6 +136,8 @@ type CanvasClient = Omit<
   storeExemplar?: GraphClient['storeExemplar']
   readBlob?: GraphClient['readBlob']
   listRuns?: GraphClient['listRuns']
+  deleteGraph?: GraphClient['deleteGraph']
+  deleteRun?: GraphClient['deleteRun']
   deleteArtifact?: GraphClient['deleteArtifact']
   deleteExemplar?: GraphClient['deleteExemplar']
   listTierRoutes?: GraphClient['listTierRoutes']
@@ -155,6 +159,16 @@ async function render(client: CanvasClient) {
     save: client.save,
     list: client.list,
     open: client.open,
+    deleteGraph:
+      client.deleteGraph ??
+      (async () => {
+        throw new Error('delete graph should not run')
+      }),
+    deleteRun:
+      client.deleteRun ??
+      (async () => {
+        throw new Error('delete run should not run')
+      }),
     nodeTypes: client.nodeTypes ?? (async () => []),
     listBibleVersions: client.listBibleVersions ?? (async () => []),
     storeBibleVersion:
@@ -3519,7 +3533,7 @@ test('a critic gate lists the rows, announces the miss, and keeps focus', async 
   assert.match(css, /\.node-status\[data-status="retrying"\][\s\S]*?background:\s*#FFFFFF/)
   assert.match(css, /\.node-status\[data-status="waiting for approval"\][\s\S]*?color:\s*#8A4B08/)
   assert.match(css, /\.node-status\[data-status="needs decision"\][\s\S]*?background:\s*#FFFFFF/)
-  assert.match(css, /\.inspector\[data-gate="yes"\]\s*\{[^}]*width:\s*50%/)
+  assert.match(css, /\.inspector\[data-gate-wide="yes"\]\s*\{[^}]*width:\s*50%/)
   const gateRule = css.match(/\.node-status\[data-status="validating"\][\s\S]*?\}/)?.[0] ?? ''
   assert.equal(gateRule.includes('var(--accent)'), false)
   assert.equal(css.includes('checklist passed'), false)
@@ -5947,7 +5961,7 @@ test('grouped portrait gate sheet renders all children of one parent in index or
   assert.deepEqual(raises, [{ executionId: `${criticA}.1`, bound: 1 }])
 
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
-  assert.match(css, /\.main:has\(>\s*\.inspector\[data-gate="yes"\]\)\s*\{[^}]*50%/s)
+  assert.match(css, /\.main:has\(>\s*\.inspector\[data-gate-wide="yes"\]\)\s*\{[^}]*50%/s)
   assert.match(css, /\.portrait-gate-sheet\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
   assert.match(css, /\.portrait-gate-child\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
 
@@ -6233,5 +6247,301 @@ test('empty text boxes name the value they want', async () => {
   assert.equal(document.querySelector<HTMLInputElement>('[aria-label="text target"]')?.placeholder, 'Model id, for example openai/gpt-4o')
   assert.equal(document.querySelector('[aria-label="text model"]'), null)
   assert.equal(document.querySelector<HTMLInputElement>('[data-credential]')?.placeholder, 'Replace the stored key')
+  await view.cleanup()
+})
+
+test('text critic needs decision keeps normal panel width, shows all rounds with item text, and logs rework misses', async () => {
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const executionId = '00000000-0000-4000-8000-0000000000f2'
+  const targetId = '00000000-0000-4000-8000-0000000000a1'
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const hashA = 'a'.repeat(64)
+  const hashB = 'b'.repeat(64)
+  let placedId = nodeId
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType, criticType]
+    },
+    async listRuns() {
+      return [{ id: runId, at: '2026-11-30T00:00:00.000Z', routes: 'text local', hostedCost: '0' }]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              { id: targetId, graphNodeId: targetId, typeId: 'game.text', config: { kind: 'lore', instruction: 'Write' }, meta: {} },
+              {
+                id: executionId,
+                graphNodeId: placedId,
+                typeId: 'core.critic-text',
+                config: {
+                  checklist: [{ itemId: 'item-1', text: 'Use 1980s tone' }],
+                  bound: 1,
+                  targetNodeId: targetId,
+                },
+                meta: {},
+              },
+            ],
+            edges: [],
+          },
+        },
+        graphNodeStatuses: { [targetId]: 'completed', [placedId]: 'needs decision' },
+        executions: [
+          { id: targetId, graphNodeId: targetId, status: 'completed' },
+          { id: executionId, graphNodeId: placedId, status: 'needs decision' },
+        ],
+        records: [
+          { seq: 1, kind: 'model-call', at: '2026-11-30T00:00:00.000Z', executionId: targetId, sha256s: [hashA], tier: 'text', mode: 'local', amount: '0' },
+          {
+            seq: 2,
+            kind: 'checklist-result',
+            at: '2026-11-30T00:00:01.000Z',
+            executionId,
+            sha256s: [hashA],
+            rows: [{ itemId: 'item-1', result: 'missed', reason: 'too modern' }],
+          },
+          {
+            seq: 3,
+            kind: 'model-call',
+            at: '2026-11-30T00:00:02.000Z',
+            executionId: targetId,
+            sha256s: [hashB],
+            misses: [{ itemId: 'item-1', reason: 'too modern' }],
+            tier: 'text',
+            mode: 'local',
+            amount: '0',
+          },
+          {
+            seq: 4,
+            kind: 'checklist-result',
+            at: '2026-11-30T00:00:03.000Z',
+            executionId,
+            sha256s: [hashB],
+            rows: [{ itemId: 'item-1', result: 'missed', reason: 'still apologetic' }],
+          },
+        ],
+      }
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  placedId = node.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(statusEvent(placedId, 'needs decision', { executionId, delta: 'still apologetic' }))
+    for (let attempt = 0; document.querySelectorAll('.checklist-round').length < 2 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const inspector = document.querySelector('.inspector')
+  assert.equal(inspector?.getAttribute('data-gate'), 'yes')
+  assert.equal(inspector?.getAttribute('data-gate-wide'), 'no')
+  assert.equal(document.querySelectorAll('.checklist-round').length, 2)
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-round-title')].map((el) => el.textContent),
+    ['Run 1 of 2', 'Run 2 of 2'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-text')].map((el) => el.textContent),
+    ['Use 1980s tone', 'Use 1980s tone'],
+  )
+  assert.deepEqual(
+    [...document.querySelectorAll('.checklist-item-reason')].map((el) => el.textContent),
+    ['too modern', 'still apologetic'],
+  )
+
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  await act(async () => {
+    const runRow = document.querySelector<HTMLButtonElement>('[data-prior-run-row]')
+    assert.ok(runRow)
+    runRow.click()
+  })
+  const logText = document.querySelector('.run-record')?.textContent ?? ''
+  assert.match(logText, /Rework feedback sent \(1\):/)
+  assert.match(logText, /Use 1980s tone: too modern/)
+  await view.cleanup()
+})
+
+test('Graphs and Prior runs panels allow deleting saved graphs and prior runs', async () => {
+  const deletedGraphs: string[] = []
+  const deletedRuns: string[] = []
+  const graphA = { id: savedId, name: 'Graph A' }
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const view = await render({
+    ...quietClient(),
+    async list() {
+      return deletedGraphs.includes(graphA.id) ? [] : [graphA]
+    },
+    async open() {
+      return { schemaVersion: 1, id: graphA.id, name: graphA.name, nodes: [], edges: [] }
+    },
+    async deleteGraph(id) {
+      deletedGraphs.push(id)
+    },
+    async listRuns() {
+      return deletedRuns.includes(runId)
+        ? []
+        : [{ id: runId, at: '2026-11-30T00:00:00.000Z', routes: 'text local', hostedCost: '0' }]
+    },
+    async deleteRun(id) {
+      deletedRuns.push(id)
+    },
+  })
+  await act(async () => {
+    button('Graphs').click()
+  })
+  const openBtn = document.querySelector<HTMLButtonElement>('[data-graph-row]')
+  assert.ok(openBtn)
+  await act(async () => {
+    openBtn.click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  const delRunBtn = document.querySelector<HTMLButtonElement>('[data-prior-run-delete]')
+  assert.ok(delRunBtn)
+  await act(async () => {
+    delRunBtn.click()
+  })
+  assert.deepEqual(deletedRuns, [runId])
+  assert.equal(document.querySelector('[data-prior-run-row]'), null)
+
+  await act(async () => {
+    button('Graphs').click()
+  })
+  const delGraphBtn = document.querySelector<HTMLButtonElement>('[data-graph-delete]')
+  assert.ok(delGraphBtn)
+  await act(async () => {
+    delGraphBtn.click()
+  })
+  assert.deepEqual(deletedGraphs, [graphA.id])
+  assert.equal(document.querySelector('[data-graph-row]'), null)
+  assert.equal((button('Prior runs') as HTMLButtonElement).disabled, true)
+  await view.cleanup()
+})
+
+test('View critic output opens raw critic blob in live run and Accept shows Accepted feedback', async () => {
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const executionId = '00000000-0000-4000-8000-0000000000f2'
+  const targetId = '00000000-0000-4000-8000-0000000000a1'
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const rawCriticSha = createHash('sha256').update('raw unparseable critic prose').digest('hex')
+  const outSha = 'd'.repeat(64)
+  let currentStatus: StatusEvent['status'] = 'needs decision'
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType, criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async readBlob(sha256) {
+      if (sha256 === rawCriticSha) return new TextEncoder().encode('raw unparseable critic prose')
+      return new TextEncoder().encode('final letter')
+    },
+    async decide() {
+      return { runId, executionId: targetId }
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              { id: targetId, graphNodeId: targetId, typeId: 'game.text', config: { kind: 'lore', instruction: 'Write' }, meta: {} },
+              {
+                id: executionId,
+                graphNodeId: placedId,
+                typeId: 'core.critic-text',
+                config: { checklist: [{ itemId: 'item-1', text: 'Tone' }], bound: 0, targetNodeId: targetId },
+                meta: {},
+              },
+            ],
+            edges: [],
+          },
+        },
+        graphNodeStatuses: { [targetId]: 'completed', [placedId]: currentStatus },
+        executions: [
+          { id: targetId, graphNodeId: targetId, status: 'completed' },
+          { id: executionId, graphNodeId: placedId, status: currentStatus },
+        ],
+        records:
+          currentStatus === 'needs decision'
+            ? [{ seq: 1, kind: 'model-call', at: '2026-11-30T00:00:00.000Z', executionId, sha256s: [rawCriticSha], tier: 'text', mode: 'local', amount: '0' }]
+            : [
+                { seq: 1, kind: 'node-finished', at: '2026-11-30T00:00:00.000Z', executionId: targetId, sha256s: [outSha] },
+                { seq: 2, kind: 'checklist-result', at: '2026-11-30T00:00:01.000Z', executionId, sha256s: [outSha], rows: [{ itemId: 'item-1', result: 'met', reason: null }] },
+              ],
+      }
+    },
+  })
+  let placedId = ''
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const node = graphNodes()[0]
+  assert.ok(node)
+  placedId = node.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(statusEvent(placedId, 'needs decision', { executionId, delta: 'Critic response was not valid checklist JSON.' }))
+    for (let attempt = 0; !document.body.textContent?.includes('View critic output') && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  await act(async () => {
+    button('View critic output').click()
+    for (let attempt = 0; !document.body.textContent?.includes('raw unparseable critic prose') && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.body.textContent?.includes('raw unparseable critic prose'), true)
+
+  currentStatus = 'waiting for approval'
+  await act(async () => {
+    onStatus?.(statusEvent(placedId, 'waiting for approval', { executionId, delta: null }))
+    for (let attempt = 0; !document.querySelector('.decision-accept') && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  await act(async () => {
+    button('Accept').click()
+    for (let attempt = 0; !document.body.textContent?.includes('Accepted ✓') && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.textContent, 'Accepted ✓')
+  assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.disabled, true)
+  assert.equal(document.body.textContent?.includes('Accepted. Ready to export.'), true)
   await view.cleanup()
 })
