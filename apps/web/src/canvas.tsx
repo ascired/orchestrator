@@ -42,11 +42,33 @@ import { applyTheme, readAppliedTheme, type ColorTheme } from './theme.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
 
 const emptyDocument: GraphSave = { schemaVersion: 1, nodes: [], edges: [] }
+
+function biblePinKey(id: string): string {
+  return `graph-bible:${id}`
+}
+
+function readStoredPin(id: string): string | null {
+  try {
+    return localStorage.getItem(biblePinKey(id))
+  } catch {
+    return null
+  }
+}
+
+function writeStoredPin(id: string, pin: string) {
+  try {
+    localStorage.setItem(biblePinKey(id), pin)
+  } catch {
+    // The open graph still shows the choice when storage is blocked.
+  }
+}
 const nodeA11yDescription = 'Press Enter to open the node. Press Tab to move to another node.'
 const cardWidth = 240
 const cardHeight = 64
 
 type Notice = { code: string; message: string }
+type LogFilter = 'all' | 'decisions' | 'errors'
+type RunTone = 'primary' | 'warning' | 'danger'
 type TypePhase = 'unread' | 'ready' | 'failed'
 type BiblePhase = 'unread' | 'ready' | 'failed'
 type StylePreview =
@@ -87,6 +109,7 @@ type GateActionTarget = {
 }
 type GateDraft = GateActionTarget & {
   targetTypeId: string
+  siblings: GateActionTarget[]
 }
 type ChecklistRound = {
   seq: number
@@ -118,6 +141,7 @@ type CardData = {
   ports: PortView[]
   aim: boolean
   status: ExecutionStatus
+  statusLabel: string
   delta: string | null
   tokenIn: number | null
   tokenOut: number | null
@@ -191,9 +215,9 @@ function GraphNode({ id, data }: NodeProps<CardNode>) {
         </ul>
       ) : null}
       <div className="node-live" aria-live={data.status === 'failed' ? 'assertive' : 'polite'}>
-        <p className="node-status" data-status={data.status}>
-          {data.status}
-        </p>
+      <p className="node-status" data-status={data.statusLabel}>
+        {data.statusLabel}
+      </p>
         {data.status === 'cached' ? (
           <p className="node-delta">Cached. No model call.</p>
         ) : data.delta ? (
@@ -317,6 +341,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [checklistRows, setChecklistRows] = useState<ChecklistRow[]>([])
   const [checklistRounds, setChecklistRounds] = useState<ChecklistRound[]>([])
   const [acceptedKeys, setAcceptedKeys] = useState<Set<string>>(() => new Set())
+  const [acceptedCriticIds, setAcceptedCriticIds] = useState<Set<string>>(() => new Set())
   const [gateDraft, setGateDraft] = useState<GateDraft | null>(null)
   const [portraitGate, setPortraitGate] = useState<PortraitGateState | null>(null)
   const [portraitZoom, setPortraitZoom] = useState<Record<string, number>>({})
@@ -331,6 +356,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [priorRunsPhase, setPriorRunsPhase] = useState<ListPhase>('unread')
   const [priorRuns, setPriorRuns] = useState<RunSummary[]>([])
   const [historySheet, setHistorySheet] = useState<OpenRunResult | null>(null)
+  const [historyRunId, setHistoryRunId] = useState<string | null>(null)
+  const [priorRunOutcomes, setPriorRunOutcomes] = useState<Map<string, ExecutionStatus>>(() => new Map())
+  const [logFilter, setLogFilter] = useState<LogFilter>('all')
+  const [logCollapsed, setLogCollapsed] = useState(false)
+  const [openChecklistSeqs, setOpenChecklistSeqs] = useState<Set<number>>(() => new Set())
   const exportButtonRef = useRef<HTMLButtonElement>(null)
   const exportPanelRef = useRef<HTMLDivElement>(null)
   const exportWasOpen = useRef(false)
@@ -366,6 +396,8 @@ export function Canvas({ client }: { client: GraphClient }) {
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
   const documentRef = useRef(document)
+  const versionsRef = useRef(versions)
+  versionsRef.current = versions
   const sourceClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
   const targetClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
   const openArtifactRef = useRef<(executionId: string) => void>(() => {})
@@ -660,6 +692,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         pendingRetries.current.clear()
         setNodeRuns({})
         setAcceptedKeys(new Set())
+        setAcceptedCriticIds(new Set())
         setPortraitGate(null)
         setPortraitZoom({})
         setOpened(null)
@@ -730,22 +763,31 @@ export function Canvas({ client }: { client: GraphClient }) {
   async function admitAccept(target: GateActionTarget | null = gateDraft) {
     const runId = activeRunId.current
     if (!runId || !target || pendingGate.current) return
-    if (!target.sha256) {
+    const batch = target === gateDraft ? [target, ...gateDraft.siblings] : [target]
+    const ready = batch.filter((item): item is GateActionTarget & { sha256: string } => item.sha256 !== null)
+    if (ready.length === 0) {
       setStartNotice('That decision is not ready.')
       return
     }
     pendingGate.current = true
     try {
-      await client.decide(runId, {
-        executionId: target.targetExecutionId,
-        sha256: target.sha256,
-        action: 'accept',
-      })
+      for (const item of ready) {
+        await client.decide(runId, {
+          executionId: item.targetExecutionId,
+          sha256: item.sha256,
+          action: 'accept',
+        })
+      }
       setNotice(null)
       setStartNotice('Accepted. Ready to export.')
       setAcceptedKeys((current) => {
         const next = new Set(current)
-        next.add(`${target.targetExecutionId}:${target.sha256}`)
+        for (const item of ready) next.add(`${item.targetExecutionId}:${item.sha256}`)
+        return next
+      })
+      setAcceptedCriticIds((current) => {
+        const next = new Set(current)
+        for (const item of ready) next.add(item.criticExecutionId)
         return next
       })
       if (activeRunId.current !== runId) return
@@ -778,6 +820,12 @@ export function Canvas({ client }: { client: GraphClient }) {
         if (!current.has(key)) return current
         const next = new Set(current)
         next.delete(key)
+        return next
+      })
+      setAcceptedCriticIds((current) => {
+        if (!current.has(target.criticExecutionId)) return current
+        const next = new Set(current)
+        next.delete(target.criticExecutionId)
         return next
       })
       if (clearDraft) setGateDraft(null)
@@ -989,6 +1037,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       setNotice(null)
       setStartNotice(null)
       remember({ id: saved.id, name: saved.name })
+      writeStoredPin(saved.id, pinnedId)
     } catch (error) {
       setNotice(noticeFrom(error))
     } finally {
@@ -1038,6 +1087,8 @@ export function Canvas({ client }: { client: GraphClient }) {
         setPriorRuns([])
         setPriorRunsPhase('unread')
         setHistorySheet(null)
+        setHistoryRunId(null)
+        setPriorRunOutcomes(new Map())
         setNodeRuns({})
         setOpened(null)
         setGateDraft(null)
@@ -1094,6 +1145,18 @@ export function Canvas({ client }: { client: GraphClient }) {
       const result = await client.openRun(runId)
       stashedNodeRuns.current = liveRuns
       setHistorySheet(result)
+      setHistoryRunId(runId)
+      setLogFilter('all')
+      setLogCollapsed(false)
+      setOpenChecklistSeqs(new Set())
+      setPriorRunOutcomes((current) => {
+        const next = new Map(current)
+        next.set(
+          runId,
+          aggregateExecutionStatus(result.executions.map((item) => item.status)),
+        )
+        return next
+      })
       setPriorRunsOpen(false)
       setNodeRuns(nodeRunsFromOpenRun(result))
       setOpened(null)
@@ -1417,8 +1480,50 @@ export function Canvas({ client }: { client: GraphClient }) {
       setDocument(opened)
       setSelectedId(null)
       setNotice(null)
+      await restoreBible(id)
     } catch (error) {
       setNotice(noticeFrom(error))
+    }
+  }
+
+  async function restoreBible(graphId: string) {
+    let known = versionsRef.current
+    try {
+      const next = await client.listBibleVersions()
+      const same =
+        known.length === next.length &&
+        known.every(
+          (item, index) =>
+            item.id === next[index]?.id && item.label === next[index]?.label && item.sha256 === next[index]?.sha256,
+        )
+      if (!same) {
+        known = next
+        versionsRef.current = known
+        setVersions(known)
+        setBiblePhase('ready')
+      }
+    } catch {
+      // Keep the versions already on screen.
+    }
+    const stored = readStoredPin(graphId)
+    if (stored !== null && (stored === '' || known.some((item) => item.id === stored))) {
+      await selectBibleVersion(stored)
+      return
+    }
+    try {
+      const runs = await client.listRuns(graphId)
+      for (const run of runs) {
+        const opened = await client.openRun(run.id)
+        const pin = opened.records.find((entry) => entry.kind === 'pin')
+        const id = pin?.bibleVersionId ?? null
+        if (id && known.some((item) => item.id === id)) {
+          await selectBibleVersion(id)
+          return
+        }
+      }
+      await selectBibleVersion('')
+    } catch {
+      // Leave the selection already on the canvas.
     }
   }
 
@@ -1745,6 +1850,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       setPinnedId('')
       setBibleLabel('')
       setBibleText('')
+      if (documentRef.current.id) writeStoredPin(documentRef.current.id, '')
       setNotice(null)
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -1774,15 +1880,19 @@ export function Canvas({ client }: { client: GraphClient }) {
     clearEdgeNotice()
   }
 
-  async function selectBibleVersion(nextId: string) {
-    setPinnedId(nextId)
+  async function selectBibleVersion(nextId: string, remember = false) {
+    const known = versionsRef.current
+    const resolved = nextId !== '' && !known.some((item) => item.id === nextId) ? '' : nextId
+    setPinnedId(resolved)
+    const graphId = documentRef.current.id
+    if (remember && graphId) writeStoredPin(graphId, resolved)
     const request = ++bibleReadRequest.current
-    if (nextId === '') {
+    if (resolved === '') {
       setBibleLabel('')
       setBibleText('')
       return
     }
-    const version = versions.find((item) => item.id === nextId)
+    const version = known.find((item) => item.id === resolved)
     if (!version) return
     setBibleLabel(version.label)
     try {
@@ -2007,46 +2117,54 @@ export function Canvas({ client }: { client: GraphClient }) {
             setStartNotice('Decision controls could not be loaded.')
           }
         }
-        const criticId = [...ids][0]
-        if (!criticId) {
-          refuseGateDraft()
-          return
-        }
         const plan = planFromSnapshot(result.snapshot)
-        const critic = plan?.find((execution) => execution.id === criticId)
-        if (!critic) {
+        const parentId = selected?.id ?? ''
+        const criticIds = [...ids].sort(
+          (a, b) => executionChildIndex(a, parentId) - executionChildIndex(b, parentId),
+        )
+        const built: GateDraft[] = []
+        for (const criticId of criticIds) {
+          const critic = plan?.find((execution) => execution.id === criticId)
+          if (!critic) continue
+          const targetKey = critic.config.targetNodeId
+          if (typeof targetKey !== 'string' || targetKey === '') continue
+          const target =
+            plan?.find((execution) => execution.id === targetKey) ??
+            plan?.find((execution) => execution.graphNodeId === targetKey)
+          if (!target) continue
+          const finished = result.records
+            .filter(
+              (record) =>
+                (record.kind === 'node-finished' || record.kind === 'cache-hit') &&
+                record.executionId === target.id,
+            )
+            .at(-1)
+          const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
+          built.push({
+            targetExecutionId: target.id,
+            criticExecutionId: critic.id,
+            targetConfig: { ...target.config },
+            checklist: checklistItems(critic.config.checklist),
+            bound: typeof critic.config.bound === 'number' ? critic.config.bound : undefined,
+            sha256,
+            targetTypeId: target.typeId,
+            siblings: [],
+          })
+        }
+        const first = built[0]
+        if (!first) {
           refuseGateDraft()
           return
         }
-        const targetKey = critic.config.targetNodeId
-        if (typeof targetKey !== 'string' || targetKey === '') {
-          refuseGateDraft()
-          return
-        }
-        const target =
-          plan?.find((execution) => execution.id === targetKey) ??
-          plan?.find((execution) => execution.graphNodeId === targetKey)
-        if (!target) {
-          refuseGateDraft()
-          return
-        }
-        const finished = result.records
-          .filter(
-            (record) =>
-              (record.kind === 'node-finished' || record.kind === 'cache-hit') &&
-              record.executionId === target.id,
-          )
-          .at(-1)
-        const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
         if (selectedStatus === 'idle') {
-          if (!sha256) {
+          if (!first.sha256) {
             setGateDraft(null)
             return
           }
           const latestGate = result.records
             .filter(
               (record) =>
-                record.kind === 'gate-decision' && record.sha256s.includes(sha256),
+                record.kind === 'gate-decision' && first.sha256 !== null && record.sha256s.includes(first.sha256),
             )
             .at(-1)
           if (latestGate?.action !== 'reject') {
@@ -2054,19 +2172,47 @@ export function Canvas({ client }: { client: GraphClient }) {
             return
           }
         }
-        const bound = typeof critic.config.bound === 'number' ? critic.config.bound : undefined
+        if (selectedStatus === 'waiting for approval') {
+          setAcceptedKeys((current) => {
+            const next = new Set(current)
+            let changed = false
+            for (const item of built) {
+              if (!item.sha256) continue
+              const latest = result.records
+                .filter(
+                  (record) => record.kind === 'gate-decision' && record.sha256s.includes(item.sha256 ?? ''),
+                )
+                .at(-1)
+              if (latest?.action !== 'accept') continue
+              const key = `${item.targetExecutionId}:${item.sha256}`
+              if (next.has(key)) continue
+              next.add(key)
+              changed = true
+            }
+            return changed ? next : current
+          })
+          setAcceptedCriticIds((current) => {
+            const next = new Set(current)
+            let changed = false
+            for (const item of built) {
+              if (!item.sha256) continue
+              const latest = result.records
+                .filter(
+                  (record) => record.kind === 'gate-decision' && record.sha256s.includes(item.sha256 ?? ''),
+                )
+                .at(-1)
+              if (latest?.action !== 'accept') continue
+              if (next.has(item.criticExecutionId)) continue
+              next.add(item.criticExecutionId)
+              changed = true
+            }
+            return changed ? next : current
+          })
+        }
         setStartNotice((current) =>
           current === 'Decision controls could not be loaded.' ? null : current,
         )
-        setGateDraft({
-          targetExecutionId: target.id,
-          criticExecutionId: critic.id,
-          targetConfig: { ...target.config },
-          checklist: checklistItems(critic.config.checklist),
-          bound,
-          sha256,
-          targetTypeId: target.typeId,
-        })
+        setGateDraft({ ...first, siblings: built.slice(1) })
       })
       .catch(() => {
         if (!cancelled) {
@@ -2242,12 +2388,23 @@ export function Canvas({ client }: { client: GraphClient }) {
     setRfNodes((existing) =>
       mergeFlowNodes(
         existing,
-        document.nodes.map((node) => cardNode(node, runsFor(nodeRuns, node.id), types, node.id === selectedId, emitSourceClick, emitTargetClick, emitOpenArtifact)),
+        document.nodes.map((node) =>
+          cardNode(
+            node,
+            runsFor(nodeRuns, node.id),
+            types,
+            node.id === selectedId,
+            emitSourceClick,
+            emitTargetClick,
+            emitOpenArtifact,
+            acceptedCriticIds,
+          ),
+        ),
         adopt,
       ),
     )
     if (adopt) setAdoptedDocument(null)
-  }, [adoptedDocument, document, emitOpenArtifact, emitSourceClick, emitTargetClick, nodeRuns, selectedId, setRfNodes, types])
+  }, [acceptedCriticIds, adoptedDocument, document, emitOpenArtifact, emitSourceClick, emitTargetClick, nodeRuns, selectedId, setRfNodes, types])
   useEffect(() => {
     setRfEdges((existing) => mergeFlowEdges(existing, document.edges))
   }, [document.edges, setRfEdges])
@@ -2467,41 +2624,65 @@ export function Canvas({ client }: { client: GraphClient }) {
               {priorRunsMessage ? <p className="graphs-message">{priorRunsMessage}</p> : null}
               {priorRunsPhase === 'ready' && priorRuns.length > 0 ? (
                 <ul className="prior-run-list">
-                  {priorRuns.map((run) => (
-                    <li className="prior-run-row" key={run.id}>
-                      <button
-                        type="button"
-                        className="row-open"
-                        data-prior-run-row
-                        onClick={() => void openPriorRun(run.id)}
-                        onKeyDown={(event) => {
-                          const action = rowKey(event.key)
-                          if (action === 'reopen') {
-                            event.preventDefault()
-                            void openPriorRun(run.id)
-                          }
-                          if (action === 'close-list') {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            closePriorRuns()
-                          }
-                        }}
-                      >
-                        <span className="prior-run-title">{priorRunTitle(run)}</span>
-                        <span className="prior-run-meta">{run.routes}</span>
-                        <span className="prior-run-meta">{run.hostedCost}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="row-delete"
-                        data-prior-run-delete
-                        aria-label={`Delete run ${run.id.slice(0, 8)}`}
-                        onClick={() => void deletePriorRun(run.id)}
-                      >
-                        ×
-                      </button>
-                    </li>
-                  ))}
+                  {priorRuns.map((run) => {
+                    const fullTitle = priorRunTitle(run)
+                    const tone = priorRunTone(priorRunOutcomes.get(run.id))
+                    const active = run.id === historyRunId
+                    return (
+                      <li className={active ? 'prior-run-row is-active' : 'prior-run-row'} key={run.id}>
+                        <button
+                          type="button"
+                          className="row-open"
+                          data-prior-run-row
+                          title={fullTitle}
+                          aria-label={fullTitle}
+                          aria-current={active ? 'true' : undefined}
+                          onClick={() => void openPriorRun(run.id)}
+                          onKeyDown={(event) => {
+                            const action = rowKey(event.key)
+                            if (action === 'reopen') {
+                              event.preventDefault()
+                              void openPriorRun(run.id)
+                            }
+                            if (action === 'close-list') {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              closePriorRuns()
+                            }
+                          }}
+                        >
+                          <span className={`prior-run-status is-${tone}`} data-tone={tone} aria-hidden="true" />
+                          <span className="prior-run-body">
+                            <span className="prior-run-line">
+                              <span className="prior-run-title">
+                                <span className="prior-run-id">{run.id.slice(0, 8)}</span>
+                                <span className="prior-run-time">{readableRunTime(run.at)}</span>
+                              </span>
+                              <span className="prior-run-cost">{formatHostedCost(run.hostedCost)}</span>
+                            </span>
+                            <span className="prior-run-badges">
+                              {routeBadges(run.routes).map((badge) => (
+                                <span className="prior-run-badge" key={`${badge.tier}:${badge.mode}`}>
+                                  {`${badge.tier}: ${badge.mode}`}
+                                </span>
+                              ))}
+                            </span>
+                            <span className="u-clip">{fullTitle}</span>
+                            <span className="u-clip">{run.routes}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="row-delete"
+                          data-prior-run-delete
+                          aria-label={`Delete run ${run.id.slice(0, 8)}`}
+                          onClick={() => void deletePriorRun(run.id)}
+                        >
+                          ×
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ul>
               ) : null}
             </div>
@@ -2610,7 +2791,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                       className="bible-version"
                       value={pinnedId}
                       onChange={(event) => {
-                        void selectBibleVersion(event.target.value)
+                        void selectBibleVersion(event.target.value, true)
                       }}
                     >
                       <option value="">None</option>
@@ -2832,7 +3013,7 @@ export function Canvas({ client }: { client: GraphClient }) {
           {/* Bottom Drawer: Prior run history sheet */}
           {historySheet ? (
             <div
-              className="run-record"
+              className={logCollapsed ? 'run-record is-collapsed' : 'run-record'}
               role="dialog"
               aria-label="Prior run"
               tabIndex={-1}
@@ -2843,8 +3024,31 @@ export function Canvas({ client }: { client: GraphClient }) {
                 closeHistorySheet()
               }}
             >
-              <div className="panel-header">
-                <span className="panel-title">Prior run</span>
+              <div className="run-log-header">
+                <span className="run-log-heading">RUN LOG</span>
+                {historyRunId ? <span className="run-log-id">{historyRunId.slice(0, 8)}</span> : null}
+                <div className="run-log-filters" role="group" aria-label="Run log filter">
+                  {(['all', 'decisions', 'errors'] as const).map((filter) => (
+                    <button
+                      key={filter}
+                      type="button"
+                      className={logFilter === filter ? 'run-log-filter is-on' : 'run-log-filter'}
+                      aria-pressed={logFilter === filter}
+                      onClick={() => setLogFilter(filter)}
+                    >
+                      {filter === 'all' ? 'All' : filter === 'decisions' ? 'Decisions' : 'Errors'}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="run-log-collapse"
+                  aria-expanded={!logCollapsed}
+                  aria-label={logCollapsed ? 'Expand run log' : 'Collapse run log'}
+                  onClick={() => setLogCollapsed((current) => !current)}
+                >
+                  {logCollapsed ? '▸' : '▾'}
+                </button>
                 <button
                   type="button"
                   className="panel-close"
@@ -2854,42 +3058,39 @@ export function Canvas({ client }: { client: GraphClient }) {
                   ×
                 </button>
               </div>
-              {historyPin ? (
-                <p className="run-record-line">
-                  {historyPin.bibleVersionId == null
-                    ? 'Not canon-checked.'
-                    : `Bible ${historyBible?.label ?? ''} ${historyPin.bibleVersionId}`.trim()}
-                </p>
-              ) : null}
-              {historyPin?.exemplarSha256s?.map((sha256) => (
-                <p className="run-record-line run-record-muted" key={sha256}>
-                  style exemplar {sha256}
-                </p>
-              ))}
-              {historySheet.records.map((record) => (
-                <div className="run-record-entry" key={`${record.seq}-${record.kind}`}>
-                  {recordLines(record, historySheet.snapshot).map((line, index) => (
-                    <p
-                      className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
-                      key={`${record.seq}-${index}`}
-                    >
-                      {line.text}
-                    </p>
-                  ))}
-                  {record.kind !== 'pin'
-                    ? record.sha256s.map((sha256) => (
-                        <button
-                          type="button"
-                          className="run-record-artifact"
-                          key={sha256}
-                          onClick={() => void openSheetArtifact(sha256)}
-                        >
-                          {sha256}
-                        </button>
-                      ))
-                    : null}
-                </div>
-              ))}
+              <div className="run-log-body">
+                {historyPin ? (
+                  <p className="run-record-line">
+                    {historyPin.bibleVersionId == null
+                      ? 'Not canon-checked.'
+                      : `Bible ${historyBible?.label ?? ''} ${historyPin.bibleVersionId}`.trim()}
+                  </p>
+                ) : null}
+                {historyPin?.exemplarSha256s?.map((sha256) => (
+                  <p className="run-record-line run-record-muted" key={sha256}>
+                    style exemplar {sha256}
+                  </p>
+                ))}
+                {historySheet.records.map((record) =>
+                  record.kind === 'pin' || !recordMatchesFilter(record, logFilter) ? null : (
+                    <RunLogEntry
+                      key={`${record.seq}-${record.kind}`}
+                      record={record}
+                      snapshot={historySheet.snapshot}
+                      checklistOpen={openChecklistSeqs.has(record.seq)}
+                      onToggleChecklist={() =>
+                        setOpenChecklistSeqs((current) => {
+                          const next = new Set(current)
+                          if (next.has(record.seq)) next.delete(record.seq)
+                          else next.add(record.seq)
+                          return next
+                        })
+                      }
+                      onOpenArtifact={(sha256) => void openSheetArtifact(sha256)}
+                    />
+                  ),
+                )}
+              </div>
             </div>
           ) : null}
 
@@ -3097,8 +3298,8 @@ export function Canvas({ client }: { client: GraphClient }) {
           {selected && inspectorPane === 'node' ? (
             <div className="inspector-header">
               <span className="inspector-node-type">{selected.typeId}</span>
-              <span className="node-status" data-status={selectedStatus}>
-                {selectedStatus}
+              <span className="node-status" data-status={shownStatus(selectedRuns, acceptedCriticIds)}>
+                {shownStatus(selectedRuns, acceptedCriticIds)}
               </span>
               {(() => {
                 const latest = selectedRuns.at(-1)
@@ -3377,8 +3578,8 @@ export function Canvas({ client }: { client: GraphClient }) {
                 {selectedRuns.map((run) => (
                   <li className="execution-row" data-execution-id={run.executionId} key={run.executionId}>
                     <span className="execution-id">{run.executionId}</span>
-                    <span className="execution-status" data-status={run.status}>
-                      {run.status}
+                    <span className="execution-status" data-status={executionLabel(run, acceptedCriticIds)}>
+                      {executionLabel(run, acceptedCriticIds)}
                     </span>
                     {run.artifact ? (
                       <button
@@ -3389,6 +3590,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         {run.artifact.sha256}
                       </button>
                     ) : null}
+                    {run.status === 'failed' && run.delta ? <p className="execution-error">{run.delta}</p> : null}
                     {run.status === 'failed' ? (
                       <button
                         type="button"
@@ -3767,7 +3969,10 @@ export function Canvas({ client }: { client: GraphClient }) {
               {selectedWaitingApproval ? (
                 <div className="decision-cluster" role="group" aria-label="Waiting for approval">
                   {(() => {
-                    const accepted = acceptedKeys.has(`${gateDraft.targetExecutionId}:${gateDraft.sha256 ?? ''}`)
+                    const batch = [gateDraft, ...gateDraft.siblings]
+                    const accepted = batch.every(
+                      (item) => item.sha256 !== null && acceptedKeys.has(`${item.targetExecutionId}:${item.sha256}`),
+                    )
                     return (
                       <button
                         type="button"
@@ -3866,10 +4071,191 @@ function priorRunTitle(run: RunSummary): string {
   return `${run.id.slice(0, 8)} ${run.at}`
 }
 
+const RUN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+function readableRunTime(at: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(at)
+  if (!match) return at
+  const month = RUN_MONTHS[Number(match[2]) - 1]
+  if (!month) return at
+  return `${month} ${Number(match[3])}, ${match[4]}:${match[5]}`
+}
+
+function formatHostedCost(amount: string | undefined): string {
+  if (!amount || /^0(?:\.0+)?$/.test(amount)) return 'local'
+  return amount.startsWith('$') ? amount : `$${amount}`
+}
+
+function routeBadges(routes: string): { tier: string; mode: string }[] {
+  if (routes.trim() === '') return []
+  const badges: { tier: string; mode: string }[] = []
+  for (const part of routes.split(' · ')) {
+    const splitAt = part.indexOf(' ')
+    if (splitAt <= 0) continue
+    const tier = part.slice(0, splitAt)
+    const mode = part.slice(splitAt + 1).trim()
+    if (tier === '' || mode === '') continue
+    badges.push({ tier, mode })
+  }
+  return badges
+}
+
+function priorRunTone(status: ExecutionStatus | undefined): RunTone {
+  if (status === 'failed') return 'danger'
+  if (
+    status === 'needs decision' ||
+    status === 'waiting for approval' ||
+    status === 'retrying' ||
+    status === 'validating' ||
+    status === 'running' ||
+    status === 'queued'
+  ) {
+    return 'warning'
+  }
+  return 'primary'
+}
+
+function recordMatchesFilter(record: OpenRunRecord, filter: LogFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'decisions') return record.kind === 'gate-decision' || record.kind === 'checklist-result'
+  return Boolean(record.errorMessage)
+}
+
+function copyHash(value: string) {
+  try {
+    const clipboard = navigator.clipboard
+    if (!clipboard || typeof clipboard.writeText !== 'function') return
+    void Promise.resolve(clipboard.writeText(value)).catch(() => {})
+  } catch {
+    // Copy is optional. Opening the artifact still runs.
+  }
+}
+
+type EventBadge = 'MODEL' | 'CRITIC' | 'ACCEPT' | 'REJECT' | 'ERROR'
+
+function eventBadge(record: OpenRunRecord, nodeType: string | undefined): EventBadge | null {
+  if (record.errorMessage || (record.kind === 'node-finished' && record.errorMessage)) return 'ERROR'
+  if (record.kind === 'gate-decision') {
+    if (record.action === 'accept') return 'ACCEPT'
+    if (record.action === 'reject') return 'REJECT'
+    return null
+  }
+  if (record.kind === 'checklist-result') return 'CRITIC'
+  if (record.kind === 'model-call' || record.kind === 'cache-hit') {
+    return nodeType?.includes('critic') ? 'CRITIC' : 'MODEL'
+  }
+  return null
+}
+
+function checklistTone(rows: readonly ChecklistRow[]): RunTone {
+  if (rows.length === 0) return 'warning'
+  const met = rows.filter((row) => row.result === 'met').length
+  if (met === rows.length) return 'primary'
+  if (met === 0) return 'danger'
+  return 'warning'
+}
+
+function RunLogEntry({
+  record,
+  snapshot,
+  checklistOpen,
+  onToggleChecklist,
+  onOpenArtifact,
+}: {
+  record: OpenRunRecord
+  snapshot: unknown
+  checklistOpen: boolean
+  onToggleChecklist: () => void
+  onOpenArtifact: (sha256: string) => void
+}) {
+  const { typeByExecutionId, checklistTextById } = snapshotLookup(snapshot)
+  const nodeType = record.executionId ? typeByExecutionId.get(record.executionId) : undefined
+  const badge = eventBadge(record, nodeType)
+  const name = nodeType || (record.executionId ? record.executionId.slice(0, 8) : record.kind)
+  const rows = record.kind === 'checklist-result' ? (record.rows ?? []) : []
+  const met = rows.filter((row) => row.result === 'met').length
+  const tone = checklistTone(rows)
+  const cost =
+    record.kind === 'model-call' || record.kind === 'cache-hit' ? formatHostedCost(record.amount ?? '0') : ''
+  return (
+    <div className="run-record-entry run-log-event">
+      <div className="run-log-event-line">
+        {badge ? (
+          <span className={`run-log-badge is-${badge.toLowerCase()}`}>{badge}</span>
+        ) : (
+          <span className="run-log-badge is-plain">{record.kind}</span>
+        )}
+        <span className="run-log-name">{name}</span>
+        {record.kind !== 'pin'
+          ? record.sha256s.map((sha256) => (
+              <button
+                type="button"
+                className="run-record-artifact run-log-hash"
+                key={sha256}
+                title={sha256}
+                onClick={() => {
+                  copyHash(sha256)
+                  onOpenArtifact(sha256)
+                }}
+              >
+                {sha256.slice(0, 8)}
+              </button>
+            ))
+          : null}
+        {cost ? <span className="run-log-cost">{cost}</span> : null}
+      </div>
+      {rows.length > 0 ? (
+        <div className="run-log-check">
+          <button
+            type="button"
+            className={`run-log-check-summary is-${tone}`}
+            aria-expanded={checklistOpen}
+            onClick={onToggleChecklist}
+          >
+            {`${met}/${rows.length} met`}
+          </button>
+          {checklistOpen ? (
+            <ul className="run-log-check-list">
+              {rows.map((row) => {
+                const itemLabel = checklistTextById.get(row.itemId) || row.itemId
+                const unmet = row.result !== 'met'
+                return (
+                  <li key={row.itemId} className={unmet ? 'is-unmet' : 'is-met'}>
+                    <span className={unmet ? 'run-log-mark is-unmet' : 'run-log-mark is-met'}>
+                      {unmet ? 'unmet' : 'met'}
+                    </span>
+                    <span className="run-log-check-text">{itemLabel}</span>
+                    {row.reason ? <span className="run-log-check-reason">{row.reason}</span> : null}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      {record.errorMessage ? <p className="run-log-error">{record.errorMessage}</p> : null}
+      <div className="u-clip">
+        {recordLines(record, snapshot).map((line, index) => (
+          <p
+            className={line.muted ? 'run-record-line run-record-muted' : 'run-record-line'}
+            key={`${record.seq}-${index}`}
+          >
+            {line.text}
+          </p>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function nodeRunsFromOpenRun(result: OpenRunResult): Record<string, NodeRun> {
   const deltaByExecution = new Map<string, string | null>()
   for (const record of result.records) {
-    if (record.kind === 'checklist-result' && record.executionId) {
+    if (!record.executionId) continue
+    if (record.kind === 'node-finished') {
+      deltaByExecution.set(record.executionId, record.errorMessage ?? null)
+    }
+    if (record.kind === 'checklist-result') {
       const missed = record.rows?.find((row) => row.result === 'missed')
       deltaByExecution.set(record.executionId, missed?.reason ?? null)
     }
@@ -3978,6 +4364,12 @@ function recordLines(record: OpenRunRecord, snapshot?: unknown): { text: string;
   }
   if (record.kind === 'gate-decision') {
     return [{ text: `gate-decision · ${record.action ?? ''}`.trim(), muted: true }]
+  }
+  if (record.kind === 'node-finished' && record.errorMessage) {
+    return [
+      { text: label ? `${record.kind} · ${label}` : record.kind, muted: true },
+      { text: record.errorMessage, muted: false },
+    ]
   }
   return [{ text: label ? `${record.kind} · ${label}` : record.kind, muted: true }]
 }
@@ -4161,6 +4553,19 @@ function isImageOutputNode(types: readonly NodeTypeEntry[], typeId: string): boo
   )
 }
 
+function shownStatus(runs: readonly NodeRun[], acceptedCriticIds: ReadonlySet<string>): string {
+  const status = aggregateExecutionStatus(runs.map((execution) => execution.status))
+  if (status !== 'waiting for approval') return status
+  const waiting = runs.filter((run) => run.status === 'waiting for approval')
+  if (waiting.length > 0 && waiting.every((run) => acceptedCriticIds.has(run.executionId))) return 'accepted'
+  return status
+}
+
+function executionLabel(run: NodeRun, acceptedCriticIds: ReadonlySet<string>): string {
+  if (run.status === 'waiting for approval' && acceptedCriticIds.has(run.executionId)) return 'accepted'
+  return run.status
+}
+
 function runsFor(nodeRuns: Record<string, NodeRun>, graphNodeId: string): NodeRun[] {
   const runs: NodeRun[] = []
   for (const run of Object.values(nodeRuns)) {
@@ -4177,6 +4582,7 @@ function cardNode(
   onSourceClick: CardData['onSourceClick'],
   onTargetClick: CardData['onTargetClick'],
   onOpenArtifact: CardData['onOpenArtifact'],
+  acceptedCriticIds: ReadonlySet<string>,
 ): CardNode {
   const latest = runs.at(-1)
   const status = aggregateExecutionStatus(runs.map((execution) => execution.status))
@@ -4202,6 +4608,7 @@ function cardNode(
       })),
       aim: types.find((entry) => entry.typeId === node.typeId)?.targetMediaType != null,
       status,
+      statusLabel: shownStatus(runs, acceptedCriticIds),
       delta: runs.find((execution) => execution.status === status && execution.delta)?.delta ?? null,
       tokenIn: latest?.tokenIn ?? null,
       tokenOut: latest?.tokenOut ?? null,
@@ -4222,6 +4629,7 @@ function sameCardData(a: CardData, b: CardData): boolean {
     a.emotions.length !== b.emotions.length ||
     !a.emotions.every((item, index) => item === b.emotions[index]) ||
     a.status !== b.status ||
+    a.statusLabel !== b.statusLabel ||
     a.delta !== b.delta ||
     a.tokenIn !== b.tokenIn ||
     a.tokenOut !== b.tokenOut ||

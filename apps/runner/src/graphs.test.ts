@@ -5204,18 +5204,20 @@ test('a split clone judges only its child, vision uses the vision tier, and retr
     await waitUntil(() => vision.runs.settled(runId))
     assert.equal(visionCalls.length, 1)
     assert.equal(visionCalls[0]?.url, 'http://127.0.0.1:11434/v1/chat/completions')
-    const content = visionCalls[0]?.content
+    const content = visionCalls[0]?.content as { type?: string; text?: string; image_url?: { url: string } }[]
     assert.ok(Array.isArray(content))
-    assert.equal(content.length, 2)
+    const images = content.filter((part) => typeof part.image_url?.url === 'string')
+    const prompt = content.find((part) => part.type === 'text')
+    assert.equal(images.length, 2)
+    assert.ok(prompt?.text)
+    assert.equal(prompt.text.includes(runItem), true)
+    assert.equal(prompt.text.includes('voice'), true)
     const targetHash = vision.runs
       .records(runId)
       .find((entry) => entry.kind === 'node-finished' && entry.sha256s.length === 1)?.sha256s[0]
     assert.ok(targetHash)
     const targetBytes = Buffer.from(await (await vision.app.request(`/blobs/${targetHash}`)).arrayBuffer())
-    const decoded = content.map((part) => {
-      const url = part.image_url?.url ?? ''
-      return Buffer.from(url.slice('data:image/png;base64,'.length), 'base64')
-    })
+    const decoded = images.map((part) => Buffer.from((part.image_url?.url ?? '').slice('data:image/png;base64,'.length), 'base64'))
     assert.deepEqual(decoded[0], targetBytes)
     assert.deepEqual(decoded[1], pngBytes('shot'))
     const call = vision.runs.records(runId).find((entry) => entry.kind === 'model-call')
@@ -5252,6 +5254,78 @@ test('a split clone judges only its child, vision uses the vision tier, and retr
     assert.deepEqual(retry.runs.records(runId).filter((entry) => entry.executionId === critic.id), before)
   } finally {
     retry.close()
+  }
+})
+
+test('core.critic-vision sends the checklist prompt and parses fenced JSON', async () => {
+  const calls: { type?: string; text?: string; image_url?: { url: string } }[][] = []
+  const fixture = runFixture(async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as {
+      messages: { content: { type?: string; text?: string; image_url?: { url: string } }[] }[]
+    }
+    const content = body.messages[0]?.content ?? []
+    calls.push(content)
+    const rows = [
+      { itemId: runItem, result: 'met', reason: null },
+      { itemId: runNodeC, result: 'met', reason: null },
+    ]
+    return chatResponse(`<think>\nlooking at the portrait\n</think>\n\`\`\`json\n${JSON.stringify(rows)}\n\`\`\``)
+  }, (registry) => {
+    registry.register({
+      typeId: 'fixture.image',
+      configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+      ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+      targetMediaType: null,
+    })
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'vision',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          model: 'vision-model',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: runNodeA, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+          criticNode(runNodeA, 0, 'core.critic-vision'),
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    assert.equal(calls.length, 1)
+    const content = calls[0] ?? []
+    const image = content.find((part) => part.type === 'image_url')
+    const prompt = content.find((part) => part.type === 'text')
+    assert.equal(image?.image_url?.url.startsWith('data:image/png;base64,'), true)
+    assert.ok(prompt?.text)
+    assert.equal(prompt.text.includes('Evaluate the candidate output against every checklist item below.'), true)
+    assert.equal(prompt.text.includes(`${runItem}: voice`), true)
+    assert.equal(prompt.text.includes(`${runNodeC}: tone`), true)
+    assert.equal(prompt.text.includes('Respond with a JSON array only'), true)
+    const results = fixture.runs.records(runId).filter((entry) => entry.kind === 'checklist-result')
+    assert.equal(results.length, 1)
+    assert.deepEqual(results[0]?.rows, [
+      { itemId: runItem, result: 'met', reason: null },
+      { itemId: runNodeC, result: 'met', reason: null },
+    ])
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'waiting for approval')
+    assert.equal(
+      fixture.runs.records(runId).some((entry) => JSON.stringify(entry).includes('not valid checklist JSON')),
+      false,
+    )
+  } finally {
+    fixture.close()
   }
 })
 
@@ -7708,6 +7782,106 @@ test('DELETE /runs/:runId and DELETE /graphs/:id remove runs and graphs', async 
 
     const missingGraph = await fixture.app.request(deleteGraphPath(saved.id), { method: graphCommands.deleteGraph.method })
     assert.equal(missingGraph.status, 404)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('OpenRouter image 404 is stored once and does not spend the critic bound', async () => {
+  const seen: { url: string; body: { model: string; prompt: string; response_format: string; output_format: string } }[] = []
+  const fixture = runFixture(async (input, init) => {
+    seen.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body)) as {
+        model: string
+        prompt: string
+        response_format: string
+        output_format: string
+      },
+    })
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: 'No endpoints found that support the requested output modalities: image, text',
+          code: 404,
+        },
+      }),
+      { status: 404, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'openrouter',
+          target: 'black-forest-labs/flux.2-klein-4b',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (await postCommand(fixture.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-image' })).status,
+      200,
+    )
+    const portraitId = '00000000-0000-4000-8000-0000000001b1'
+    const criticId = '00000000-0000-4000-8000-0000000001b2'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Boris', emotions: ['calm'] },
+          },
+          {
+            id: criticId,
+            typeId: 'core.critic-vision',
+            position: { x: 40, y: 0 },
+            config: {
+              checklist: [{ itemId: 'face', text: 'one face' }],
+              targetNodeId: portraitId,
+              bound: 2,
+            },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    const portrait = opened.executions.find((item) => item.id === `${portraitId}.0`)
+    const critic = opened.executions.find((item) => item.id === `${criticId}.0`)
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0]?.url, 'https://openrouter.ai/api/v1/images')
+    assert.equal(seen[0]?.body.model, 'black-forest-labs/flux.2-klein-4b')
+    assert.equal(seen[0]?.body.prompt, 'Boris\n\ncalm')
+    assert.equal(seen[0]?.body.response_format, 'b64_json')
+    assert.equal(seen[0]?.body.output_format, 'png')
+    assert.equal(portrait?.status, 'failed')
+    assert.equal(critic?.status, 'idle')
+    const finished = opened.records.find(
+      (record) => record.kind === 'node-finished' && record.executionId === `${portraitId}.0`,
+    )
+    assert.equal(
+      finished?.errorMessage,
+      '404: No endpoints found that support the requested output modalities: image, text',
+    )
+    assert.equal(opened.records.filter((record) => record.kind === 'model-call').length, 0)
+    assert.equal(
+      fixture.runs.events(started.runId).find((event) => event.executionId === `${portraitId}.0` && event.status === 'failed')
+        ?.delta,
+      finished?.errorMessage,
+    )
   } finally {
     fixture.close()
   }

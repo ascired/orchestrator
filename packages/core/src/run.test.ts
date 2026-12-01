@@ -569,7 +569,23 @@ test('image tier routes local and openrouter calls, enforces credential/unset, a
     exemplarSha256s: [pngExemplar],
     parts: [{ text: 'Draw a shield' }],
   })
-  assert.equal(calls[1]?.url, 'https://openrouter.ai/api/v1/chat/completions')
+  assert.equal(calls[1]?.url, 'https://openrouter.ai/api/v1/images')
+  const hostedBody = JSON.parse(String(calls[1]?.init?.body)) as {
+    model: string
+    prompt: string
+    response_format: string
+    output_format: string
+    messages?: unknown
+    modalities?: unknown
+    input_references?: unknown
+  }
+  assert.equal(hostedBody.model, 'img/model')
+  assert.equal(hostedBody.prompt, 'Draw a shield')
+  assert.equal(hostedBody.response_format, 'b64_json')
+  assert.equal(hostedBody.output_format, 'png')
+  assert.equal(hostedBody.messages, undefined)
+  assert.equal(hostedBody.modalities, undefined)
+  assert.equal(hostedBody.input_references, undefined)
   assert.equal((calls[1]?.init?.headers as Record<string, string>).Authorization, 'Bearer sk-img')
   assert.equal(hostedResult.mode, 'openrouter')
   assert.equal(hostedResult.amount, '0.04')
@@ -671,6 +687,57 @@ test('image tier routes local and openrouter calls, enforces credential/unset, a
         parts: [{ text: 'Draw text' }],
       }),
     (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+
+  const rejected = makeClient({
+    imageRoute: { mode: 'openrouter', model: 'black-forest-labs/flux.2-klein-4b' },
+    credential: 'sk-img',
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return new Response(
+        JSON.stringify({
+          error: { message: 'No endpoints found that support the requested output modalities: image, text', code: 404 },
+        }),
+        { status: 404 },
+      )
+    },
+  })
+  await assert.rejects(
+    () =>
+      rejected.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw Boris' }, { sha256: pngExemplar }],
+      }),
+    (error: unknown) =>
+      error instanceof GatewayError &&
+      error.code === 'provider-rejected' &&
+      error.message === '404: No endpoints found that support the requested output modalities: image, text',
+  )
+  const rejectedBody = JSON.parse(String(calls.at(-1)?.init?.body)) as {
+    prompt: string
+    input_references: { image_url: { url: string } }[]
+  }
+  assert.equal(calls.at(-1)?.url, 'https://openrouter.ai/api/v1/images')
+  assert.equal(rejectedBody.prompt, 'Draw Boris')
+  assert.equal(rejectedBody.input_references.length, 1)
+  assert.equal(rejectedBody.input_references[0]?.image_url.url.startsWith('data:image/png;base64,'), true)
+
+  const unavailable = makeClient({
+    imageRoute: { mode: 'openrouter', model: 'img/model' },
+    credential: 'sk-img',
+    fetch: async () => new Response(JSON.stringify({ error: { message: 'overloaded' } }), { status: 503 }),
+  })
+  await assert.rejects(
+    () =>
+      unavailable.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [pngExemplar],
+        parts: [{ text: 'Draw again' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result' && error.message === '503: overloaded',
   )
   assert.equal(writes.length, 3)
 })

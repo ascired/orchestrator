@@ -1286,7 +1286,7 @@ function launchTextRun(input: {
       emit(execution, 'completed', null, ref, null, null)
       control.complete(execution.id)
     } else {
-      emit(execution, 'failed', null, null, null, null)
+      emit(execution, 'failed', delta, null, null, null)
       control.markFailed(execution.id)
     }
     holding.delete(execution.id)
@@ -1439,7 +1439,7 @@ function launchTextRun(input: {
           }
           return { ref: published, tokenIn, tokenOut }
         } catch (error) {
-          if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure()
+          if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure(error.message)
           throw error
         }
       }
@@ -1593,7 +1593,7 @@ function launchTextRun(input: {
         }
         return { ref: published, tokenIn, tokenOut }
       } catch (error) {
-        if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure()
+        if (error instanceof GatewayError && error.code === 'bad-result') throw new CountedFailure(error.message)
         throw error
       }
     },
@@ -1663,10 +1663,10 @@ function launchTextRun(input: {
       }
       if (!skipCritic.has(nodeId) && criticFor(execution)) holding.add(nodeId)
     },
-    onFailed(nodeId) {
+    onFailed(nodeId, error) {
       const execution = executionById.get(nodeId)
       if (!execution) return
-      recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId)
+      recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId, providerNote(error))
     },
     async afterPermit(nodeId, outcome, error, control) {
       const execution = executionById.get(nodeId)
@@ -1674,23 +1674,25 @@ function launchTextRun(input: {
       if (error && !(error instanceof CountedFailure)) return
       if (skipCritic.has(nodeId)) {
         if (error instanceof CountedFailure) {
-          recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId)
+          recordFailure(input.runs, input.runId, execution.id, execution.graphNodeId, providerNote(error))
           control.markFailed(nodeId)
         }
         return
       }
       const critic = criticFor(execution)
       if (error instanceof CountedFailure) {
+        const note = providerNote(error)
         if (!latestRef.has(execution.id)) {
           input.runs.append(input.runId, {
             kind: 'node-finished',
             at: new Date().toISOString(),
             executionId: execution.id,
             sha256s: [],
+            ...(note ? { errorMessage: note } : {}),
           })
         }
         if (!critic) {
-          emit(execution, 'failed', null, null, null, null)
+          emit(execution, 'failed', note ?? null, null, null, null)
           control.markFailed(nodeId)
           return
         }
@@ -1698,7 +1700,7 @@ function launchTextRun(input: {
           retryTarget(execution, critic, [], null, null, null, control)
           return
         }
-        stopForDecision(execution, critic, null, null, null, control)
+        stopForDecision(execution, critic, note ?? null, null, null, control)
         return
       }
       if (!outcome || !critic) return
@@ -1958,7 +1960,7 @@ async function judgeTarget(options: {
     parts: [
       { sha256: outcome.ref.sha256 },
       ...exemplars.map((sha256) => ({ sha256 })),
-      ...(tier === 'text' && checklist.length > 0 ? [{ text: criticPrompt(checklist) }] : []),
+      ...(checklist.length > 0 ? [{ text: criticPrompt(checklist) }] : []),
     ],
   }
   let result: Awaited<ReturnType<ReturnType<typeof createGateway>['call']>>
@@ -1969,7 +1971,7 @@ async function judgeTarget(options: {
       countedCritic(options)
       return
     }
-    recordFailure(input.runs, input.runId, critic.id, critic.graphNodeId)
+    recordFailure(input.runs, input.runId, critic.id, critic.graphNodeId, providerNote(error))
     return
   }
   input.runs.append(input.runId, {
@@ -2058,15 +2060,30 @@ function countedCritic(
   options.holding.delete(execution.id)
 }
 
-function recordFailure(runs: RunStore, runId: string, executionId: string, graphNodeId: string) {
+function providerNote(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined
+  const message = error.message.trim()
+  if (!/^\d{3}: /.test(message)) return undefined
+  return message.length <= 300 ? message : message.slice(0, 300)
+}
+
+function recordFailure(
+  runs: RunStore,
+  runId: string,
+  executionId: string,
+  graphNodeId: string,
+  errorMessage?: string,
+) {
+  const note = errorMessage && errorMessage.trim() !== '' ? errorMessage.trim().slice(0, 300) : undefined
   runs.setStatus(runId, executionId, 'failed')
   runs.append(runId, {
     kind: 'node-finished',
     at: new Date().toISOString(),
     executionId,
     sha256s: [],
+    ...(note ? { errorMessage: note } : {}),
   })
-  runs.pushEvent(runId, statusEvent(runId, executionId, graphNodeId, 'failed', null, null, null, null))
+  runs.pushEvent(runId, statusEvent(runId, executionId, graphNodeId, 'failed', note ?? null, null, null, null))
 }
 
 function readStatuses(runs: RunStore, runId: string): Map<string, ExecutionStatus> {

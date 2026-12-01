@@ -35,6 +35,7 @@ export type RecordEntry = {
   currency?: string | null
   tokenIn?: number | null
   tokenOut?: number | null
+  errorMessage?: string
 }
 
 export type NewRecord = Omit<RecordEntry, 'seq'>
@@ -253,6 +254,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       if ('currency' in body) entry.currency = (body.currency as string | null) ?? null
       if ('tokenIn' in body) entry.tokenIn = integerOrNull(body.tokenIn)
       if ('tokenOut' in body) entry.tokenOut = integerOrNull(body.tokenOut)
+      if (typeof body.errorMessage === 'string' && body.errorMessage !== '') entry.errorMessage = body.errorMessage
       return entry
     })
   }
@@ -276,6 +278,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       if (entry.currency !== undefined) body.currency = entry.currency
       if (entry.tokenIn !== undefined) body.tokenIn = entry.tokenIn
       if (entry.tokenOut !== undefined) body.tokenOut = entry.tokenOut
+      if (entry.errorMessage !== undefined) body.errorMessage = entry.errorMessage
       insertRecord.run(runId, seq, entry.kind, entry.at, entry.executionId, JSON.stringify(body))
       return { ...entry, seq }
     },

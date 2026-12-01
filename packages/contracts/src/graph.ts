@@ -506,6 +506,7 @@ export const openRunRecordSchema = z
     currency: z.string().nullable().optional(),
     tokenIn: z.number().int().nullable().optional(),
     tokenOut: z.number().int().nullable().optional(),
+    errorMessage: z.string().min(1).max(300).optional(),
   })
   .strict()
 

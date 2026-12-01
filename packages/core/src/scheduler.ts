@@ -28,7 +28,7 @@ export async function runTextNodes(options: {
   onRunning: (nodeId: string) => void
   onRetrying?: (nodeId: string) => void
   onCompleted: (nodeId: string, outcome: TextOutcome) => void
-  onFailed: (nodeId: string) => void
+  onFailed: (nodeId: string, error: unknown) => void
   isRetry?: (nodeId: string) => boolean
   holdsDownstream?: (nodeId: string) => boolean
   afterPermit?: (
@@ -121,7 +121,7 @@ export async function runTextNodes(options: {
       error = caught
       if (!(caught instanceof CountedFailure) || !options.afterPermit) {
         status.set(nodeId, 'failed')
-        options.onFailed(nodeId)
+        options.onFailed(nodeId, caught)
       }
     } finally {
       if (permit) permits += 1

@@ -1,10 +1,22 @@
 import type { GatewayRequest } from '@orchestrator/contracts'
 
 export class GatewayError extends Error {
-  readonly code: 'context-mismatch' | 'credential-missing' | 'route-unset' | 'blob-missing' | 'bad-result'
+  readonly code:
+    | 'context-mismatch'
+    | 'credential-missing'
+    | 'route-unset'
+    | 'blob-missing'
+    | 'bad-result'
+    | 'provider-rejected'
 
   constructor(
-    code: 'context-mismatch' | 'credential-missing' | 'route-unset' | 'blob-missing' | 'bad-result',
+    code:
+      | 'context-mismatch'
+      | 'credential-missing'
+      | 'route-unset'
+      | 'blob-missing'
+      | 'bad-result'
+      | 'provider-rejected',
     message: string,
   ) {
     super(message)
@@ -33,11 +45,13 @@ export type Gateway = {
   call(request: GatewayRequest): Promise<GatewaySuccess>
 }
 
-const openRouterUrl = 'https://openrouter.ai/api/v1/chat/completions'
+const openRouterChatUrl = 'https://openrouter.ai/api/v1/chat/completions'
+const openRouterImagesUrl = 'https://openrouter.ai/api/v1/images'
+const providerMessageLimit = 300
 
 export class CountedFailure extends Error {
-  constructor() {
-    super('The model call failed.')
+  constructor(message = 'The model call failed.') {
+    super(message)
     this.name = 'CountedFailure'
   }
 }
@@ -79,17 +93,23 @@ export function createGateway(options: {
       if (route.mode === 'openrouter' && (options.credential === null || options.credential === '')) {
         throw new GatewayError('credential-missing', 'OpenRouter credential is missing.')
       }
+      const hostedImage = request.tier === 'image' && route.mode === 'openrouter'
       const message =
         request.tier === 'vision'
           ? visionContent(request.parts, options.readBlob)
           : request.tier === 'image'
             ? imageContent(request.parts, options.readBlob)
             : request.parts.map((part) => partText(part, options.readBlob)).join('\n\n')
-      const payload =
-        request.tier === 'image'
+      const payload = hostedImage
+        ? openRouterImagePayload(route.model, message as ImageContent)
+        : request.tier === 'image'
           ? { model: route.model, messages: [{ role: 'user', content: message }], modalities: ['image', 'text'] }
           : { model: route.model, messages: [{ role: 'user', content: message }] }
-      const url = route.mode === 'local' ? localChatUrl(route.baseUrl) : openRouterUrl
+      const url = hostedImage
+        ? openRouterImagesUrl
+        : route.mode === 'local'
+          ? localChatUrl(route.baseUrl)
+          : openRouterChatUrl
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (route.mode === 'openrouter') headers.Authorization = `Bearer ${options.credential}`
       let response: Response
@@ -98,13 +118,22 @@ export function createGateway(options: {
       } catch {
         throw new GatewayError('bad-result', 'The model call failed.')
       }
-      let body: unknown
+      let raw = ''
       try {
-        body = await response.json()
+        raw = await response.text()
       } catch {
         throw new GatewayError('bad-result', 'The model call failed.')
       }
-      if (!response.ok) throw new GatewayError('bad-result', 'The model call failed.')
+      let body: unknown = raw
+      if (raw !== '') {
+        try {
+          body = JSON.parse(raw) as unknown
+        } catch {
+          body = raw
+        }
+      }
+      if (!response.ok) throw httpFailure(response.status, body)
+      if (typeof body === 'string') throw new GatewayError('bad-result', 'The model call failed.')
       const usage = usageOf(body)
       if (request.tier === 'image') {
         const ref = extractImageRef(body)
@@ -138,6 +167,54 @@ export function createGateway(options: {
       }
     },
   }
+}
+
+type ImageContent = ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[]
+
+function openRouterImagePayload(model: string, content: ImageContent): Record<string, unknown> {
+  const texts: string[] = []
+  const references: { type: 'image_url'; image_url: { url: string } }[] = []
+  for (const part of content) {
+    if (part.type === 'text') texts.push(part.text)
+    else references.push(part)
+  }
+  const payload: Record<string, unknown> = {
+    model,
+    prompt: texts.join('\n\n'),
+    response_format: 'b64_json',
+    output_format: 'png',
+  }
+  if (references.length > 0) payload.input_references = references
+  return payload
+}
+
+function httpFailure(status: number, body: unknown): GatewayError {
+  const message = clip(`${status}: ${providerDetail(body)}`, providerMessageLimit)
+  const client = status === 400 || status === 401 || status === 403 || status === 404
+  return new GatewayError(client ? 'provider-rejected' : 'bad-result', message)
+}
+
+function providerDetail(body: unknown): string {
+  if (typeof body === 'string') {
+    const trimmed = body.trim()
+    return trimmed === '' ? 'The model call failed.' : trimmed
+  }
+  if (isRecord(body)) {
+    if (isRecord(body.error) && typeof body.error.message === 'string' && body.error.message.trim() !== '') {
+      return body.error.message.trim()
+    }
+    if (typeof body.message === 'string' && body.message.trim() !== '') return body.message.trim()
+  }
+  try {
+    const encoded = JSON.stringify(body)
+    return encoded === undefined || encoded === '' ? 'The model call failed.' : encoded
+  } catch {
+    return 'The model call failed.'
+  }
+}
+
+function clip(value: string, limit: number): string {
+  return value.length <= limit ? value : value.slice(0, limit)
 }
 
 function visionContent(

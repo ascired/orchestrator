@@ -982,6 +982,7 @@ test('a label change keeps the measured box and the drag position', () => {
     ports: [],
     aim: false,
     status: 'idle' as const,
+    statusLabel: 'idle',
     delta: null,
     tokenIn: null,
     tokenOut: null,
@@ -1005,7 +1006,7 @@ test('a label change keeps the measured box and the drag position', () => {
     dragging: false,
     selected: false,
     measured: undefined,
-    data: { ...data, status: 'running' as const },
+    data: { ...data, status: 'running' as const, statusLabel: 'running' },
   }
   const [merged] = mergeFlowNodes([existing], [incoming], false)
   assert.ok(merged)
@@ -1701,7 +1702,7 @@ test('the bible control sets its box and type', () => {
   assert.match(css, /\.bible-version\s*\{[^}]*color:\s*#1B1E23/s)
   assert.match(css, /\.exemplar-remove\s*\{[^}]*padding:\s*4px 12px/s)
   assert.match(css, /\.exemplar-remove\s*\{[^}]*border-radius:\s*2px/s)
-  assert.match(css, /\.inspector\s*\{[^}]*width:\s*360px/s)
+  assert.match(css, /\.inspector\s*\{[^}]*width:\s*400px/s)
 })
 
 test('versions are withheld while they are loading, then None comes first', async () => {
@@ -1911,6 +1912,89 @@ test('save omits the pin and the exemplar list, and the pin stays', async () => 
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-node-count'), '1')
   assert.equal(bibleSelect().value, bibleId)
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), textSha)
+  localStorage.removeItem(`graph-bible:${savedId}`)
+  await view.cleanup()
+})
+
+test('opening a graph through Graphs pulls its pinned world bible into the selector', async () => {
+  const graphId = '00000000-0000-4000-8000-0000000000ab'
+  const runNewer = '00000000-0000-4000-8000-0000000000c1'
+  const runOlder = '00000000-0000-4000-8000-0000000000c2'
+  localStorage.removeItem(`graph-bible:${graphId}`)
+  const opened: string[] = []
+  const view = await render({
+    async save() {
+      throw new Error('save should not run')
+    },
+    async list() {
+      return [{ id: graphId, name: 'Portraits' }]
+    },
+    async open() {
+      return { schemaVersion: 1, id: graphId, name: 'Portraits', nodes: [], edges: [] }
+    },
+    async listBibleVersions() {
+      return [{ id: bibleId, label: 'AD ASTRA HOLDINGS', sha256: textSha }]
+    },
+    async readBlob() {
+      return new TextEncoder().encode('TONE OF VOICE: Cold.')
+    },
+    async listRuns() {
+      return [
+        { id: runNewer, at: '2026-12-01T15:02:11.545Z', routes: 'text local', hostedCost: '0' },
+        { id: runOlder, at: '2026-12-01T14:40:04.137Z', routes: 'text local', hostedCost: '0' },
+      ]
+    },
+    async openRun(runId) {
+      opened.push(runId)
+      return {
+        snapshot: {},
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'pin',
+            at: '2026-12-01T15:02:11.545Z',
+            executionId: null,
+            sha256s: [],
+            bibleVersionId: runId === runOlder ? bibleId : null,
+            exemplarSha256s: [],
+          },
+        ],
+      }
+    },
+  })
+  assert.equal(bibleSelect().value, '')
+  await act(async () => {
+    button('Graphs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(bibleSelect().value, bibleId)
+  const versionText = document.querySelector('.bible-text')
+  const label = document.querySelector('.bible-label-field')
+  assert.ok(versionText instanceof HTMLTextAreaElement)
+  assert.ok(label instanceof HTMLInputElement)
+  assert.equal(label.value, 'AD ASTRA HOLDINGS')
+  assert.equal(versionText.value, 'TONE OF VOICE: Cold.')
+  assert.deepEqual(opened, [runNewer, runOlder])
+
+  await act(async () => {
+    setControlValue(bibleSelect(), '')
+  })
+  opened.length = 0
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-graph-row]')?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.equal(bibleSelect().value, '')
+  const cleared = document.querySelector('.bible-text')
+  assert.ok(cleared instanceof HTMLTextAreaElement)
+  assert.equal(cleared.value, '')
+  assert.deepEqual(opened, [])
+  localStorage.removeItem(`graph-bible:${graphId}`)
   await view.cleanup()
 })
 
@@ -3496,6 +3580,104 @@ test('Run this Node again submits only the failed row and keeps the guard until 
   await view.cleanup()
 })
 
+test('a failed provider error shows on the card and in the inspector', async () => {
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const message = '404: No endpoints found that support the requested output modalities: image, text'
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+  })
+  await place('game.text')
+  await act(async () => {
+    button('Save').click()
+  })
+  const parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Start').click()
+  })
+  const failedId = `${parentId}.0`
+  await act(async () => {
+    onStatus?.(statusEvent(parentId, 'failed', { runId, executionId: failedId, delta: message }))
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-delta')?.textContent, message)
+  assert.equal(document.querySelector('.execution-error')?.textContent, message)
+  await view.cleanup()
+})
+
+test('reopening a run shows a provider error only from the latest failed finish', async () => {
+  const message = '404: No endpoints found that support the requested output modalities: image, text'
+  const at = '2026-12-01T13:21:11.000Z'
+  const priorId = '00000000-0000-4000-8000-0000000001c1'
+  let parentId = ''
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async listRuns() {
+      return [{ id: priorId, at, routes: 'image openrouter', hostedCost: '0' }]
+    },
+    async openRun() {
+      const executionId = `${parentId}.0`
+      return {
+        snapshot: {},
+        graphNodeStatuses: { [parentId]: 'completed' },
+        executions: [{ id: executionId, graphNodeId: parentId, status: 'completed' as const }],
+        records: [
+          {
+            seq: 1,
+            kind: 'node-finished' as const,
+            at,
+            executionId,
+            sha256s: [],
+            errorMessage: message,
+          },
+          {
+            seq: 2,
+            kind: 'node-finished' as const,
+            at,
+            executionId,
+            sha256s: ['ab'.repeat(32)],
+          },
+        ],
+      }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+  })
+  await place('game.text')
+  parentId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-prior-run-row]')?.click()
+  })
+  assert.equal(graphNodes()[0]?.querySelector('.node-status')?.textContent, 'completed')
+  assert.equal(graphNodes()[0]?.querySelector('.node-delta'), null)
+  await view.cleanup()
+})
+
 test('Enter on Run this Node again submits that execution and a refusal can be tried again', async () => {
   const runId = '00000000-0000-4000-8000-0000000000f1'
   let refuse = true
@@ -3559,7 +3741,7 @@ test('a critic gate lists the rows, announces the miss, and keeps focus', async 
   assert.match(css, /\.node-status\[data-status="retrying"\][\s\S]*?background:\s*#FFFFFF/)
   assert.match(css, /\.node-status\[data-status="waiting for approval"\][\s\S]*?color:\s*#8A4B08/)
   assert.match(css, /\.node-status\[data-status="needs decision"\][\s\S]*?background:\s*#FFFFFF/)
-  assert.match(css, /\.inspector\[data-gate-wide="yes"\]\s*\{[^}]*width:\s*50%/)
+  assert.equal(css.includes('.inspector[data-gate-wide="yes"]'), false)
   const gateRule = css.match(/\.node-status\[data-status="validating"\][\s\S]*?\}/)?.[0] ?? ''
   assert.equal(gateRule.includes('var(--accent)'), false)
   assert.equal(css.includes('checklist passed'), false)
@@ -5998,7 +6180,8 @@ test('grouped portrait gate sheet renders all children of one parent in index or
   assert.deepEqual(raises, [{ executionId: `${criticA}.1`, bound: 1 }])
 
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
-  assert.match(css, /\.main:has\(>\s*\.inspector\[data-gate-wide="yes"\]\)\s*\{[^}]*50%/s)
+  assert.equal(css.includes('grid-template-columns: 320px minmax(0, 1fr) 50%'), false)
+  assert.match(css, /\.main\s*\{[^}]*grid-template-columns:\s*320px minmax\(0,\s*1fr\) 400px/s)
   assert.match(css, /\.portrait-gate-sheet\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
   assert.match(css, /\.portrait-gate-child\s*\{[^}]*background:\s*var\(--raised\)[^}]*border:\s*1px solid var\(--line\)[^}]*border-radius:\s*4px[^}]*box-shadow:\s*none/s)
 
@@ -6580,6 +6763,118 @@ test('View critic output opens raw critic blob in live run and Accept shows Acce
   assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.textContent, 'Accepted ✓')
   assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.disabled, true)
   assert.equal(document.body.textContent?.includes('Accepted. Ready to export.'), true)
+  await view.cleanup()
+})
+
+test('Accept on a split critic accepts every waiting child', async () => {
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const runId = '00000000-0000-4000-8000-0000000000f1'
+  const pixel = '00000000-0000-4000-8000-0000000000b1'
+  const calm = 'a'.repeat(64)
+  const angry = 'b'.repeat(64)
+  const decisions: { executionId: string; sha256: string; action: string }[] = []
+  let placedId = ''
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [gameTextType, criticType]
+    },
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun() {
+      return { runId }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async decide(_runId, input) {
+      decisions.push(input)
+      return { runId, executionId: input.executionId }
+    },
+    async openRun() {
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              {
+                id: `${pixel}.0`,
+                graphNodeId: pixel,
+                typeId: 'game.text',
+                config: { kind: 'lore', instruction: 'calm' },
+                meta: { emotion: 'calm' },
+              },
+              {
+                id: `${pixel}.1`,
+                graphNodeId: pixel,
+                typeId: 'game.text',
+                config: { kind: 'lore', instruction: 'angry' },
+                meta: { emotion: 'angry' },
+              },
+              {
+                id: `${placedId}.0`,
+                graphNodeId: placedId,
+                typeId: 'core.critic-text',
+                config: { checklist: [{ itemId: 'item-1', text: 'Tone' }], bound: 0, targetNodeId: `${pixel}.0` },
+                meta: {},
+              },
+              {
+                id: `${placedId}.1`,
+                graphNodeId: placedId,
+                typeId: 'core.critic-text',
+                config: { checklist: [{ itemId: 'item-1', text: 'Tone' }], bound: 0, targetNodeId: `${pixel}.1` },
+                meta: {},
+              },
+            ],
+            edges: [],
+          },
+        },
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          { seq: 1, kind: 'node-finished', at: '2026-11-30T00:00:00.000Z', executionId: `${pixel}.0`, sha256s: [calm] },
+          { seq: 2, kind: 'node-finished', at: '2026-11-30T00:00:01.000Z', executionId: `${pixel}.1`, sha256s: [angry] },
+        ],
+      }
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Save').click()
+  })
+  placedId = graphNodes()[0]?.getAttribute('data-id') ?? ''
+  assert.notEqual(placedId, '')
+  await act(async () => {
+    button('Start').click()
+  })
+  await act(async () => {
+    onStatus?.(statusEvent(placedId, 'waiting for approval', { executionId: `${placedId}.0`, runId }))
+    onStatus?.(statusEvent(placedId, 'waiting for approval', { executionId: `${placedId}.1`, runId }))
+    for (let attempt = 0; !document.querySelector('.decision-accept') && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  await act(async () => {
+    button('Accept').click()
+    for (let attempt = 0; decisions.length < 2 && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  assert.deepEqual(
+    decisions.map((item) => ({ executionId: item.executionId, sha256: item.sha256, action: item.action })),
+    [
+      { executionId: `${pixel}.0`, sha256: calm, action: 'accept' },
+      { executionId: `${pixel}.1`, sha256: angry, action: 'accept' },
+    ],
+  )
+  assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.textContent, 'Accepted ✓')
+  const card = graphNodes().find((node) => node.getAttribute('data-id') === placedId)
+  assert.equal(card?.querySelector('.node-status')?.textContent, 'accepted')
+  assert.deepEqual(
+    [...document.querySelectorAll('.execution-status')].map((item) => item.textContent),
+    ['accepted', 'accepted'],
+  )
   await view.cleanup()
 })
 

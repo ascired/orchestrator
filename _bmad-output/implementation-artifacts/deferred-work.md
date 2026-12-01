@@ -72,3 +72,9 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-ui-color-themes.md`
   summary: The native select popup in dark theme was not opened in Chrome on Windows.
   evidence: Unverified. `[data-theme="dark"]` sets `color-scheme: dark`. Opening a `<select>` in that theme on Chrome for Windows would show whether the popup stays white. Medium if it does.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-openrouter-image-and-provider-errors.md`
+  summary: A counted image failure after a successful image does not keep the provider text when the run is reopened.
+  evidence: `afterPermit` skips the empty `node-finished` once `latestRef` is set, and `stopForDecision` only puts the text on the live critic event. Reopening that run has no `errorMessage` row. Medium for a later failure after one good image.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-openrouter-image-and-provider-errors.md`
+  summary: A 200 response that is not a single PNG still fails as "The model call failed." with no card text.
+  evidence: `isPng` and `extractImageRef` throw `bad-result` without an HTTP status prefix, and `providerNote` stores only messages that start with a status code. `output_format: 'png'` is sent. A provider that returns JPEG anyway still shows a bare `failed`.
