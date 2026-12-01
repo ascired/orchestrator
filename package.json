@@ -16,7 +16,8 @@
   "scripts": {
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "start": "npm start --workspace @orchestrator/runner",
+    "start": "node scripts/start.mjs",
+    "worker": "uv run --directory apps/worker python -m worker",
     "dev": "npm run dev --workspace @orchestrator/web"
   }
 }

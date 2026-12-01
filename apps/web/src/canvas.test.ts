@@ -5516,34 +5516,51 @@ test('game.icon shows png style exemplars, media-type image compare, and refuses
   const compare = document.querySelector('.image-compare-stage[data-media-type="image"]')
   assert.ok(compare)
   assert.equal(compare.querySelector('.image-native-size')?.textContent, '1 × 1')
-  assert.ok(compare.querySelector('img.image-compare-native'))
-  const magnified = compare.querySelector<HTMLImageElement>('img.image-compare-magnified')
-  assert.ok(magnified)
-  assert.equal(magnified.getAttribute('width'), '4')
-  assert.equal(magnified.getAttribute('height'), '4')
+  const shown = compare.querySelector<HTMLImageElement>('img.image-compare-view')
+  assert.ok(shown)
+  assert.equal(compare.querySelectorAll('img.image-compare-view').length, 1)
+  assert.equal(shown.alt, 'Generated image at native size')
+  assert.equal(shown.getAttribute('width'), '1')
+  assert.equal(shown.getAttribute('height'), '1')
 
   const zoomButtons = [...compare.querySelectorAll<HTMLButtonElement>('.image-zoom-button')]
+  assert.deepEqual(
+    zoomButtons.map((btn) => btn.textContent),
+    ['original', '2x', '4x', '8x'],
+  )
+  const zoomOriginal = zoomButtons[0]!
   const zoom2x = zoomButtons.find((btn) => btn.textContent === '2x')
   const zoom8x = zoomButtons.find((btn) => btn.textContent === '8x')
   assert.ok(zoom2x && zoom8x)
+  assert.equal(zoomOriginal.getAttribute('aria-pressed'), 'true')
+  assert.equal(zoom2x.getAttribute('aria-pressed'), 'false')
 
   await act(async () => {
     zoom2x.click()
   })
   assert.equal(zoom2x.getAttribute('aria-pressed'), 'true')
   assert.equal(zoom8x.getAttribute('aria-pressed'), 'false')
-  assert.equal(compare.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (2x)')
-  assert.equal(magnified.getAttribute('width'), '2')
-  assert.equal(magnified.getAttribute('height'), '2')
+  assert.equal(shown.alt, 'Generated image magnified 2x')
+  assert.equal(shown.getAttribute('width'), '2')
+  assert.equal(shown.getAttribute('height'), '2')
 
   await act(async () => {
     zoom8x.click()
   })
   assert.equal(zoom8x.getAttribute('aria-pressed'), 'true')
   assert.equal(zoom2x.getAttribute('aria-pressed'), 'false')
-  assert.equal(compare.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (8x)')
-  assert.equal(magnified.getAttribute('width'), '8')
-  assert.equal(magnified.getAttribute('height'), '8')
+  assert.equal(shown.alt, 'Generated image magnified 8x')
+  assert.equal(shown.getAttribute('width'), '8')
+  assert.equal(shown.getAttribute('height'), '8')
+
+  await act(async () => {
+    zoomOriginal.click()
+  })
+  assert.equal(zoomOriginal.getAttribute('aria-pressed'), 'true')
+  assert.equal(zoom8x.getAttribute('aria-pressed'), 'false')
+  assert.equal(shown.alt, 'Generated image at native size')
+  assert.equal(shown.getAttribute('width'), '1')
+  assert.equal(shown.getAttribute('height'), '1')
 
   const exemplarImgs = [...document.querySelectorAll('img[aria-label="style exemplar"]')]
   assert.equal(exemplarImgs.length, 1)
@@ -6095,27 +6112,45 @@ test('grouped portrait gate sheet renders all children of one parent in index or
   assert.equal(calm.querySelector('.image-native-size')?.textContent, '1 × 1')
   assert.equal(calm.querySelector('.canon-note')?.textContent, 'Not canon-checked.')
   const calmZoomButtons = [...calm.querySelectorAll<HTMLButtonElement>('.image-zoom-button')]
-  assert.equal(calmZoomButtons.length, 3)
+  assert.deepEqual(
+    calmZoomButtons.map((btn) => btn.textContent),
+    ['original', '2x', '4x', '8x'],
+  )
+  const calmZoomOriginal = calmZoomButtons[0]!
   const calmZoom2x = calmZoomButtons.find((btn) => btn.textContent === '2x')
   const calmZoom8x = calmZoomButtons.find((btn) => btn.textContent === '8x')
-  const calmMagnified = calm.querySelector<HTMLImageElement>('img.image-compare-magnified')
-  assert.ok(calmZoom2x && calmZoom8x && calmMagnified)
+  const calmShown = calm.querySelector<HTMLImageElement>('img.image-compare-view')
+  assert.ok(calmZoom2x && calmZoom8x && calmShown)
+  assert.equal(calm.querySelectorAll('img.image-compare-view').length, 1)
+  assert.equal(calmZoomOriginal.getAttribute('aria-pressed'), 'true')
+  assert.equal(calmZoom2x.getAttribute('aria-pressed'), 'false')
+  assert.equal(calmShown.alt, 'calm generated image at native size')
+  assert.equal(calmShown.getAttribute('width'), '1')
+  assert.equal(calmShown.getAttribute('height'), '1')
   await act(async () => {
     calmZoom2x.click()
   })
   assert.equal(calmZoom2x.getAttribute('aria-pressed'), 'true')
   assert.equal(calmZoom8x.getAttribute('aria-pressed'), 'false')
-  assert.equal(calm.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (2x)')
-  assert.equal(calmMagnified.getAttribute('width'), '2')
-  assert.equal(calmMagnified.getAttribute('height'), '2')
+  assert.equal(calmShown.alt, 'calm generated image magnified 2x')
+  assert.equal(calmShown.getAttribute('width'), '2')
+  assert.equal(calmShown.getAttribute('height'), '2')
   await act(async () => {
     calmZoom8x.click()
   })
   assert.equal(calmZoom8x.getAttribute('aria-pressed'), 'true')
   assert.equal(calmZoom2x.getAttribute('aria-pressed'), 'false')
-  assert.equal(calm.querySelectorAll('.image-compare-label')[1]?.textContent, 'Magnified (8x)')
-  assert.equal(calmMagnified.getAttribute('width'), '8')
-  assert.equal(calmMagnified.getAttribute('height'), '8')
+  assert.equal(calmShown.alt, 'calm generated image magnified 8x')
+  assert.equal(calmShown.getAttribute('width'), '8')
+  assert.equal(calmShown.getAttribute('height'), '8')
+  await act(async () => {
+    calmZoomOriginal.click()
+  })
+  assert.equal(calmZoomOriginal.getAttribute('aria-pressed'), 'true')
+  assert.equal(calmZoom8x.getAttribute('aria-pressed'), 'false')
+  assert.equal(calmShown.alt, 'calm generated image at native size')
+  assert.equal(calmShown.getAttribute('width'), '1')
+  assert.equal(calmShown.getAttribute('height'), '1')
 
   const calmButtons = [...calm.querySelectorAll<HTMLButtonElement>('.decision-cluster button')]
   assert.deepEqual(

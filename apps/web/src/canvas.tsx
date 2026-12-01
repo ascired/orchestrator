@@ -77,6 +77,13 @@ type StylePreview =
 type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
 type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string; model: string }
 type PortView = { id: string; direction: 'in' | 'out' }
+
+const imageZoomSteps = [
+  { factor: 1, label: 'original' },
+  { factor: 2, label: '2x' },
+  { factor: 4, label: '4x' },
+  { factor: 8, label: '8x' },
+] as const
 type NodeRun = {
   executionId: string
   graphNodeId: string
@@ -331,7 +338,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
   const [shown, setShown] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
-  const [imageZoom, setImageZoom] = useState<number>(4)
+  const [imageZoom, setImageZoom] = useState<number>(1)
   const [routesOpen, setRoutesOpen] = useState(false)
   const [routesPhase, setRoutesPhase] = useState<RoutesPhase>('unread')
   const [tierDrafts, setTierDrafts] = useState<Record<TierName, TierDraft>>(blankTierDrafts())
@@ -3721,7 +3728,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   </div>
                 ) : null}
                 {portraitGate.children.map((child) => {
-                  const childZoom = portraitZoom[child.targetExecutionId] ?? 4
+                  const childZoom = portraitZoom[child.targetExecutionId] ?? 1
                   return (
                     <section
                       key={child.targetExecutionId}
@@ -3744,43 +3751,35 @@ export function Canvas({ client }: { client: GraphClient }) {
                                 {child.width} × {child.height}
                               </span>
                               <div className="image-zoom-controls" role="group" aria-label="Magnification">
-                                {[2, 4, 8].map((factor) => (
+                                {imageZoomSteps.map((step) => (
                                   <button
-                                    key={factor}
+                                    key={step.factor}
                                     type="button"
                                     className="image-zoom-button"
-                                    aria-pressed={childZoom === factor}
+                                    aria-pressed={childZoom === step.factor}
                                     onClick={() =>
-                                      setPortraitZoom((current) => ({ ...current, [child.targetExecutionId]: factor }))
+                                      setPortraitZoom((current) => ({
+                                        ...current,
+                                        [child.targetExecutionId]: step.factor,
+                                      }))
                                     }
                                   >
-                                    {factor}x
+                                    {step.label}
                                   </button>
                                 ))}
                               </div>
                             </div>
-                            <div className="image-compare-views">
-                              <div className="image-compare-pane">
-                                <span className="image-compare-label">Native</span>
-                                <img
-                                  className="image-compare-native"
-                                  src={child.url}
-                                  width={child.width}
-                                  height={child.height}
-                                  alt={`${child.emotion} generated image at native size`}
-                                />
-                              </div>
-                              <div className="image-compare-pane">
-                                <span className="image-compare-label">Magnified ({childZoom}x)</span>
-                                <img
-                                  className="image-compare-magnified"
-                                  src={child.url}
-                                  width={child.width * childZoom}
-                                  height={child.height * childZoom}
-                                  alt={`${child.emotion} generated image magnified ${childZoom}x`}
-                                />
-                              </div>
-                            </div>
+                            <img
+                              className="image-compare-view"
+                              src={child.url}
+                              width={child.width * childZoom}
+                              height={child.height * childZoom}
+                              alt={
+                                childZoom === 1
+                                  ? `${child.emotion} generated image at native size`
+                                  : `${child.emotion} generated image magnified ${childZoom}x`
+                              }
+                            />
                           </div>
                           {child.canonChecked === 'no' ? <p className="canon-note">Not canon-checked.</p> : null}
                         </div>
@@ -3885,41 +3884,30 @@ export function Canvas({ client }: { client: GraphClient }) {
                           {opened.width} × {opened.height}
                         </span>
                         <div className="image-zoom-controls" role="group" aria-label="Magnification">
-                          {[2, 4, 8].map((factor) => (
+                          {imageZoomSteps.map((step) => (
                             <button
-                              key={factor}
+                              key={step.factor}
                               type="button"
                               className="image-zoom-button"
-                              aria-pressed={imageZoom === factor}
-                              onClick={() => setImageZoom(factor)}
+                              aria-pressed={imageZoom === step.factor}
+                              onClick={() => setImageZoom(step.factor)}
                             >
-                              {factor}x
+                              {step.label}
                             </button>
                           ))}
                         </div>
                       </div>
-                      <div className="image-compare-views">
-                        <div className="image-compare-pane">
-                          <span className="image-compare-label">Native</span>
-                          <img
-                            className="image-compare-native"
-                            src={opened.url ?? ''}
-                            width={opened.width}
-                            height={opened.height}
-                            alt="Generated image at native size"
-                          />
-                        </div>
-                        <div className="image-compare-pane">
-                          <span className="image-compare-label">Magnified ({imageZoom}x)</span>
-                          <img
-                            className="image-compare-magnified"
-                            src={opened.url ?? ''}
-                            width={opened.width * imageZoom}
-                            height={opened.height * imageZoom}
-                            alt={`Generated image magnified ${imageZoom}x`}
-                          />
-                        </div>
-                      </div>
+                      <img
+                        className="image-compare-view"
+                        src={opened.url ?? ''}
+                        width={opened.width * imageZoom}
+                        height={opened.height * imageZoom}
+                        alt={
+                          imageZoom === 1
+                            ? 'Generated image at native size'
+                            : `Generated image magnified ${imageZoom}x`
+                        }
+                      />
                     </div>
                     {selectedIsImageOutput && previews.length > 0 ? (
                       <div className="image-compare-exemplars">
