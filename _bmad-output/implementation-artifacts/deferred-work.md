@@ -66,3 +66,9 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-close-deferred-work.md`
   summary: Enter between a connect mouseup and a later onConnect can clear the dedupe key and then refuse the edge that gesture already stored.
   evidence: Unverified. `onFlowKeyDown` clears `recentConnection` on Enter before `storeEdge`. A pointer sequence that delivers mouseup, then Enter, then `onConnect` as separate tasks would show `edge-refused` for one gesture. Medium if that order happens.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-ui-color-themes.md`
+  summary: A throwing localStorage get or set is untested.
+  evidence: `readStoredTheme` and `applyTheme` catch storage failures, and every theme test uses working happy-dom storage. Removing the catch would still leave the suite green. Blocked storage is outside the theme matrix.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-ui-color-themes.md`
+  summary: The native select popup in dark theme was not opened in Chrome on Windows.
+  evidence: Unverified. `[data-theme="dark"]` sets `color-scheme: dark`. Opening a `<select>` in that theme on Chrome for Windows would show whether the popup stays white. Medium if it does.

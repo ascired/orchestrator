@@ -25,14 +25,25 @@
 /* ── Design tokens ──────────────────────────────────────────────── */
 
 :root {
-  --surface: #F8FAFC;
-  --raised: #FFFFFF;
-  --ink: #0F172A;
-  --muted: #64748B;
-  --line: #E2E8F0;
-  --accent: #0E6B56;
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-surface-elevated: #F8FAFC;
+  --border-subtle: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #64748B;
+  --accent-primary: #0E6B56;
+  --accent-warning: #8A4B08;
+  --accent-danger: #8E2A2A;
+  --diff-add: rgba(16, 185, 129, 0.14);
+  --diff-del: rgba(239, 68, 68, 0.14);
+  --surface: var(--bg-canvas);
+  --raised: var(--bg-surface);
+  --ink: var(--text-primary);
+  --muted: var(--text-secondary);
+  --line: var(--border-subtle);
+  --accent: var(--accent-primary);
   --accent-foreground: #FFFFFF;
-  --danger: #8E2A2A;
+  --danger: var(--accent-danger);
   --local: #1E4D78;
   --hosted: #5C3D7A;
   --legacy-surface: #F3F4F6;
@@ -47,6 +58,41 @@
 
 html {
   color-scheme: light;
+  scrollbar-color: var(--border-subtle) var(--bg-canvas);
+}
+
+* {
+  scrollbar-color: var(--border-subtle) var(--bg-canvas);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #09090B;
+  --bg-surface: #111113;
+  --bg-surface-elevated: #18181B;
+  --border-subtle: #27272A;
+  --text-primary: #FAFAFA;
+  --text-secondary: #A1A1AA;
+  --accent-primary: #10B981;
+  --accent-warning: #F59E0B;
+  --accent-danger: #EF4444;
+  --accent-foreground: #052E16;
+  --diff-add: rgba(16, 185, 129, 0.14);
+  --diff-del: rgba(239, 68, 68, 0.14);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 999px;
 }
 
 html, body, #root {
@@ -184,7 +230,7 @@ select:focus {
   flex-direction: column;
   gap: 8px;
   padding: 16px;
-  border-bottom: 1px solid #E2E8F0;
+  border-bottom: 1px solid var(--line);
 }
 
 .sidebar-section:last-child {
@@ -298,7 +344,8 @@ select:focus {
   width: 100%;
   height: 100%;
   color-scheme: light;
-  --xy-background-color: #F8FAFC;
+  --xy-background-color: var(--bg-canvas);
+  --xy-background-pattern-color: #CBD5E1;
   background: var(--surface);
 }
 
@@ -418,7 +465,7 @@ select:focus {
 
 .node-delta {
   margin: 0;
-  color: var(--ink);
+  color: var(--text-primary);
   font-weight: 400;
 }
 
@@ -711,6 +758,35 @@ textarea::placeholder {
   opacity: 0.9;
 }
 
+.theme-toggle {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  background: var(--surface);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-toggle-icon {
+  display: block;
+}
+
 /* ── Save badge ─────────────────────────────────────────────────── */
 
 .save-badge {
@@ -810,6 +886,7 @@ textarea::placeholder {
 .artifact-read,
 .canon-note {
   margin: 0;
+  color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 14px;
@@ -1283,7 +1360,7 @@ textarea::placeholder {
   font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
   font-weight: 400;
-  color: var(--ink);
+  color: var(--text-primary);
 }
 
 .run-record-line {
@@ -1312,6 +1389,7 @@ textarea::placeholder {
 }
 
 .style-exemplar {
+  color: var(--text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 14px;
@@ -1642,4 +1720,129 @@ textarea::placeholder {
     transition: none;
     animation: none;
   }
+}
+
+/* Dark overrides for rules whose light hex is locked by tests, and for xyflow. */
+
+[data-theme="dark"] .react-flow {
+  color-scheme: dark;
+  --xy-background-color: var(--bg-canvas);
+  --xy-edge-stroke: var(--text-secondary);
+  --xy-edge-stroke-selected: #6366F1;
+  --xy-connectionline-stroke: var(--text-secondary);
+  --xy-background-pattern-dots-color: #27272A;
+  --xy-background-pattern-color: #27272A;
+  --xy-controls-button-background-color: var(--bg-surface-elevated);
+  --xy-controls-button-background-color-hover: var(--bg-surface);
+  --xy-controls-button-color: var(--text-primary);
+  --xy-controls-button-color-hover: var(--text-primary);
+  --xy-controls-button-border-color: var(--border-subtle);
+}
+
+[data-theme="dark"] .react-flow__node.selected {
+  border-color: #6366F1;
+}
+
+[data-theme="dark"] .node-status[data-status="queued"] {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .node-status[data-status="running"],
+[data-theme="dark"] .node-status[data-status="validating"],
+[data-theme="dark"] .node-status[data-status="retrying"],
+[data-theme="dark"] .execution-status[data-status="validating"],
+[data-theme="dark"] .execution-status[data-status="retrying"] {
+  color: var(--accent-primary);
+  background: var(--bg-surface-elevated);
+}
+
+[data-theme="dark"] .node-status[data-status="completed"],
+[data-theme="dark"] .node-status[data-status="cached"],
+[data-theme="dark"] .execution-status[data-status="cached"] {
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .node-status[data-status="waiting for approval"],
+[data-theme="dark"] .node-status[data-status="needs decision"],
+[data-theme="dark"] .execution-status[data-status="waiting for approval"],
+[data-theme="dark"] .execution-status[data-status="needs decision"] {
+  color: var(--accent-warning);
+  background: var(--bg-surface-elevated);
+}
+
+[data-theme="dark"] .node-tokens,
+[data-theme="dark"] .node-artifact {
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .decision-cluster {
+  border-color: var(--accent-warning);
+}
+
+[data-theme="dark"] .bible-control {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="dark"] .bible-version {
+  color: var(--text-primary);
+  background: var(--bg-surface-elevated);
+}
+
+[data-theme="dark"] .field-control,
+[data-theme="dark"] .bible-label-field,
+[data-theme="dark"] .bible-text,
+[data-theme="dark"] .node-type-ids li,
+[data-theme="dark"] .theme-toggle:hover,
+[data-theme="dark"] .save:hover,
+[data-theme="dark"] .place:hover,
+[data-theme="dark"] .graphs-open:hover,
+[data-theme="dark"] .prior-runs-open:hover,
+[data-theme="dark"] .tier-routes-open:hover,
+[data-theme="dark"] .export-open:hover,
+[data-theme="dark"] .tier-clear:hover,
+[data-theme="dark"] .tier-save:hover,
+[data-theme="dark"] .checklist-add:hover,
+[data-theme="dark"] .checklist-remove:hover,
+[data-theme="dark"] .execution-retry:hover,
+[data-theme="dark"] .decision-action:hover,
+[data-theme="dark"] .bible-store:hover,
+[data-theme="dark"] .exemplar-remove:hover,
+[data-theme="dark"] .artifact-delete:hover,
+[data-theme="dark"] .export-confirm:hover,
+[data-theme="dark"] .bible-delete:hover,
+[data-theme="dark"] .panel-close:hover {
+  background: var(--bg-surface-elevated);
+}
+
+[data-theme="dark"] .checklist-decision-note {
+  color: var(--accent-warning);
+}
+
+[data-theme="dark"] .tier-mode-local {
+  color: #93C5FD;
+}
+
+[data-theme="dark"] .tier-mode-hosted {
+  color: #D8B4FE;
+}
+
+[data-theme="dark"] .graphs-panel,
+[data-theme="dark"] .prior-runs-panel,
+[data-theme="dark"] .tier-routes-panel,
+[data-theme="dark"] .export-dialog,
+[data-theme="dark"] .run-record,
+[data-theme="dark"] .portrait-gate-sheet,
+[data-theme="dark"] .portrait-gate-child,
+[data-theme="dark"] .image-compare {
+  background: var(--bg-surface-elevated);
+}
+
+[data-theme="dark"] .graphs-panel,
+[data-theme="dark"] .prior-runs-panel {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .modal-backdrop {
+  background: rgba(0, 0, 0, 0.6);
 }

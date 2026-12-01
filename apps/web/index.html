@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
+    <script>
+      try {
+        document.documentElement.setAttribute(
+          'data-theme',
+          localStorage.getItem('ui-theme') === 'dark' ? 'dark' : 'light',
+        )
+      } catch (error) {
+        document.documentElement.setAttribute('data-theme', 'light')
+      }
+    </script>
     <title>Orchestrator</title>
   </head>
   <body>
