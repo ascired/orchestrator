@@ -63,3 +63,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-focus-new-node-after-place.md`
   summary: The card description may still tell the user that Enter or Space selects it and Delete removes it.
   evidence: Unverified. The installed flow bundle sets aria-roledescription to "node" and points aria-describedby at another element, and that bundle does not contain the Enter, Space, and Delete sentence. Reading the described-by element after Place would prove it. Medium if the sentence is actually announced.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-close-deferred-work.md`
+  summary: Enter between a connect mouseup and a later onConnect can clear the dedupe key and then refuse the edge that gesture already stored.
+  evidence: Unverified. `onFlowKeyDown` clears `recentConnection` on Enter before `storeEdge`. A pointer sequence that delivers mouseup, then Enter, then `onConnect` as separate tasks would show `edge-refused` for one gesture. Medium if that order happens.

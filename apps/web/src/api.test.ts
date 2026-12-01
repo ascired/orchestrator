@@ -218,6 +218,19 @@ test('tier routes and the credential use the command table and hide the secret',
       })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.setTierRoute.path)) {
+      const parsed = JSON.parse(String(init?.body)) as unknown
+      if (Array.isArray(parsed)) {
+        return jsonResponse(
+          200,
+          parsed.map((item: { tier: string; mode: string; target: string; concurrency?: number; model?: string }) => ({
+            tier: item.tier,
+            mode: item.mode,
+            target: item.target,
+            concurrency: item.concurrency ?? null,
+            model: item.model ?? null,
+          })),
+        )
+      }
       return jsonResponse(200, { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.setOpenRouterCredential.path)) {
@@ -249,6 +262,21 @@ test('tier routes and the credential use the command table and hide the secret',
   assert.deepEqual(await client.clearOpenRouterCredential(), { credentialPresent: false })
   assert.equal(calls[4]?.url, `http://127.0.0.1:8787${graphCommands.clearOpenRouterCredential.path}`)
   assert.equal(calls[4]?.method, graphCommands.clearOpenRouterCredential.method)
+  const batch = await client.setTierRoutes([
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:1/v1', concurrency: 1 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2 },
+  ])
+  assert.deepEqual(
+    batch.map((route) => ({ tier: route.tier, target: route.target, concurrency: route.concurrency })),
+    [
+      { tier: 'text', target: 'http://127.0.0.1:1/v1', concurrency: 1 },
+      { tier: 'image', target: 'http://127.0.0.1:2/v1', concurrency: 2 },
+    ],
+  )
+  assert.deepEqual(JSON.parse(String(calls[5]?.body)), [
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:1/v1', concurrency: 1 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2 },
+  ])
 })
 
 test('start and subscribe use the command table and carry nodeId', async () => {

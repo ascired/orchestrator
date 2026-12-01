@@ -19,6 +19,7 @@ export const errorCodes = {
   credentialMissing: 'credential-missing',
   invalidState: 'invalid-state',
   exportFailed: 'export-failed',
+  originRefused: 'origin-refused',
 } as const
 
 export const textMediaType = 'text/plain; charset=utf-8'

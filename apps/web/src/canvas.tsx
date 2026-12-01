@@ -38,6 +38,7 @@ import { GraphRequestError, type GraphClient } from './api.ts'
 import { listMessage, nameKey, renameBody, rowKey, saveBody, saveKey, type ListPhase } from './canvas-model.ts'
 
 const emptyDocument: GraphSave = { schemaVersion: 1, nodes: [], edges: [] }
+const nodeA11yDescription = 'Press Enter to open the node. Press Tab to move to another node.'
 const cardWidth = 240
 const cardHeight = 64
 
@@ -256,7 +257,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [graphs, setGraphs] = useState<GraphSummary[]>([])
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [renamingId, setRenamingId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<Notice | null>(null)
+  const [notice, setNoticeState] = useState<Notice | null>(null)
   const [typePhase, setTypePhase] = useState<TypePhase>('unread')
   const [types, setTypes] = useState<NodeTypeEntry[]>([])
   const [typeDraft, setTypeDraft] = useState('')
@@ -350,6 +351,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   const justAimed = useRef(false)
   const gestureAimed = useRef(false)
   const recentConnection = useRef('')
+  const tierOwnedNotice = useRef(false)
+  function setNotice(next: Notice | null | ((current: Notice | null) => Notice | null)) {
+    tierOwnedNotice.current = false
+    setNoticeState(next)
+  }
   documentRef.current = document
   tierDraftsRef.current = tierDrafts
   routesOpenRef.current = routesOpen
@@ -508,8 +514,9 @@ export function Canvas({ client }: { client: GraphClient }) {
   useEffect(() => {
     const node = documentRef.current.nodes.find((item) => item.id === selectedId)
     const imageOutput = node ? isImageOutputNode(types, node.typeId) : false
-    const browsing = !node
-    if (node && node.typeId !== 'game.text' && !imageOutput) {
+    const textNode = node?.typeId === 'game.text'
+    const listing = inspectorPane === 'exemplar'
+    if (!listing && !textNode && !imageOutput) {
       setPreviews([])
       return
     }
@@ -517,11 +524,11 @@ export function Canvas({ client }: { client: GraphClient }) {
     for (const item of exemplars) {
       const sha256 = item.sha256
       if (!shown.includes(sha256)) continue
-      if (browsing) {
+      if (listing) {
         if (item.mediaType === textMediaType || item.mediaType === pngMediaType) wanted.set(sha256, item.mediaType)
       } else if (imageOutput && item.mediaType === pngMediaType) {
         wanted.set(sha256, pngMediaType)
-      } else if (!imageOutput && item.mediaType === textMediaType) {
+      } else if (textNode && item.mediaType === textMediaType) {
         wanted.set(sha256, textMediaType)
       }
     }
@@ -569,7 +576,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => {
       cancelled = true
     }
-  }, [client, selectedId, shown, exemplars, types])
+  }, [client, selectedId, shown, exemplars, types, inspectorPane])
 
   useEffect(() => {
     setShown((current) => {
@@ -630,6 +637,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         if (error instanceof GraphRequestError && error.nodeId) {
           if (error.nodeId !== selectedId) armed.current = null
           setSelectedId(error.nodeId)
+          setInspectorPane('node')
           setFieldError({
             nodeId: error.nodeId,
             field: error.code === errorCodes.boundMissing ? 'bound' : 'checklist',
@@ -818,7 +826,10 @@ export function Canvas({ client }: { client: GraphClient }) {
   }) {
     const request = ++artifactRequest.current
     if (input.nodeId !== selectedId) armed.current = null
-    if (input.nodeId) setSelectedId(input.nodeId)
+    if (input.nodeId) {
+      setSelectedId(input.nodeId)
+      setInspectorPane('node')
+    }
     setOpened(null)
     const publish = (patch: {
       mediaType: 'text' | 'image'
@@ -1091,12 +1102,12 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   async function openExport() {
+    if (!(await persistSetTiers())) return
     const runId = activeRunId.current
     if (!runId) return
     try {
       const result = await client.openRun(runId)
       if (!hasExportableAccept(result.records)) return
-      if (!(await persistSetTiers())) return
       setListOpen(false)
       setPriorRunsOpen(false)
       setRoutesOpen(false)
@@ -1195,11 +1206,16 @@ export function Canvas({ client }: { client: GraphClient }) {
     void sendTier(tier)
   }
 
-  async function sendTier(
+  function setRouteNotice(next: Notice | null) {
+    tierOwnedNotice.current = next !== null
+    setNoticeState(next)
+  }
+
+  function tierInput(
     tier: TierName,
-    draft = tierDraftsRef.current[tier],
-    keepNotice = false,
-  ): Promise<boolean> {
+    draft: TierDraft,
+  ): { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } | null {
+    if (draft.mode === '') return null
     const input: { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } = {
       tier,
       mode: draft.mode,
@@ -1208,27 +1224,45 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (draft.mode === 'local' && draft.model.trim() !== '') input.model = draft.model
     if (draft.mode === 'local' && draft.concurrency.trim() !== '') {
       const concurrency = Number(draft.concurrency)
-      if (!Number.isInteger(concurrency) || concurrency < 1) {
-        setNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
-        return false
-      }
+      if (!Number.isInteger(concurrency) || concurrency < 1) return null
       input.concurrency = concurrency
+    }
+    return input
+  }
+
+  function rememberTier(saved: TierRoute) {
+    setTierDrafts((current) => ({
+      ...current,
+      [saved.tier]: {
+        mode: saved.mode,
+        target: saved.target,
+        concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
+        model: saved.model ?? '',
+      },
+    }))
+  }
+
+  async function sendTier(
+    tier: TierName,
+    draft = tierDraftsRef.current[tier],
+    keepNotice = false,
+  ): Promise<boolean> {
+    if (draft.mode === 'local' && routeDraftRefused(draft)) {
+      setRouteNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
+      return false
+    }
+    const input = tierInput(tier, draft)
+    if (!input) {
+      setRouteNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
+      return false
     }
     try {
       const saved = await client.setTierRoute(input)
-      setTierDrafts((current) => ({
-        ...current,
-        [saved.tier]: {
-          mode: saved.mode,
-          target: saved.target,
-          concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
-          model: saved.model ?? '',
-        },
-      }))
-      if (!keepNotice) setNotice(null)
+      rememberTier(saved)
+      if (!keepNotice) setRouteNotice(null)
       return true
     } catch (error) {
-      setNotice(noticeFrom(error))
+      setRouteNotice(noticeFrom(error))
       return false
     }
   }
@@ -1239,25 +1273,54 @@ export function Canvas({ client }: { client: GraphClient }) {
     return !Number.isInteger(concurrency) || concurrency < 1
   }
 
-  async function writeSetTiers(): Promise<boolean> {
-    if (!routesOpenRef.current || routesPhaseRef.current !== 'ready') return true
+  function tierDraftKey(): string {
+    return JSON.stringify({ drafts: tierDraftsRef.current, secret: credentialDraftRef.current })
+  }
+
+  async function writeTierDrafts(): Promise<'saved' | 'retry' | 'failed'> {
+    if (!routesOpenRef.current || routesPhaseRef.current !== 'ready') return 'saved'
+    const snapshot = tierDraftKey()
     const drafts = tierDraftsRef.current
     if (tierNames.some((tier) => drafts[tier].mode !== '' && routeDraftRefused(drafts[tier]))) {
-      setNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
-      return false
+      setRouteNotice({ code: errorCodes.invalidRoute, message: 'That route cannot be stored.' })
+      return 'failed'
     }
-    for (const tier of tierNames) {
-      if (drafts[tier].mode === '') continue
-      const stored = await sendTier(tier, drafts[tier], true)
-      if (!stored) return false
-    }
+    const inputs = tierNames.flatMap((tier) => {
+      const input = tierInput(tier, drafts[tier])
+      return input ? [input] : []
+    })
+    if (inputs.length > 0) {
+      try {
+        const saved = await client.setTierRoutes(inputs)
+        if (tierDraftKey() !== snapshot) return 'retry'
+        for (const route of saved) rememberTier(route)
+      } catch (error) {
+        setRouteNotice(noticeFrom(error))
+        return tierDraftKey() !== snapshot ? 'retry' : 'failed'
+      }
+    } else if (tierDraftKey() !== snapshot) return 'retry'
     const secret = credentialDraftRef.current
     if (secret.trim() !== '') {
       const stored = await storeCredential(secret, false, true)
-      if (!stored) return false
+      if (!stored) {
+        if (credentialDraftRef.current !== secret && credentialDraftRef.current.trim() !== '') return 'retry'
+        return 'failed'
+      }
+      if (credentialDraftRef.current.trim() !== '') return 'retry'
     }
-    if (noticeRef.current && routePanelNotice(noticeRef.current)) setNotice(null)
-    return true
+    return 'saved'
+  }
+
+  async function writeSetTiers(): Promise<boolean> {
+    if (!routesOpenRef.current || routesPhaseRef.current !== 'ready') return true
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const result = await writeTierDrafts()
+      if (result === 'retry') continue
+      if (result === 'failed') return false
+      if (tierOwnedNotice.current && noticeRef.current && routePanelNotice(noticeRef.current)) setRouteNotice(null)
+      return true
+    }
+    return false
   }
 
   async function persistSetTiers(): Promise<boolean> {
@@ -1278,18 +1341,20 @@ export function Canvas({ client }: { client: GraphClient }) {
   ): Promise<boolean> {
     if (secret.trim() === '') {
       if (!emptyIsError) return true
-      setNotice({ code: errorCodes.invalidCredential, message: 'That credential cannot be stored.' })
+      setRouteNotice({ code: errorCodes.invalidCredential, message: 'That credential cannot be stored.' })
       return false
     }
     try {
       await client.setOpenRouterCredential(secret)
-      credentialDraftRef.current = ''
-      setCredentialDraft('')
+      if (credentialDraftRef.current === secret) {
+        credentialDraftRef.current = ''
+        setCredentialDraft('')
+      }
       setCredentialPresent(true)
-      if (!keepNotice) setNotice(null)
+      if (!keepNotice) setRouteNotice(null)
       return true
     } catch (error) {
-      setNotice(noticeFrom(error))
+      setRouteNotice(noticeFrom(error))
       return false
     }
   }
@@ -1299,9 +1364,9 @@ export function Canvas({ client }: { client: GraphClient }) {
       await client.clearOpenRouterCredential()
       setCredentialPresent(false)
       setCredentialDraft('')
-      setNotice(null)
+      setRouteNotice(null)
     } catch (error) {
-      setNotice(noticeFrom(error))
+      setRouteNotice(noticeFrom(error))
     }
   }
 
@@ -1400,7 +1465,14 @@ export function Canvas({ client }: { client: GraphClient }) {
     setInspectorPane('node')
   }
 
+  function onFlowKeyDownCapture(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
   function onFlowKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Enter') recentConnection.current = ''
     const target = event.target
     if (!(target instanceof HTMLElement)) return
     const node = target.classList.contains('react-flow__node')
@@ -1433,6 +1505,10 @@ export function Canvas({ client }: { client: GraphClient }) {
     const destination = documentRef.current.nodes.find((item) => item.id === id)
     const stored = storeEdge(selectedId, portId(source?.typeId, 'out'), id, portId(destination?.typeId, 'in'))
     if (stored) armed.current = null
+  }
+
+  function onFlowPointerDown() {
+    recentConnection.current = ''
   }
 
   function onFlowMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
@@ -1547,7 +1623,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function clearEdgeNotice() {
-    setNotice((current) => (current?.code === errorCodes.edgeRefused ? null : current))
+    setNoticeState((current) => {
+      if (current?.code !== errorCodes.edgeRefused) return current
+      tierOwnedNotice.current = false
+      return null
+    })
   }
 
   function isCriticNode(nodeId: string): boolean {
@@ -1578,6 +1658,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     setDocument(next)
     if (targetId !== selectedId) armed.current = null
     setSelectedId(targetId)
+    setInspectorPane('node')
     clearEdgeNotice()
     return true
   }
@@ -1599,14 +1680,12 @@ export function Canvas({ client }: { client: GraphClient }) {
       return false
     }
     recentConnection.current = key
-    queueMicrotask(() => {
-      if (recentConnection.current === key) recentConnection.current = ''
-    })
     const next = { ...current, edges: [...current.edges, edge] }
     documentRef.current = next
     setDocument(next)
     if (targetId !== selectedId) armed.current = null
     setSelectedId(targetId)
+    setInspectorPane('node')
     clearEdgeNotice()
     return true
   }
@@ -2622,7 +2701,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                 {startNotice}
               </p>
             ) : null}
-            {notice && !(routesOpen && routePanelNotice(notice)) ? (
+            {notice && !(routesOpen && tierOwnedNotice.current && routePanelNotice(notice)) ? (
               <p className="notice" role="alert">
                 {notice.code} {notice.message}
               </p>
@@ -2636,6 +2715,8 @@ export function Canvas({ client }: { client: GraphClient }) {
             data-flow-edge-ids={rfEdges.map((edge) => edge.id).join(' ')}
             data-return-ids={returnStrokes.map((stroke) => stroke.targetId).join(' ')}
             onKeyDown={onFlowKeyDown}
+            onKeyDownCapture={onFlowKeyDownCapture}
+            onPointerDown={onFlowPointerDown}
             onMouseDown={onFlowMouseDown}
             onMouseUp={onFlowMouseUp}
           >
@@ -2646,6 +2727,10 @@ export function Canvas({ client }: { client: GraphClient }) {
               edgeTypes={edgeTypes}
               nodesDraggable
               nodesConnectable
+              ariaLabelConfig={{
+                'node.a11yDescription.default': nodeA11yDescription,
+                'node.a11yDescription.keyboardDisabled': nodeA11yDescription,
+              }}
               onNodesChange={onFlowNodesChange}
               onEdgesChange={onEdgesChange}
               onNodeDragStop={onNodeDragStop}
@@ -2929,7 +3014,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                         OpenRouter credential is missing. Local Tiers are still running.
                       </p>
                     ) : null}
-                    {notice && routePanelNotice(notice) ? (
+                    {notice && tierOwnedNotice.current && routePanelNotice(notice) ? (
                       <p className="tier-routes-message" role="alert">
                         {notice.code} {notice.message}
                       </p>
@@ -2984,27 +3069,7 @@ export function Canvas({ client }: { client: GraphClient }) {
           ) : null}
           {/* Inspector body — scrollable */}
           <div className="inspector-body">
-            {inspectorPane === 'exemplar'
-              ? previews.map((preview) =>
-                  preview.mediaType === textMediaType ? (
-                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                      {preview.text}
-                    </p>
-                  ) : preview.url ? (
-                    <img
-                      key={preview.sha256}
-                      className="style-exemplar style-exemplar-image"
-                      aria-label="style exemplar"
-                      alt="style exemplar"
-                      src={preview.url}
-                    />
-                  ) : (
-                    <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
-                      {preview.error}
-                    </p>
-                  ),
-                )
-              : null}
+            {inspectorPane === 'exemplar' ? renderStyleExemplars(previews) : null}
             {(selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
               ? gateTargetFields.map((field) => {
                   const stored = gateDraft.targetConfig[field.key]
@@ -3303,6 +3368,14 @@ export function Canvas({ client }: { client: GraphClient }) {
                 ))}
               </ol>
             ) : null}
+            {inspectorPane === 'node' &&
+            selected &&
+            (selected.typeId === 'game.text' ||
+              (selectedIsImageOutput &&
+                opened?.mediaType !== 'image' &&
+                !(portraitGateActive && portraitGate && portraitGate.nodeId === selected.id)))
+              ? renderStyleExemplars(previews)
+              : null}
             {selectedGate ? (() => {
               const items = gateDraft?.checklist ?? checklistItems(selected?.config.checklist)
               const labelById = new Map(items.map((item) => [item.itemId, item.text]))
@@ -3639,7 +3712,9 @@ export function Canvas({ client }: { client: GraphClient }) {
             ) : null}
           </div>
           {/* Inspector footer — sticky decision buttons */}
-          {(selectedWaitingApproval || selectedNeedsDecision || selectedIdleAfterReject) && gateDraft ? (
+          {inspectorPane === 'node' &&
+          (selectedWaitingApproval || selectedNeedsDecision || selectedIdleAfterReject) &&
+          gateDraft ? (
             <div className="inspector-footer">
               {selectedWaitingApproval ? (
                 <div className="decision-cluster" role="group" aria-label="Waiting for approval">
@@ -3897,7 +3972,29 @@ function routeWordClass(mode: TierDraft['mode']): string {
 }
 
 function routePanelNotice(notice: Notice): boolean {
-  return notice.code === errorCodes.invalidRoute || notice.code === errorCodes.invalidCredential
+  return notice.code.length > 0 && notice.message.length > 0
+}
+
+function renderStyleExemplars(previews: readonly StylePreview[]) {
+  return previews.map((preview) =>
+    preview.mediaType === textMediaType ? (
+      <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+        {preview.text}
+      </p>
+    ) : preview.url ? (
+      <img
+        key={preview.sha256}
+        className="style-exemplar style-exemplar-image"
+        aria-label="style exemplar"
+        alt="style exemplar"
+        src={preview.url}
+      />
+    ) : (
+      <p key={preview.sha256} className="style-exemplar" aria-label="style exemplar">
+        {preview.error}
+      </p>
+    ),
+  )
 }
 
 function noticeFrom(error: unknown): Notice {

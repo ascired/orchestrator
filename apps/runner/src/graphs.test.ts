@@ -306,6 +306,115 @@ test('the runner allows one origin and does not allow every origin', async () =>
   assert.notEqual(denied.headers.get('access-control-allow-origin'), 'http://evil.example')
 })
 
+test('a foreign origin cannot post or delete', async () => {
+  const { app, db } = setup()
+  const foreign = await app.request('/graphs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example' },
+    body: JSON.stringify({ schemaVersion: 1, nodes: [node], edges: [] }),
+  })
+  assert.equal(foreign.status, 403)
+  assert.deepEqual(await foreign.json(), {
+    error: { code: errorCodes.originRefused, message: 'That origin is refused.' },
+  })
+  assert.equal(count(db), 0)
+
+  const matching = await app.request('/graphs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ schemaVersion: 1, nodes: [node], edges: [] }),
+  })
+  assert.equal(matching.status, 200)
+  const saved = (await matching.json()) as GraphDocument
+  assert.equal(count(db), 1)
+
+  const removed = await app.request(deleteGraphPath(saved.id), {
+    method: 'DELETE',
+    headers: { Origin: 'http://evil.example' },
+  })
+  assert.equal(removed.status, 403)
+  assert.equal(((await removed.json()) as { error: { code: string } }).error.code, errorCodes.originRefused)
+  assert.equal(count(db), 1)
+
+  const tiers = tierApp()
+  assert.equal(
+    (await postCommand(tiers.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-kept' })).status,
+    200,
+  )
+  const cleared = await tiers.app.request(graphCommands.clearOpenRouterCredential.path, {
+    method: 'POST',
+    headers: { Origin: 'http://evil.example' },
+  })
+  assert.equal(cleared.status, 403)
+  assert.equal(storedSecret(tiers.db), 'sk-kept')
+})
+
+test('a two-tier save stores neither new row when the later tier is refused', async () => {
+  const { app, db } = tierApp()
+  const first = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+    concurrency: 1,
+  })
+  assert.equal(first.status, 200)
+  const refused = await postCommand(app, graphCommands.setTierRoute.path, [
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 0 },
+  ])
+  assert.equal(refused.status, 400)
+  assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-route')
+  assert.deepEqual(routeRows(db), [
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
+  ])
+  const saved = await postCommand(app, graphCommands.setTierRoute.path, [
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8/v1', concurrency: 2 },
+  ])
+  assert.equal(saved.status, 200)
+  assert.deepEqual(routeRows(db), [
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8/v1', concurrency: 2, model: 'local' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4, model: 'local' },
+  ])
+})
+
+test('an unsplit idle execution emits idle first', async () => {
+  const fixture = runFixture(async () => new Response('no', { status: 500 }))
+  try {
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: runCritic,
+            typeId: 'core.critic-text',
+            position: { x: 0, y: 0 },
+            config: { checklist: [{ itemId: 'item-1', text: 'voice' }], targetNodeId: '', bound: 0 },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const started = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+    })
+    assert.equal(started.status, 200)
+    const { runId } = (await started.json()) as { runId: string }
+    const events = fixture.runs.events(runId).filter((event) => event.graphNodeId === runCritic)
+    assert.equal(events[0]?.status, 'idle')
+    assert.equal(events[0]?.delta, null)
+    assert.deepEqual(events[0]?.artifacts, [])
+    assert.equal(events[0]?.tokenIn, null)
+    assert.equal(events[0]?.tokenOut, null)
+    assert.equal(events[0]?.runId, runId)
+    assert.equal(events[0]?.executionId.includes('.'), false)
+  } finally {
+    fixture.close()
+  }
+})
+
 test('the default bind is loopback and the data directory holds one sqlite file', async () => {
   assert.deepEqual(resolveConfig({}), {
     bind: '127.0.0.1',
@@ -2332,14 +2441,15 @@ test('a saved text node runs locally, keeps the snapshot, and omits secrets from
     assert.match(runId, uuid)
     await waitUntil(() => fixture.runs.settled(runId))
     const events = await readEvents(await fixture.app.request(`/runs/${runId}/events`))
-    assert.deepEqual(events.map((event) => event.status), ['queued', 'running', 'completed'])
-    assert.equal(events[0]?.delta, null)
-    assert.deepEqual(events[0]?.artifacts, [])
-    assert.equal(events[1]?.tokenIn, null)
-    assert.equal(events[1]?.tokenOut, null)
-    assert.equal(events[2]?.tokenIn, 3)
-    assert.equal(events[2]?.tokenOut, 5)
-    const artifact = events[2]?.artifacts[0]
+    const textEvents = events.filter((event) => event.graphNodeId === runNodeA)
+    assert.deepEqual(textEvents.map((event) => event.status), ['queued', 'running', 'completed'])
+    assert.equal(textEvents[0]?.delta, null)
+    assert.deepEqual(textEvents[0]?.artifacts, [])
+    assert.equal(textEvents[1]?.tokenIn, null)
+    assert.equal(textEvents[1]?.tokenOut, null)
+    assert.equal(textEvents[2]?.tokenIn, 3)
+    assert.equal(textEvents[2]?.tokenOut, 5)
+    const artifact = textEvents[2]?.artifacts[0]
     assert.ok(artifact)
     assert.equal(artifact.mediaType, textMediaType)
     assert.equal(artifact.meta.kind, 'corporate-letter')
@@ -4483,7 +4593,7 @@ test('a passed checklist waits for approval and stops', async () => {
     const events = fixture.runs.events(runId)
     assert.deepEqual(
       events.filter((event) => event.executionId === critic.id).map((event) => event.status),
-      ['validating', 'waiting for approval'],
+      ['idle', 'validating', 'waiting for approval'],
     )
     assert.equal(events.find((event) => event.status === 'waiting for approval')?.delta, null)
     const records = fixture.runs.records(runId)
@@ -4550,6 +4660,7 @@ test('a miss below the bound retries the same counter and the next pass stops', 
     assert.deepEqual(
       events.filter((event) => event.executionId === critic.id).map((event) => [event.status, event.delta]),
       [
+        ['idle', null],
         ['validating', null],
         ['retrying', 'too sharp'],
         ['validating', null],

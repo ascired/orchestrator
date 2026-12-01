@@ -9,6 +9,7 @@ type SqliteDatabase = InstanceType<typeof Database>
 
 export type TierRouteStore = {
   set(route: TierRoute): TierRoute
+  setMany(routes: readonly TierRoute[]): TierRoute[]
   list(): TierRoute[]
   credentialPresent(): boolean
   readCredential(): string | null
@@ -43,6 +44,8 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
       concurrency = excluded.concurrency,
       model = excluded.model`)
   const readRoutes = db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes')
+  const readRoute = db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes WHERE tier = ?')
+  const removeRoute = db.prepare('DELETE FROM tier_routes WHERE tier = ?')
   const readCredential = db.prepare('SELECT id FROM openrouter_credential WHERE id = 1')
   const readSecret = db.prepare('SELECT secret FROM openrouter_credential WHERE id = 1')
   const writeCredential = db.prepare(`INSERT INTO openrouter_credential (id, secret)
@@ -54,6 +57,40 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
     set(route) {
       writeRoute.run(route.tier, route.mode, route.target, route.concurrency, route.model)
       return route
+    },
+    setMany(routes) {
+      const ready: TierRoute[] = []
+      for (const route of routes) {
+        const parsed = tierRouteSchema.safeParse(route)
+        if (!parsed.success) {
+          throw new Error('invalid')
+        }
+        ready.push(parsed.data)
+      }
+      const previous = ready.map(
+        (route) => readRoute.get(route.tier) as TierRoute | undefined,
+      )
+      const apply = db.transaction(() => {
+        for (const route of ready) {
+          writeRoute.run(route.tier, route.mode, route.target, route.concurrency, route.model)
+        }
+      })
+      try {
+        apply()
+      } catch (error) {
+        const undo = db.transaction(() => {
+          for (let index = 0; index < ready.length; index += 1) {
+            const before = previous[index]
+            const tier = ready[index]?.tier
+            if (!tier) continue
+            if (!before) removeRoute.run(tier)
+            else writeRoute.run(before.tier, before.mode, before.target, before.concurrency, before.model)
+          }
+        })
+        undo()
+        throw error
+      }
+      return ready
     },
     list() {
       const rows = readRoutes.all() as TierRoute[]

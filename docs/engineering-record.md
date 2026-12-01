@@ -13,7 +13,7 @@ Living notes for a reader who was not in the build. Each entry is a step that ha
 **Documents.**
 
 - Requirements (final): `_bmad-output/planning-artifacts/prds/prd-orchestrator-2026-11-18/prd.md`.
-- UX (draft): `_bmad-output/planning-artifacts/ux-designs/ux-orchestrator-2026-11-18/`.
+- UX (final): `_bmad-output/planning-artifacts/ux-designs/ux-orchestrator-2026-11-18/`.
 - Architecture spine (final): `_bmad-output/planning-artifacts/architecture/architecture-orchestrator-2026-11-18/ARCHITECTURE-SPINE.md`.
 
-Runtime, local model weights, and which of the text, image, and vision tiers run locally are not chosen. They get their own entry when they are.
+Runtime, local model weights, which of the text, image, and vision tiers run locally, and the local adapter wire format are not chosen. They get their own entry when they are.

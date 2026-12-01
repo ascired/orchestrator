@@ -89,6 +89,15 @@ export type GraphClient = {
     concurrency?: number
     model?: string
   }): Promise<TierRoute>
+  setTierRoutes(
+    inputs: readonly {
+      tier: string
+      mode: string
+      target: string
+      concurrency?: number
+      model?: string
+    }[],
+  ): Promise<TierRoute[]>
   setOpenRouterCredential(secret: string): Promise<CredentialPresence>
   clearOpenRouterCredential(): Promise<CredentialPresence>
   startRun(input: StartRunBody): Promise<{ runId: string }>
@@ -295,6 +304,34 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       const parsed = tierRouteSchema.safeParse(body)
       if (!parsed.success) throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
       return parsed.data
+    },
+    async setTierRoutes(inputs) {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.setTierRoute.path}`, {
+        method: graphCommands.setTierRoute.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          inputs.map((input) => {
+            const payload: { tier: string; mode: string; target: string; concurrency?: number; model?: string } = {
+              tier: input.tier,
+              mode: input.mode,
+              target: input.target,
+            }
+            if (input.concurrency !== undefined) payload.concurrency = input.concurrency
+            if (input.model !== undefined) payload.model = input.model
+            return payload
+          }),
+        ),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      if (!Array.isArray(body)) throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
+      const routes: TierRoute[] = []
+      for (const item of body) {
+        const parsed = tierRouteSchema.safeParse(item)
+        if (!parsed.success) throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
+        routes.push(parsed.data)
+      }
+      return routes
     },
     async setOpenRouterCredential(secret) {
       const response = await fetchImpl(`${baseUrl}${graphCommands.setOpenRouterCredential.path}`, {

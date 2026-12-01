@@ -115,6 +115,7 @@ type CanvasClient = Omit<
   | 'deleteExemplar'
   | 'listTierRoutes'
   | 'setTierRoute'
+  | 'setTierRoutes'
   | 'setOpenRouterCredential'
   | 'clearOpenRouterCredential'
   | 'startRun'
@@ -142,6 +143,7 @@ type CanvasClient = Omit<
   deleteExemplar?: GraphClient['deleteExemplar']
   listTierRoutes?: GraphClient['listTierRoutes']
   setTierRoute?: GraphClient['setTierRoute']
+  setTierRoutes?: GraphClient['setTierRoutes']
   setOpenRouterCredential?: GraphClient['setOpenRouterCredential']
   clearOpenRouterCredential?: GraphClient['clearOpenRouterCredential']
   startRun?: GraphClient['startRun']
@@ -214,6 +216,14 @@ async function render(client: CanvasClient) {
       client.setTierRoute ??
       (async () => {
         throw new Error('set tier should not run')
+      }),
+    setTierRoutes:
+      client.setTierRoutes ??
+      (async (inputs) => {
+        if (!client.setTierRoute) throw new Error('set tier should not run')
+        const stored = []
+        for (const input of inputs) stored.push(await client.setTierRoute(input))
+        return stored
       }),
     setOpenRouterCredential:
       client.setOpenRouterCredential ??
@@ -1471,6 +1481,12 @@ test('dragging or clicking a critic handle aims that node and stores no edge', a
   await place('core.critic-text')
   const critic = graphNodes()[1]
   assert.ok(critic)
+  const pane = document.querySelector('.react-flow__pane')
+  assert.ok(pane instanceof HTMLElement)
+  await act(async () => {
+    pane.click()
+  })
+  assert.equal(document.querySelector('.inspector .field-control'), null)
   await act(async () => {
     portHandle(critic, 'source').dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
   })
@@ -1481,6 +1497,7 @@ test('dragging or clicking a critic handle aims that node and stores no edge', a
   assert.equal(flowEdgeIds(), '')
   assert.equal(document.querySelector('.return-stroke') instanceof SVGElement, true)
   assert.equal(textNode.classList.contains('selected'), true)
+  assert.ok(document.querySelector('.inspector .field-control'))
 
   await place('fixture.image')
   const image = graphNodes()[2]
@@ -1924,18 +1941,27 @@ test('the game.text inspector shows text exemplars and hides pngs', async () => 
     exemplarButton(textMediaType).click()
   })
   await act(async () => {
-    exemplarButton(pngMediaType).click()
+    document.querySelector<HTMLElement>('.react-flow__node')?.click()
   })
   const shown = [...document.querySelectorAll('[aria-label="style exemplar"]')]
   assert.equal(shown.length, 1)
   assert.equal(shown[0]?.textContent, 'Hold the tone.')
   assert.equal(shown[0]?.getAttribute('aria-label'), 'style exemplar')
+  assert.ok(document.querySelector('.inspector select'))
   const inspector = document.querySelector('.inspector')?.textContent ?? ''
   assert.equal(inspector.includes('PNG-BYTES-HIDDEN'), false)
   assert.equal(inspector.includes(pngMediaType), false)
   assert.equal(inspector.includes(pngSha), false)
   assert.equal(reads.includes(pngSha), false)
   assert.equal(reads.includes(textSha), true)
+  await act(async () => {
+    exemplarButton(pngMediaType).click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const listed = [...document.querySelectorAll('.inspector [aria-label="style exemplar"]')].map((item) => item.textContent)
+  assert.deepEqual(listed, ['Hold the tone.', 'Checksum did not match.'])
+  assert.equal((document.querySelector('.inspector')?.textContent ?? '').includes('PNG-BYTES-HIDDEN'), false)
+  assert.equal(reads.includes(pngSha), true)
   assert.match(document.querySelector('.exemplar-list')?.textContent ?? '', /image\/png/)
   assert.equal(document.querySelector('.canvas')?.getAttribute('data-exemplar-order'), `${textSha} ${pngSha}`)
   await view.cleanup()
@@ -2085,7 +2111,7 @@ test('the inspector switches between an exemplar and the node settings', async (
     document.querySelector<HTMLElement>('.react-flow__node')?.click()
   })
   assert.ok(document.querySelector('.inspector select'))
-  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]'), null)
+  assert.equal(document.querySelector('.inspector [aria-label="style exemplar"]')?.textContent, 'Hold the tone.')
   const pane = document.querySelector('.react-flow__pane')
   assert.ok(pane instanceof HTMLElement)
   await act(async () => {
@@ -4019,6 +4045,17 @@ test('waiting for approval offers Accept and Reject with accent Accept chrome', 
   assert.equal(document.querySelector('[aria-label="Needs decision"]'), null)
   const accept = button('Accept')
   assert.equal(accept.className, 'decision-accept')
+  const style = document.createElement('style')
+  style.textContent = css
+  document.head.appendChild(style)
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().replace(/\s/g, '')
+  const accentForeground = getComputedStyle(document.documentElement).getPropertyValue('--accent-foreground').trim().replace(/\s/g, '')
+  const computed = getComputedStyle(accept)
+  const background = computed.backgroundColor.replace(/\s/g, '')
+  const foreground = computed.color.replace(/\s/g, '')
+  assert.equal(background === 'rgb(14,107,86)' || background.toLowerCase() === accent.toLowerCase(), true)
+  assert.equal(foreground === 'rgb(255,255,255)' || foreground.toLowerCase() === accentForeground.toLowerCase(), true)
+  style.remove()
   assert.equal(button('Reject').className, 'decision-action')
   accept.focus()
   assert.equal(document.activeElement, accept)
@@ -5482,7 +5519,7 @@ test('game.portrait edits emotions, renders emotion list, shows style exemplars,
 
   const nodeEmotions = [...document.querySelectorAll('.react-flow__node .node-emotions li')].map((el) => el.textContent)
   assert.deepEqual(nodeEmotions, ['calm', 'angry'])
-  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 0)
+  assert.equal(document.querySelectorAll('img[aria-label="style exemplar"]').length, 1)
 
   await act(async () => {
     button('Start').click()
@@ -6543,5 +6580,240 @@ test('View critic output opens raw critic blob in live run and Accept shows Acce
   assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.textContent, 'Accepted ✓')
   assert.equal(document.querySelector<HTMLButtonElement>('.decision-accept')?.disabled, true)
   assert.equal(document.body.textContent?.includes('Accepted. Ready to export.'), true)
+  await view.cleanup()
+})
+
+test('Prior runs and Export store a typed OpenRouter key', async () => {
+  let secret = ''
+  const view = await render({
+    ...quietClient(),
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: secret !== '' }
+    },
+    async setOpenRouterCredential(value) {
+      secret = value
+      return { credentialPresent: true }
+    },
+    async listRuns() {
+      return []
+    },
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const credential = document.querySelector('[data-credential]')
+  assert.ok(credential instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(credential, 'sk-prior')
+  })
+  await act(async () => {
+    button('Prior runs').click()
+  })
+  assert.equal(secret, 'sk-prior')
+  assert.equal(credential.value, '')
+  assert.equal(document.querySelector('.tier-routes-panel'), null)
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const again = document.querySelector('[data-credential]')
+  assert.ok(again instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(again, 'sk-export')
+  })
+  await act(async () => {
+    button('Export').click()
+  })
+  assert.equal(secret, 'sk-export')
+  assert.equal(again.value, '')
+  await view.cleanup()
+})
+
+test('arrow keys leave a focused card in place and the card stays draggable', async () => {
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [listedType]
+    },
+  })
+  await place('fixture.sample')
+  const node = graphNodes()[0]
+  assert.ok(node)
+  const before = nodePosition(node)
+  const described = node.getAttribute('aria-describedby')
+  const description = described ? document.getElementById(described)?.textContent : ''
+  assert.equal(description, 'Press Enter to open the node. Press Tab to move to another node.')
+  assert.equal(/arrow|delete|space/i.test(description ?? ''), false)
+  node.focus()
+  await act(async () => {
+    node.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    node.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+  })
+  assert.deepEqual(nodePosition(node), before)
+  assert.equal(node.classList.contains('draggable'), true)
+  await view.cleanup()
+})
+
+test('one connect gesture keeps a single edge until the next pointerdown', async () => {
+  const view = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [linkedType]
+    },
+  })
+  await place('fixture.linked')
+  await place('fixture.linked')
+  const [first, second] = graphNodes()
+  assert.ok(first && second)
+  const pane = document.querySelector('.react-flow__pane')
+  assert.ok(pane instanceof HTMLElement)
+  await act(async () => {
+    pane.click()
+  })
+  assert.equal(document.querySelector('.inspector .field-control'), null)
+  const source = portHandle(first, 'source')
+  const target = portHandle(second, 'target')
+  await act(async () => {
+    source.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
+    source.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  await act(async () => {
+    target.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }))
+  })
+  const once = flowEdgeIds().split(' ').filter((id) => id !== '')
+  assert.equal(once.length, 1)
+  assert.ok(document.querySelector('.inspector .field-control'))
+  await act(async () => {
+    source.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  await act(async () => {
+    target.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }))
+  })
+  assert.equal(flowEdgeIds().split(' ').filter((id) => id !== '').length, 1)
+  assert.equal(text().includes('edge-refused'), false)
+  await act(async () => {
+    source.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }))
+    source.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+  })
+  await act(async () => {
+    target.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }))
+  })
+  assert.equal(flowEdgeIds().split(' ').filter((id) => id !== '').length, 1)
+  assert.match(text(), /edge-refused/)
+  await view.cleanup()
+})
+
+test('a tier save follows drafts that change while it is in flight and shows every refusal in the panel', async () => {
+  const seen: string[][] = []
+  let release: (() => void) | null = null
+  const stored = new Map<string, string>()
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoutes(inputs) {
+      seen.push(inputs.map((input) => `${input.tier}:${input.target}`))
+      if (seen.length === 1) await new Promise<void>((resolve) => { release = resolve })
+      if (inputs.some((input) => input.target === 'http://bad')) {
+        throw new GraphRequestError('list-failed', "Couldn't read the list.")
+      }
+      for (const input of inputs) stored.set(input.tier, input.target)
+      return inputs.map((input) => ({
+        tier: input.tier as 'text' | 'image' | 'vision',
+        mode: 'local' as const,
+        target: input.target,
+        concurrency: input.concurrency ?? 1,
+        model: 'local',
+      }))
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+  })
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:1/v1')
+  })
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+  })
+  await act(async () => {
+    setInputValue(tierTarget('image'), 'http://127.0.0.1:2/v1')
+  })
+  const save = document.querySelector('.tier-save')
+  assert.ok(save instanceof HTMLButtonElement)
+  await act(async () => {
+    save.click()
+  })
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'http://127.0.0.1:9/v1')
+  })
+  assert.ok(release)
+  await act(async () => {
+    release?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  assert.deepEqual(seen[0], ['text:http://127.0.0.1:1/v1', 'image:http://127.0.0.1:2/v1'])
+  assert.deepEqual(seen[1], ['text:http://127.0.0.1:9/v1', 'image:http://127.0.0.1:2/v1'])
+  assert.equal(stored.get('text'), 'http://127.0.0.1:9/v1')
+  assert.equal(stored.get('image'), 'http://127.0.0.1:2/v1')
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  await act(async () => {
+    setControlValue(tierMode('text'), 'local')
+    setInputValue(tierTarget('text'), 'http://bad')
+  })
+  const before = stored.get('text')
+  const refusedSave = document.querySelector('.tier-save')
+  assert.ok(refusedSave instanceof HTMLButtonElement)
+  await act(async () => {
+    refusedSave.click()
+  })
+  assert.equal(stored.get('text'), before)
+  assert.ok(document.querySelector('.tier-routes-panel'))
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /list-failed/)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /Couldn't read the list\./)
+  assert.equal(document.querySelector('.canvas-notices .notice'), null)
+  await view.cleanup()
+})
+
+test('the exemplar pane shows a png and hides the decision footer', async () => {
+  const pngBytes = Uint8Array.from(
+    Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    ),
+  )
+  const pngSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', pngBytes))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  const view = await render({
+    ...quietClient(),
+    async listExemplars() {
+      return [{ sha256: pngSha, mediaType: pngMediaType, byteLength: pngBytes.length }]
+    },
+    async readBlob() {
+      return pngBytes
+    },
+  })
+  await act(async () => {
+    exemplarButton(pngMediaType).click()
+    for (let attempt = 0; document.querySelector('img[aria-label="style exemplar"]') === null && attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const image = document.querySelector('img[aria-label="style exemplar"]')
+  assert.ok(image instanceof HTMLImageElement)
+  assert.match(image.getAttribute('src') ?? '', /^data:image\/png/)
+  assert.equal(document.querySelector('.inspector-footer'), null)
   await view.cleanup()
 })

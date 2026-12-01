@@ -147,6 +147,18 @@ export function createApp(options: {
       allowHeaders: ['Content-Type'],
     }),
   )
+  app.use('*', async (c, next) => {
+    const method = c.req.method
+    if (method !== 'POST' && method !== 'DELETE') {
+      await next()
+      return
+    }
+    const requestOrigin = c.req.header('Origin')
+    if (requestOrigin !== undefined && requestOrigin !== options.origin) {
+      return c.json(errorBody(errorCodes.originRefused, 'That origin is refused.'), 403)
+    }
+    await next()
+  })
 
   app.on(graphCommands.saveGraph.method, graphCommands.saveGraph.path, async (c) => {
     let body: unknown
@@ -373,6 +385,21 @@ export function createApp(options: {
     } catch {
       return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
     }
+    if (Array.isArray(body)) {
+      if (!tierRoutes) return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+      const routes: TierRoute[] = []
+      for (const item of body) {
+        const parsed = tierRouteSetSchema.safeParse(item)
+        const route = parsed.success ? storedRoute(parsed.data) : null
+        if (!route) return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+        routes.push(route)
+      }
+      try {
+        return c.json(tierRoutes.setMany(routes))
+      } catch {
+        return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
+      }
+    }
     const parsed = tierRouteSetSchema.safeParse(body)
     const route = parsed.success ? storedRoute(parsed.data) : null
     if (!route || !tierRoutes) return c.json(errorBody(errorCodes.invalidRoute, 'That route cannot be stored.'), 400)
@@ -490,7 +517,6 @@ export function createApp(options: {
     const statusByExecutionId = new Map(executions.map((execution) => [execution.id, execution.status]))
     for (const execution of plan.executions) {
       const storedStatus = statusByExecutionId.get(execution.id)
-      if (storedStatus !== 'queued' && !execution.criticClone) continue
       const status = storedStatus === 'queued' ? 'queued' : 'idle'
       runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, status, null, null, null, null))
     }
