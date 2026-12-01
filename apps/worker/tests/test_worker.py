@@ -131,6 +131,32 @@ def test_each_op_has_its_geometry():
     assert packed.size[1] % 2 == 0
 
 
+def test_resize_then_center_scales_a_large_image_instead_of_cropping_it():
+    image = _solid(1024, 1024, (10, 20, 30, 255))
+    image.putpixel((0, 0), (255, 0, 0, 255))
+    scaled = _open(
+        _post(
+            image,
+            [
+                {"op": "resize", "width": 64, "height": 64},
+                {"op": "center", "width": 64, "height": 64},
+            ],
+        )
+    )
+    cropped = _open(
+        _post(
+            image,
+            [
+                {"op": "center", "width": 64, "height": 64},
+                {"op": "resize", "width": 64, "height": 64},
+            ],
+        )
+    )
+    assert scaled.size == (64, 64)
+    assert scaled.getpixel((0, 0)) == (255, 0, 0, 255)
+    assert cropped.getpixel((0, 0)) != (255, 0, 0, 255)
+
+
 def test_ops_run_in_received_order():
     image = _solid(4, 2, (255, 0, 0, 255))
     body = _post(

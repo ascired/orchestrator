@@ -6,8 +6,8 @@ const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
 const knownKeys = [
   'remove-background',
   'crop',
-  'center',
   'resize',
+  'center',
   'palette',
   'pixel-grid',
   'atlas',
@@ -60,17 +60,6 @@ export function resolveGeometryOps(config: Record<string, unknown>): GeometryOp[
     })
   }
 
-  if (Object.hasOwn(config, 'center')) {
-    const value = config.center
-    if (!isRecord(value)) throw new Error('center must be an object.')
-    assertExactKeys(value, ['width', 'height'], 'center')
-    ops.push({
-      op: 'center',
-      width: requireInteger(value.width, 'center.width'),
-      height: requireInteger(value.height, 'center.height'),
-    })
-  }
-
   if (Object.hasOwn(config, 'resize')) {
     const value = config.resize
     if (!isRecord(value)) throw new Error('resize must be an object.')
@@ -79,6 +68,17 @@ export function resolveGeometryOps(config: Record<string, unknown>): GeometryOp[
       op: 'resize',
       width: requireInteger(value.width, 'resize.width'),
       height: requireInteger(value.height, 'resize.height'),
+    })
+  }
+
+  if (Object.hasOwn(config, 'center')) {
+    const value = config.center
+    if (!isRecord(value)) throw new Error('center must be an object.')
+    assertExactKeys(value, ['width', 'height'], 'center')
+    ops.push({
+      op: 'center',
+      width: requireInteger(value.width, 'center.width'),
+      height: requireInteger(value.height, 'center.height'),
     })
   }
 

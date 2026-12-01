@@ -78,3 +78,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-openrouter-image-and-provider-errors.md`
   summary: A 200 response that is not a single PNG still fails as "The model call failed." with no card text.
   evidence: `isPng` and `extractImageRef` throw `bad-result` without an HTTP status prefix, and `providerNote` stores only messages that start with a status code. `output_format: 'png'` is sent. A provider that returns JPEG anyway still shows a bare `failed`.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-game-pixel-inspector-and-resize-order.md`
+  summary: Escape and Tab on the remove-background checkbox do not use the inspector field key handler.
+  evidence: The checkbox never had `onKeyDown={onFieldKeyDown}`. Other inspector controls use it to return focus to the node on Escape and to move between `.field-control` elements on Tab. Native Tab still reaches the next control.

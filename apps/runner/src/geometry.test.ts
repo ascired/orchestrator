@@ -156,8 +156,8 @@ test('remove-background false is omitted and true is first when other ops exist'
     [
       { op: 'remove-background' },
       { op: 'crop', x: 1, y: 2, width: 3, height: 4 },
-      { op: 'center', width: 16, height: 16 },
       { op: 'resize', width: 32, height: 32 },
+      { op: 'center', width: 16, height: 16 },
       { op: 'palette', colors: ['#00ffaa'] },
       { op: 'pixel-grid', cellSize: 4 },
       { op: 'atlas', columns: 2, cellWidth: 8, cellHeight: 8 },

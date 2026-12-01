@@ -2236,7 +2236,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }, [client, selectedGate, selectedRunKey, selectedStatus, shouldLoadGateDraft])
   const selectedSchema = selectedType?.configSchema
-  const fields = schemaFields(selectedSchema)
+  const fields = inspectorFields(selected?.typeId, selectedSchema)
   const gateTargetType = gateDraft ? types.find((entry) => entry.typeId === gateDraft.targetTypeId) : undefined
   const gateTargetFields = schemaFields(gateTargetType?.configSchema)
   const portraitCriticNodeIds =
@@ -3430,7 +3430,7 @@ export function Canvas({ client }: { client: GraphClient }) {
                   }
                   if (field.kind === 'boolean') {
                     return (
-                      <label className="field-label" key={field.key}>
+                      <label className="field-label field-check" key={field.key}>
                         {field.title}
                         <input
                           className="field-control"
@@ -3446,32 +3446,35 @@ export function Canvas({ client }: { client: GraphClient }) {
                   }
                   if (field.kind === 'integer-object') {
                     const record = isRecord(stored) ? stored : {}
+                    const paired = pairedGeometryKeys.has(field.key)
+                    const properties = field.properties.map((property) => {
+                      const current = record[property.key]
+                      const span = field.key === 'atlas' && property.key === 'columns'
+                      return (
+                        <label className={span ? 'field-label field-span' : 'field-label'} key={property.key}>
+                          {property.title}
+                          <input
+                            className="field-control"
+                            aria-label={`${field.title} ${property.title}`}
+                            placeholder={controlPlaceholder(property.key, property.title, 'integer-property')}
+                            value={typeof current === 'number' ? String(current) : ''}
+                            onChange={(event) => {
+                              writeIntegerProperty(
+                                field.key,
+                                property.key,
+                                event.target.value,
+                                field.properties.map((item) => item.key),
+                              )
+                            }}
+                            onKeyDown={onFieldKeyDown}
+                          />
+                        </label>
+                      )
+                    })
                     return (
                       <div className="field-label" key={field.key}>
                         {field.title}
-                        {field.properties.map((property) => {
-                          const current = record[property.key]
-                          return (
-                            <label className="field-label" key={property.key}>
-                              {property.title}
-                              <input
-                                className="field-control"
-                                aria-label={`${field.title} ${property.title}`}
-                                placeholder={controlPlaceholder(property.key, property.title, 'integer-property')}
-                                value={typeof current === 'number' ? String(current) : ''}
-                                onChange={(event) => {
-                                  writeIntegerProperty(
-                                    field.key,
-                                    property.key,
-                                    event.target.value,
-                                    field.properties.map((item) => item.key),
-                                  )
-                                }}
-                                onKeyDown={onFieldKeyDown}
-                              />
-                            </label>
-                          )
-                        })}
+                        {paired ? <div className="field-pair-grid">{properties}</div> : properties}
                       </div>
                     )
                   }
@@ -4467,6 +4470,27 @@ function controlPlaceholder(
   if (key === 'character') return 'Character name'
   if (key === 'targetNodeId') return 'Id of the node this critic aims at'
   return `Enter ${title}`
+}
+
+const pixelInspectorOrder = [
+  'remove-background',
+  'crop',
+  'resize',
+  'center',
+  'palette',
+  'pixel-grid',
+  'atlas',
+]
+
+const pairedGeometryKeys = new Set(['crop', 'resize', 'center', 'atlas'])
+
+function inspectorFields(typeId: string | undefined, schema: Record<string, unknown> | undefined): SchemaField[] {
+  const fields = schemaFields(schema)
+  if (typeId !== 'game.pixel') return fields
+  const rank = new Map(pixelInspectorOrder.map((key, index) => [key, index]))
+  return [...fields].sort(
+    (left, right) => (rank.get(left.key) ?? fields.length) - (rank.get(right.key) ?? fields.length),
+  )
 }
 
 function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[] {

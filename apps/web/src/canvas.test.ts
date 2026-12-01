@@ -6399,10 +6399,10 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
     'crop y',
     'crop width',
     'crop height',
-    'center width',
-    'center height',
     'resize width',
     'resize height',
+    'center width',
+    'center height',
     'pixel-grid cellSize',
     'atlas columns',
     'atlas cellWidth',
@@ -6412,6 +6412,12 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
   const checkbox = document.querySelector('.inspector input[type="checkbox"]')
   assert.ok(checkbox instanceof HTMLInputElement)
   assert.equal(checkbox.checked, false)
+  assert.equal(checkbox.parentElement?.classList.contains('field-check'), true)
+  assert.ok(document.querySelector('.inspector input[aria-label="crop x"]')?.closest('.field-pair-grid'))
+  assert.ok(document.querySelector('.inspector input[aria-label="resize width"]')?.closest('.field-pair-grid'))
+  assert.ok(document.querySelector('.inspector input[aria-label="center width"]')?.closest('.field-pair-grid'))
+  assert.ok(document.querySelector('.inspector input[aria-label="atlas columns"]')?.closest('.field-span'))
+  assert.ok(document.querySelector('.inspector input[aria-label="atlas cellWidth"]')?.closest('.field-pair-grid'))
   await act(async () => {
     button('Save').click()
   })
