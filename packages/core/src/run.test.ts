@@ -437,6 +437,41 @@ const validPng = Buffer.from(
   'hex',
 )
 
+test('a node waits for every edge on one port and receives those artifacts in order', async () => {
+  const left = '00000000-0000-4000-8000-0000000000d1'
+  const right = '00000000-0000-4000-8000-0000000000d2'
+  const joined = '00000000-0000-4000-8000-0000000000d3'
+  const started: string[] = []
+  const inputsSeen: string[][] = []
+  await runTextNodes({
+    nodes: [left, right, joined].map((id) => ({ id, typeId: 'game.text' })),
+    edges: [
+      { source: left, target: joined, targetPort: 'text' },
+      { source: right, target: joined, targetPort: 'text' },
+    ],
+    inputPorts: () => [{ id: 'text', required: false }],
+    isText: () => true,
+    localLimit: 1,
+    needsPermit: () => false,
+    initialStatuses: new Map<string, 'completed' | 'queued'>([
+      [left, 'completed'],
+      [right, 'queued'],
+      [joined, 'queued'],
+    ]),
+    initialOutputs: new Map([[left, ref('left')]]),
+    async execute(nodeId, inputs) {
+      started.push(nodeId)
+      inputsSeen.push(inputs.map((item) => item.sha256))
+      return { ref: ref(nodeId), tokenIn: null, tokenOut: null }
+    },
+    onRunning() {},
+    onCompleted() {},
+    onFailed() {},
+  })
+  assert.deepEqual(started, [right, joined])
+  assert.deepEqual(inputsSeen[1], [ref('left').sha256, ref(right).sha256])
+})
+
 test('image tier routes local and openrouter calls, enforces credential/unset, and rejects bad counts', async () => {
   const pngExemplar = sha('png-exemplar')
   const calls: { url: string; init: RequestInit | undefined }[] = []

@@ -86,6 +86,8 @@ test('game.pixel is registered and the worker is the Python geometry app', () =>
   assert.ok(pixel)
   assert.equal(pixel.targetMediaType, null)
   assert.equal(pixel.split, undefined)
+  assert.equal(pixel.join?.({}), false)
+  assert.equal(pixel.join?.({ atlas: { columns: 2, cellWidth: 8, cellHeight: 8 } }), true)
   assert.deepEqual(pixel.configSchema, geometrySettingsSchema)
   assert.deepEqual(pixel.ports, [
     { id: 'image', direction: 'in', mediaType: 'image', required: true },

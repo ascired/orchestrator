@@ -22,6 +22,7 @@ export type TypeRegistrar = {
       config: Record<string, unknown>
       meta: Record<string, string>
     }[]
+    join?: (config: Record<string, unknown>) => boolean
   }): void
 }
 
@@ -129,6 +130,7 @@ export function register(registrar: TypeRegistrar): void {
       { id: 'image', direction: 'out', mediaType: 'image', required: true },
     ],
     targetMediaType: null,
+    join: (config) => Object.hasOwn(config, 'atlas'),
   })
 }
 

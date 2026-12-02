@@ -63,15 +63,20 @@ export async function runTextNodes(options: {
 
   const incoming = (nodeId: string) => options.edges.filter((edge) => edge.target === nodeId)
 
+  const portEdges = (nodeId: string, portId: string) =>
+    options.edges.filter((item) => item.target === nodeId && item.targetPort === portId)
+
   const ready = (node: SchedNode) => {
     for (const port of options.inputPorts(node.typeId)) {
-      const edge = options.edges.find((item) => item.target === node.id && item.targetPort === port.id)
-      if (!edge) {
+      const edges = portEdges(node.id, port.id)
+      if (edges.length === 0) {
         if (port.required) return false
         continue
       }
-      if (options.holdsDownstream?.(edge.source)) return false
-      if (status.get(edge.source) !== 'completed' || !outputs.has(edge.source)) return false
+      for (const edge of edges) {
+        if (options.holdsDownstream?.(edge.source)) return false
+        if (status.get(edge.source) !== 'completed' || !outputs.has(edge.source)) return false
+      }
     }
     return true
   }
@@ -79,10 +84,10 @@ export async function runTextNodes(options: {
   const inputsFor = (node: SchedNode) => {
     const refs: ArtifactRef[] = []
     for (const port of options.inputPorts(node.typeId)) {
-      const edge = options.edges.find((item) => item.target === node.id && item.targetPort === port.id)
-      if (!edge) continue
-      const ref = outputs.get(edge.source)
-      if (ref) refs.push(ref)
+      for (const edge of portEdges(node.id, port.id)) {
+        const ref = outputs.get(edge.source)
+        if (ref) refs.push(ref)
+      }
     }
     return refs
   }

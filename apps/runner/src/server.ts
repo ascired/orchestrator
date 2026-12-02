@@ -6,6 +6,7 @@ import { serve, type ServerType } from '@hono/node-server'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import {
   CountedFailure,
+  DAGRunner,
   cacheKey,
   createExecutionPlan,
   createGateway,
@@ -19,6 +20,7 @@ import {
   type ExecutionPlan,
   type PlanExecution,
   type Registry,
+  type RunCacheOptions,
   type SchedulerControl,
   type TextOutcome,
   type TextRoute,
@@ -494,6 +496,15 @@ export function createApp(options: {
     const routes = tierRoutes.list()
     const runId = randomUUID().toLowerCase()
     const exemplarSha256s = [...parsed.data.exemplarSha256s]
+    const bypassCache = parsed.data.bypassCache === true
+    const bypassNodeIds = parsed.data.bypassNodeIds
+    const cacheOptions: RunCacheOptions | undefined =
+      bypassCache || (bypassNodeIds !== undefined && bypassNodeIds.length > 0)
+        ? {
+            ...(bypassCache ? { bypassCache: true } : {}),
+            ...(bypassNodeIds !== undefined && bypassNodeIds.length > 0 ? { bypassNodeIds } : {}),
+          }
+        : undefined
     try {
       runs.create({
         id: runId,
@@ -510,6 +521,8 @@ export function createApp(options: {
         bibleVersionId: parsed.data.bibleVersionId,
         exemplarSha256s,
         at: new Date().toISOString(),
+        ...(bypassCache ? { cacheBypassed: true } : {}),
+        ...(bypassNodeIds !== undefined && bypassNodeIds.length > 0 ? { bypassedNodeIds: bypassNodeIds } : {}),
       })
     } catch {
       return c.json(errorBody(errorCodes.invalidGraph, 'The graph document is invalid.'), 400)
@@ -527,6 +540,7 @@ export function createApp(options: {
         blobs,
         tierRoutes,
         cache: options.cache,
+        cacheOptions,
         registry: options.registry,
         fetchImpl: options.fetchImpl ?? fetch,
         workerBaseUrl,
@@ -1172,11 +1186,20 @@ function launchTextRun(input: {
   blobs: BlobStore
   tierRoutes: TierRouteStore
   cache?: CacheStore
+  cacheOptions?: RunCacheOptions
   registry: Registry
   fetchImpl: typeof fetch
   workerBaseUrl: string
 }): Promise<void> {
   const snapshot = storedSnapshot(input.runs.snapshot(input.runId))
+  const dag = input.cache
+    ? new DAGRunner({
+        get: (key) => input.cache?.get(key) ?? null,
+        set: (key, value) => {
+          input.cache?.put(key, value)
+        },
+      })
+    : null
   if (!snapshot) {
     if (input.claimedExecutionId) {
       const execution = input.runs.executions(input.runId).find((item) => item.id === input.claimedExecutionId)
@@ -1229,6 +1252,20 @@ function launchTextRun(input: {
   const shouldSkipLookup = (executionId: string) => skipLookup.has(executionId) || retries.has(executionId)
   const shouldSkipCriticLookup = (targetId: string) =>
     shouldSkipLookup(targetId) || (input.restartCritic === true && claimed === targetId)
+  const cachedGenerator = (nodeId: string, key: string): ArtifactRef | undefined => {
+    if (!dag || shouldSkipLookup(nodeId)) return undefined
+    const execution = executionById.get(nodeId)
+    const hit = dag.read(key, execution ? [execution.id, execution.graphNodeId] : [nodeId], input.cacheOptions)
+    const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
+    if (!stored) return undefined
+    try {
+      input.blobs.read(stored.sha256)
+      cacheHits.add(nodeId)
+      return stored
+    } catch {
+      return undefined
+    }
+  }
 
   const emit = (
     execution: PlanExecution,
@@ -1356,19 +1393,8 @@ function launchTextRun(input: {
           exemplarSha256s: pngExemplars,
           binding: imageBinding,
         })
-        if (input.cache && !shouldSkipLookup(nodeId)) {
-          const hit = input.cache.get(iconKey)
-          const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
-          if (stored) {
-            try {
-              input.blobs.read(stored.sha256)
-              cacheHits.add(nodeId)
-              return { ref: stored, tokenIn: null, tokenOut: null }
-            } catch {
-              // Missing blob: treat as a miss and run live.
-            }
-          }
-        }
+        const storedIcon = cachedGenerator(nodeId, iconKey)
+        if (storedIcon) return { ref: storedIcon, tokenIn: null, tokenOut: null }
         if (!image) throw new Error('The image route is unset.')
         const executionId = execution.id
         let tokenIn: number | null = null
@@ -1452,24 +1478,15 @@ function launchTextRun(input: {
           exemplarSha256s: [],
           binding: '',
         })
-        if (input.cache && !shouldSkipLookup(nodeId)) {
-          const hit = input.cache.get(pixelKey)
-          const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
-          if (stored) {
-            try {
-              input.blobs.read(stored.sha256)
-              cacheHits.add(nodeId)
-              return { ref: stored, tokenIn: null, tokenOut: null }
-            } catch {
-              // Missing blob: treat as a miss and run live.
-            }
-          }
-        }
-        const inputRef = inputs[0]
+        const storedPixel = cachedGenerator(nodeId, pixelKey)
+        if (storedPixel) return { ref: storedPixel, tokenIn: null, tokenOut: null }
+        const frameRefs = inputs.map((item) => item.sha256)
+        const inputRef = frameRefs[0]
         if (!inputRef) throw new Error('The geometry input is missing.')
         const sha256 = await runGeometry({
           config: execution.config,
-          inputRef: inputRef.sha256,
+          inputRef,
+          inputRefs: Object.hasOwn(execution.config, 'atlas') ? frameRefs : undefined,
           readBytes(hash) {
             const read = input.blobs.read(hash)
             return { bytes: read.bytes, mediaType: read.mediaType }
@@ -1513,19 +1530,8 @@ function launchTextRun(input: {
         exemplarSha256s: textExemplars,
         binding: textBinding,
       })
-      if (input.cache && !shouldSkipLookup(nodeId)) {
-        const hit = input.cache.get(generatorKey)
-        const stored = hit && isCachedGeneratorValue(hit) ? hit.refs[0] : undefined
-        if (stored) {
-          try {
-            input.blobs.read(stored.sha256)
-            cacheHits.add(nodeId)
-            return { ref: stored, tokenIn: null, tokenOut: null }
-          } catch {
-            // Missing blob: treat as a miss and run live.
-          }
-        }
-      }
+      const storedText = cachedGenerator(nodeId, generatorKey)
+      if (storedText) return { ref: storedText, tokenIn: null, tokenOut: null }
       if (!route) throw new Error('The text route is unset.')
       const executionId = execution.id
       let tokenIn: number | null = null
@@ -1603,8 +1609,8 @@ function launchTextRun(input: {
       latestRef.set(nodeId, outcome.ref)
       const isPackImage = execution.typeId === 'game.icon' || execution.typeId === 'game.portrait'
       const isPixel = execution.typeId === 'game.pixel'
-      if (input.cache && (isPackImage || isPixel || !imageOutput(execution.typeId, input.registry))) {
-        input.cache.put(
+      if (dag && (isPackImage || isPixel || !imageOutput(execution.typeId, input.registry))) {
+        dag.write(
           cacheKey({
             typeId: execution.typeId,
             config: execution.config,
@@ -1721,6 +1727,8 @@ function launchTextRun(input: {
         spent,
         holding,
         skipLookup: shouldSkipCriticLookup(execution.id),
+        dag,
+        cacheOptions: input.cacheOptions,
         retryTarget,
         emit,
       })
@@ -1877,6 +1885,8 @@ async function judgeTarget(options: {
   spent: Map<string, number>
   holding: Set<string>
   skipLookup: boolean
+  dag: DAGRunner | null
+  cacheOptions?: RunCacheOptions
   retryTarget: (
     execution: PlanExecution,
     critic: PlanExecution,
@@ -1907,8 +1917,8 @@ async function judgeTarget(options: {
     exemplarSha256s: exemplars,
     binding,
   })
-  if (input.cache && !options.skipLookup) {
-    const hit = input.cache.get(criticCacheKey)
+  if (options.dag && !options.skipLookup) {
+    const hit = options.dag.read(criticCacheKey, [critic.id, critic.graphNodeId], options.cacheOptions)
     if (isCachedCriticValue(hit)) {
       options.emit(critic, 'validating', null, null, null, null)
       input.runs.append(input.runId, {
@@ -2000,7 +2010,7 @@ async function judgeTarget(options: {
   })
   const missed = rows.filter((row) => row.result === 'missed')
   if (missed.length === 0) {
-    input.cache?.put(criticCacheKey, { kind: 'critic', rows })
+    options.dag?.write(criticCacheKey, { kind: 'critic', rows })
     options.emit(critic, 'waiting for approval', null, null, result.tokenIn, result.tokenOut)
     options.holding.delete(execution.id)
     return

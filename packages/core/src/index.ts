@@ -15,6 +15,8 @@ export { createExecutionPlan, InvalidExecutionPlanError } from './execution-plan
 export type { ExecutionPlan, PlanEdge, PlanExecution } from './execution-plan.ts'
 export { CountedFailure, createGateway, GatewayError } from './gateway.ts'
 export type { Gateway, GatewaySuccess, TextRoute } from './gateway.ts'
+export { DAGRunner, cacheReadSkipped } from './dag-runner.ts'
+export type { DagNode, RunCache, RunCacheOptions } from './dag-runner.ts'
 export { runTextNodes } from './scheduler.ts'
 export type { SchedulerControl, TextOutcome } from './scheduler.ts'
 export {

@@ -366,6 +366,8 @@ export const startRunBodySchema = z
     graphId: lowercaseUuid,
     bibleVersionId: lowercaseUuid.nullable(),
     exemplarSha256s: z.array(sha256Hex),
+    bypassCache: z.boolean().optional(),
+    bypassNodeIds: z.array(z.string().min(1)).optional(),
   })
   .strict()
 
@@ -507,6 +509,8 @@ export const openRunRecordSchema = z
     tokenIn: z.number().int().nullable().optional(),
     tokenOut: z.number().int().nullable().optional(),
     errorMessage: z.string().min(1).max(300).optional(),
+    cacheBypassed: z.boolean().optional(),
+    bypassedNodeIds: z.array(z.string().min(1)).optional(),
   })
   .strict()
 
@@ -525,6 +529,8 @@ export const runSummarySchema = z
     at: z.string(),
     routes: z.string(),
     hostedCost: z.string(),
+    cacheBypassed: z.boolean().optional(),
+    bypassedNodeIds: z.array(z.string().min(1)).optional(),
   })
   .strict()
 

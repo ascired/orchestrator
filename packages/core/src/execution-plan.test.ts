@@ -70,6 +70,79 @@ test('independent split schemas can reuse the same $id', () => {
   assert.deepEqual(result.executions.map((execution) => execution.id), [`${firstNodeId}.0`, `${secondNodeId}.0`])
 })
 
+test('a join keeps one execution and fans every upstream image into it in order', () => {
+  const sourceId = firstNodeId
+  const pixelId = secondNodeId
+  const edgeId = '00000000-0000-4000-8000-0000000000e1'
+  const graph: GraphDocument = {
+    schemaVersion: 1,
+    id: '00000000-0000-4000-8000-0000000000aa',
+    name: 'Plan',
+    nodes: [
+      { id: sourceId, typeId: 'fixture.first', position: { x: 0, y: 0 }, config: {} },
+      {
+        id: pixelId,
+        typeId: 'fixture.second',
+        position: { x: 40, y: 0 },
+        config: { atlas: { columns: 2 } },
+      },
+    ],
+    edges: [
+      { id: edgeId, source: sourceId, sourcePort: 'image', target: pixelId, targetPort: 'image' },
+    ],
+  }
+  const joined = plan(graph, [
+    type('fixture.first', () => [
+      { config: {}, meta: { emotion: 'calm' } },
+      { config: {}, meta: { emotion: 'angry' } },
+    ]),
+    {
+      ...type('fixture.second', () => [{ config: {}, meta: {} }]),
+      split: undefined,
+      join: (config) => Object.hasOwn(config, 'atlas'),
+    },
+  ])
+  assert.deepEqual(
+    joined.executions.map((execution) => execution.id),
+    [`${sourceId}.0`, `${sourceId}.1`, '00000000-0000-4000-8000-0000000000ff'],
+  )
+  assert.deepEqual(joined.edges.map((edge) => [edge.source, edge.target]), [
+    [`${sourceId}.0`, '00000000-0000-4000-8000-0000000000ff'],
+    [`${sourceId}.1`, '00000000-0000-4000-8000-0000000000ff'],
+  ])
+
+  const zipped = plan(graph, [
+    type('fixture.first', () => [
+      { config: {}, meta: { emotion: 'calm' } },
+      { config: {}, meta: { emotion: 'angry' } },
+    ]),
+    { ...type('fixture.second', () => [{ config: {}, meta: {} }]), split: undefined },
+  ])
+  assert.deepEqual(zipped.edges.map((edge) => [edge.source, edge.target]), [
+    [`${sourceId}.0`, `${pixelId}.0`],
+    [`${sourceId}.1`, `${pixelId}.1`],
+  ])
+})
+
+test('a throwing join refuses the plan', () => {
+  const graph = document({}, {})
+  graph.edges = []
+  assert.throws(
+    () =>
+      plan(graph, [
+        type('fixture.first', () => [{ config: {}, meta: {} }]),
+        {
+          ...type('fixture.second', () => [{ config: {}, meta: {} }]),
+          split: undefined,
+          join: () => {
+            throw new Error('join failed')
+          },
+        },
+      ]),
+    InvalidExecutionPlanError,
+  )
+})
+
 test('non-enumerable config and meta properties are not JSON-compatible', () => {
   const config = {}
   Object.defineProperty(config, 'hidden', { value: 'config' })

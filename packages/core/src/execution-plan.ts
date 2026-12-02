@@ -84,6 +84,10 @@ export function createExecutionPlan(input: {
       indexedNodes.add(node.id)
       continue
     }
+    if (joinsInputs(definition, node.config)) {
+      counts.set(node.id, 1)
+      continue
+    }
     const expanded = [...new Set(incomingCounts.filter((count) => count > 1))]
     if (expanded.length > 1) throw new InvalidExecutionPlanError()
     counts.set(node.id, expanded[0] ?? 1)
@@ -162,12 +166,31 @@ export function createExecutionPlan(input: {
           targetPort: edge.targetPort,
         })
       }
+    } else if (targetCount === 1 && sourceCount > 1) {
+      const target = targets[0] ?? ''
+      for (const source of sources) {
+        edges.push({
+          source,
+          sourcePort: edge.sourcePort,
+          target,
+          targetPort: edge.targetPort,
+        })
+      }
     } else {
       throw new InvalidExecutionPlanError()
     }
   }
 
   return { executions, edges }
+}
+
+function joinsInputs(definition: NodeTypeDefinition, config: Record<string, unknown>): boolean {
+  if (!definition.join) return false
+  try {
+    return definition.join(structuredClone(config)) === true
+  } catch {
+    throw new InvalidExecutionPlanError()
+  }
 }
 
 function topologicalNodes(document: GraphDocument): GraphNode[] {

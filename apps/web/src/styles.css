@@ -557,8 +557,29 @@ select:focus {
   color: var(--muted);
 }
 
-.inspector-node-delete {
+.inspector-header-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspector-reroll {
+  height: 28px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.inspector-reroll:hover {
+  background: var(--surface);
+}
+
+.inspector-node-delete {
   height: 28px;
   padding: 2px 10px;
   font-size: 12px;
@@ -721,6 +742,7 @@ textarea::placeholder {
 /* ── Buttons: shared base ───────────────────────────────────────── */
 
 .start,
+.run-without-cache,
 .save,
 .place,
 .graphs-open,
@@ -749,6 +771,7 @@ textarea::placeholder {
   cursor: pointer;
 }
 
+.run-without-cache,
 .save,
 .place,
 .graphs-open,
@@ -772,6 +795,7 @@ textarea::placeholder {
   color: var(--ink);
 }
 
+.run-without-cache:hover,
 .save:hover,
 .place:hover,
 .graphs-open:hover,
@@ -1477,6 +1501,15 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
+.prior-run-bypass {
+  flex: 0 0 auto;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
 .prior-run-badge {
   flex: 0 0 auto;
   padding: 1px 6px;
@@ -2167,6 +2200,8 @@ textarea::placeholder {
 [data-theme="dark"] .bible-text,
 [data-theme="dark"] .node-type-ids li,
 [data-theme="dark"] .theme-toggle:hover,
+[data-theme="dark"] .run-without-cache:hover,
+[data-theme="dark"] .inspector-reroll:hover,
 [data-theme="dark"] .save:hover,
 [data-theme="dark"] .place:hover,
 [data-theme="dark"] .graphs-open:hover,

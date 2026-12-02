@@ -131,6 +131,41 @@ def test_each_op_has_its_geometry():
     assert packed.size[1] % 2 == 0
 
 
+def test_atlas_places_each_source_image_in_its_own_cell():
+    left = _solid(4, 4, (0, 0, 255, 255))
+    left.putpixel((0, 0), (255, 0, 0, 255))
+    right = _solid(2, 2, (0, 255, 0, 255))
+    third = _solid(2, 2, (255, 255, 0, 255))
+    ops = [{"op": "atlas", "columns": 2, "cellWidth": 2, "cellHeight": 2}]
+    response = client.post(
+        "/run",
+        files=[
+            ("source", ("left.png", _png(left), "image/png")),
+            ("source", ("right.png", _png(right), "image/png")),
+        ],
+        data={"ops": json.dumps(ops)},
+    )
+    assert response.status_code == 200, response.text
+    packed = _open(response.content)
+    assert packed.size == (4, 2)
+    assert packed.getpixel((0, 0)) == (255, 0, 0, 255)
+    assert packed.getpixel((2, 0)) == (0, 255, 0, 255)
+
+    wrapped = client.post(
+        "/run",
+        files=[
+            ("source", ("left.png", _png(left), "image/png")),
+            ("source", ("right.png", _png(right), "image/png")),
+            ("source", ("third.png", _png(third), "image/png")),
+        ],
+        data={"ops": json.dumps(ops)},
+    )
+    sheet = _open(wrapped.content)
+    assert sheet.size == (4, 4)
+    assert sheet.getpixel((0, 2)) == (255, 255, 0, 255)
+    assert sheet.getpixel((2, 2))[3] == 0
+
+
 def test_resize_then_center_scales_a_large_image_instead_of_cropping_it():
     image = _solid(1024, 1024, (10, 20, 30, 255))
     image.putpixel((0, 0), (255, 0, 0, 255))

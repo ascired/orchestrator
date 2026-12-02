@@ -676,7 +676,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     return () => clearTimeout(timer)
   }, [rfNodes])
 
-  async function startGraph() {
+  async function startGraph(cache?: { bypassCache?: boolean; bypassNodeIds?: string[] }) {
     if (starting.current) return
     starting.current = true
     try {
@@ -692,6 +692,8 @@ export function Canvas({ client }: { client: GraphClient }) {
           graphId: current.id,
           bibleVersionId: pinnedId === '' ? null : pinnedId,
           exemplarSha256s: exemplars.map((item) => item.sha256),
+          ...(cache?.bypassCache === true ? { bypassCache: true } : {}),
+          ...(cache?.bypassNodeIds && cache.bypassNodeIds.length > 0 ? { bypassNodeIds: cache.bypassNodeIds } : {}),
         })
         stopRun.current?.()
         activeRunId.current = started.runId
@@ -2079,6 +2081,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
   const selectedRuns = selected ? runsByNode.get(selected.id) ?? [] : []
   const selectedType = selected ? types.find((entry) => entry.typeId === selected.typeId) : undefined
+  const canRerollSelected = selectedType != null && selectedType.targetMediaType == null && rerollablePorts(selectedType)
   const selectedStatus = aggregateExecutionStatus(selectedRuns.map((run) => run.status))
   const selectedGate =
     selectedType?.targetMediaType != null &&
@@ -2673,6 +2676,14 @@ export function Canvas({ client }: { client: GraphClient }) {
                                   {`${badge.tier}: ${badge.mode}`}
                                 </span>
                               ))}
+                              {run.cacheBypassed === true ? (
+                                <span className="prior-run-bypass">Run without cache</span>
+                              ) : null}
+                              {run.bypassedNodeIds && run.bypassedNodeIds.length > 0 ? (
+                                <span className="prior-run-bypass">
+                                  {`Rerolled ${run.bypassedNodeIds.map((id) => id.slice(0, 8)).join(', ')}`}
+                                </span>
+                              ) : null}
                             </span>
                             <span className="u-clip">{fullTitle}</span>
                             <span className="u-clip">{run.routes}</span>
@@ -2726,6 +2737,18 @@ export function Canvas({ client }: { client: GraphClient }) {
           onClick={() => (exportOpen ? closeExport() : void openExport())}
         >
           Export
+        </button>
+        <button
+          type="button"
+          className="run-without-cache"
+          onClick={() => void startGraph({ bypassCache: true })}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            void startGraph({ bypassCache: true })
+          }}
+        >
+          Run without cache
         </button>
         <button
           type="button"
@@ -3313,14 +3336,25 @@ export function Canvas({ client }: { client: GraphClient }) {
                 const tokens = latest ? tokenText(latest.tokenIn, latest.tokenOut) : ''
                 return tokens ? <span className="inspector-cost">{tokens}</span> : null
               })()}
-              <button
-                type="button"
-                className="inspector-node-delete"
-                aria-label="Delete node"
-                onClick={() => deleteSelectedNode()}
-              >
-                Delete node
-              </button>
+              <div className="inspector-header-actions">
+                {canRerollSelected ? (
+                  <button
+                    type="button"
+                    className="inspector-reroll"
+                    onClick={() => void startGraph({ bypassNodeIds: [selected.id] })}
+                  >
+                    Reroll
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="inspector-node-delete"
+                  aria-label="Delete node"
+                  onClick={() => deleteSelectedNode()}
+                >
+                  Delete node
+                </button>
+              </div>
             </div>
           ) : null}
           {/* Inspector body — scrollable */}
@@ -4557,6 +4591,12 @@ function defaultConfig(schema: Record<string, unknown>): Record<string, unknown>
     } else if (field.kind === 'checklist' || field.kind === 'string-array') config[field.key] = []
   }
   return config
+}
+
+function rerollablePorts(type: NodeTypeEntry): boolean {
+  return type.ports.some(
+    (port) => port.direction === 'out' && (port.mediaType === 'text' || port.mediaType === 'image'),
+  )
 }
 
 function isImageOutputNode(types: readonly NodeTypeEntry[], typeId: string): boolean {

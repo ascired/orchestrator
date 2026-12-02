@@ -48,6 +48,7 @@ export type NodeTypeDefinition = {
   ports: NodePort[]
   targetMediaType: 'text' | 'image' | null
   split?: (config: Record<string, unknown>) => SplitResult[]
+  join?: (config: Record<string, unknown>) => boolean
 }
 
 export type Registry = {
@@ -141,6 +142,7 @@ function admit(types: Map<string, NodeTypeDefinition>, definition: NodeTypeDefin
     })),
     targetMediaType: definition.targetMediaType,
     ...(definition.split === undefined ? {} : { split: definition.split }),
+    ...(definition.join === undefined ? {} : { join: definition.join }),
   })
 }
 
@@ -159,7 +161,8 @@ function isDefinition(definition: NodeTypeDefinition): boolean {
     isConfigSchema(definition.configSchema) &&
     isPorts(definition.ports) &&
     isTarget(definition.targetMediaType) &&
-    (definition.split === undefined || typeof definition.split === 'function')
+    (definition.split === undefined || typeof definition.split === 'function') &&
+    (definition.join === undefined || typeof definition.join === 'function')
   )
 }
 

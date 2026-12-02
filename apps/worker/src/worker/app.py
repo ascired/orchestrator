@@ -256,6 +256,32 @@ def _pixel_grid(image: Image.Image, cell_size: int) -> Image.Image:
     return output
 
 
+def _place_in_cell(image: Image.Image, cell_width: int, cell_height: int) -> Image.Image:
+    source = image.convert("RGBA")
+    if source.width > cell_width or source.height > cell_height:
+        scale = min(cell_width / source.width, cell_height / source.height)
+        width = max(1, int(source.width * scale))
+        height = max(1, int(source.height * scale))
+        if width != source.width or height != source.height:
+            source = _resize(source, width, height)
+    if source.width == cell_width and source.height == cell_height:
+        return source
+    return _center(source, cell_width, cell_height)
+
+
+def _atlas_frames(
+    frames: list[Image.Image], columns: int, cell_width: int, cell_height: int
+) -> Image.Image:
+    if columns < 1 or cell_width < 1 or cell_height < 1 or frames == []:
+        raise ValueError("bad dimensions")
+    tiles = [_place_in_cell(frame, cell_width, cell_height) for frame in frames]
+    rows = (len(tiles) + columns - 1) // columns
+    output = Image.new("RGBA", (columns * cell_width, rows * cell_height), (0, 0, 0, 0))
+    for index, tile in enumerate(tiles):
+        output.paste(tile, ((index % columns) * cell_width, (index // columns) * cell_height))
+    return output
+
+
 def _atlas(image: Image.Image, columns: int, cell_width: int, cell_height: int) -> Image.Image:
     if columns < 1 or cell_width < 1 or cell_height < 1:
         raise ValueError("bad dimensions")
@@ -303,27 +329,43 @@ def _apply(image: Image.Image, op: dict[str, Any]) -> Image.Image:
     raise ValueError("unknown op")
 
 
-def _run(source: bytes, ops: list[dict[str, Any]]) -> bytes:
+def _load_png(source: bytes) -> Image.Image:
     if not source.startswith(PNG_SIGNATURE):
         raise ValueError("source is not a png")
-    if ops == []:
-        return source
     try:
         image = Image.open(io.BytesIO(source))
         image.load()
     except Exception as error:
         raise ValueError("source is not a png") from error
+    return image
+
+
+def _run(sources: list[bytes], ops: list[dict[str, Any]]) -> bytes:
+    if sources == []:
+        raise ValueError("source is not a png")
+    if ops == []:
+        if len(sources) != 1:
+            raise ValueError("bad dimensions")
+        if not sources[0].startswith(PNG_SIGNATURE):
+            raise ValueError("source is not a png")
+        return sources[0]
+    images = [_load_png(source) for source in sources]
     for op in ops:
-        image = _apply(image, op)
-    return _png_bytes(image)
+        if op["op"] == "atlas" and len(images) > 1:
+            images = [_atlas_frames(images, op["columns"], op["cellWidth"], op["cellHeight"])]
+        else:
+            images = [_apply(image, op) for image in images]
+    if len(images) != 1:
+        raise ValueError("bad dimensions")
+    return _png_bytes(images[0])
 
 
 @app.post("/run")
-async def run(source: UploadFile = File(...), ops: str = Form(...)) -> Response:
-    raw = await source.read()
+async def run(source: list[UploadFile] = File(...), ops: str = Form(...)) -> Response:
+    raws = [await item.read() for item in source]
     try:
         parsed = _validate_ops(json.loads(ops))
-        body = _run(raw, parsed)
+        body = _run(raws, parsed)
     except (ValueError, json.JSONDecodeError, MemoryError, IndexError, cv2.error) as error:
         raise HTTPException(status_code=400, detail="invalid geometry") from error
     return Response(content=body, media_type="image/png")

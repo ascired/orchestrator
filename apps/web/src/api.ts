@@ -356,14 +356,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       return parsed.data
     },
     async startRun(input) {
+      const request: StartRunBody = {
+        graphId: input.graphId,
+        bibleVersionId: input.bibleVersionId,
+        exemplarSha256s: input.exemplarSha256s,
+      }
+      if (input.bypassCache !== undefined) request.bypassCache = input.bypassCache
+      if (input.bypassNodeIds !== undefined) request.bypassNodeIds = input.bypassNodeIds
       const response = await fetchImpl(`${baseUrl}${graphCommands.startRun.path}`, {
         method: graphCommands.startRun.method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          graphId: input.graphId,
-          bibleVersionId: input.bibleVersionId,
-          exemplarSha256s: input.exemplarSha256s,
-        }),
+        body: JSON.stringify(request),
       })
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)

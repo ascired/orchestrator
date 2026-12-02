@@ -36,6 +36,8 @@ export type RecordEntry = {
   tokenIn?: number | null
   tokenOut?: number | null
   errorMessage?: string
+  cacheBypassed?: boolean
+  bypassedNodeIds?: string[]
 }
 
 export type NewRecord = Omit<RecordEntry, 'seq'>
@@ -54,6 +56,8 @@ export type RunSummaryRow = {
   at: string
   routes: string
   hostedCost: string
+  cacheBypassed?: boolean
+  bypassedNodeIds?: string[]
 }
 
 export type RunStore = {
@@ -65,6 +69,8 @@ export type RunStore = {
     bibleVersionId: string | null
     exemplarSha256s: string[]
     at: string
+    cacheBypassed?: boolean
+    bypassedNodeIds?: string[]
   }): void
   append(runId: string, entry: NewRecord): RecordEntry
   records(runId: string): RecordEntry[]
@@ -196,23 +202,21 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       bibleVersionId: string | null
       exemplarSha256s: string[]
       at: string
+      cacheBypassed?: boolean
+      bypassedNodeIds?: string[]
     }) => {
       insertRun.run(input.id, input.graphId, JSON.stringify(input.snapshot))
       for (const execution of input.executions) {
         insertExecution.run(execution.id, input.id, execution.graphNodeId, execution.status)
       }
-      insertRecord.run(
-        input.id,
-        1,
-        'pin',
-        input.at,
-        null,
-        JSON.stringify({
-          sha256s: input.exemplarSha256s,
-          bibleVersionId: input.bibleVersionId,
-          exemplarSha256s: input.exemplarSha256s,
-        }),
-      )
+      const pin: Record<string, unknown> = {
+        sha256s: input.exemplarSha256s,
+        bibleVersionId: input.bibleVersionId,
+        exemplarSha256s: input.exemplarSha256s,
+      }
+      if (input.cacheBypassed === true) pin.cacheBypassed = true
+      if (input.bypassedNodeIds && input.bypassedNodeIds.length > 0) pin.bypassedNodeIds = input.bypassedNodeIds
+      insertRecord.run(input.id, 1, 'pin', input.at, null, JSON.stringify(pin))
     },
   )
 
@@ -255,6 +259,13 @@ export function createRunStore(db: SqliteDatabase): RunStore {
       if ('tokenIn' in body) entry.tokenIn = integerOrNull(body.tokenIn)
       if ('tokenOut' in body) entry.tokenOut = integerOrNull(body.tokenOut)
       if (typeof body.errorMessage === 'string' && body.errorMessage !== '') entry.errorMessage = body.errorMessage
+      if (body.cacheBypassed === true) entry.cacheBypassed = true
+      if (
+        Array.isArray(body.bypassedNodeIds) &&
+        body.bypassedNodeIds.every((item) => typeof item === 'string' && item !== '')
+      ) {
+        entry.bypassedNodeIds = body.bypassedNodeIds
+      }
       return entry
     })
   }
@@ -304,12 +315,15 @@ export function createRunStore(db: SqliteDatabase): RunStore {
         } catch {
           snapshot = null
         }
-        return {
+        const summary: RunSummaryRow = {
           id: row.id,
           at: pin?.at ?? '',
           routes: formatRoutes(snapshot),
           hostedCost: sumAmounts(amounts),
         }
+        if (pin?.cacheBypassed === true) summary.cacheBypassed = true
+        if (pin?.bypassedNodeIds && pin.bypassedNodeIds.length > 0) summary.bypassedNodeIds = pin.bypassedNodeIds
+        return summary
       })
     },
     setStatus(runId, executionId, status) {

@@ -23,6 +23,7 @@ test('register adds game.text, game.icon, game.portrait, and game.pixel', () => 
       config: Record<string, unknown>
       meta: Record<string, string>
     }[]
+    join?: (config: Record<string, unknown>) => boolean
   }[] = []
   register({
     register(definition) {
@@ -116,6 +117,8 @@ test('register adds game.text, game.icon, game.portrait, and game.pixel', () => 
   assert.equal(pixel.typeId, 'game.pixel')
   assert.equal(pixel.targetMediaType, null)
   assert.equal(pixel.split, undefined)
+  assert.equal(pixel.join?.({}), false)
+  assert.equal(pixel.join?.({ atlas: { columns: 2, cellWidth: 8, cellHeight: 8 } }), true)
   assert.deepEqual(pixel.ports, [
     { id: 'image', direction: 'in', mediaType: 'image', required: true },
     { id: 'image', direction: 'out', mediaType: 'image', required: true },

@@ -123,20 +123,27 @@ export function resolveGeometryOps(config: Record<string, unknown>): GeometryOp[
 export async function runGeometry(input: {
   config: Record<string, unknown>
   inputRef: string
+  inputRefs?: readonly string[]
   readBytes: (sha256: string) => GeometryBlobRead
   writeBytes: (bytes: Uint8Array) => GeometryBlobWrite
   baseUrl: string
   fetchImpl: typeof fetch
 }): Promise<string> {
   const ops = resolveGeometryOps(input.config)
-  if (ops.length === 0) return input.inputRef
+  const refs = input.inputRefs && input.inputRefs.length > 0 ? input.inputRefs : [input.inputRef]
+  if (ops.length === 0) {
+    if (refs.length !== 1) throw new Error('The geometry input is missing.')
+    return refs[0] ?? input.inputRef
+  }
 
   const baseUrl = input.baseUrl.trim().replace(/\/$/, '')
   if (baseUrl === '') throw new Error('The worker base URL is missing.')
 
-  const source = input.readBytes(input.inputRef)
   const body = new FormData()
-  body.append('source', new Blob([Uint8Array.from(source.bytes)]), 'source.png')
+  for (const ref of refs) {
+    const source = input.readBytes(ref)
+    body.append('source', new Blob([Uint8Array.from(source.bytes)]), 'source.png')
+  }
   body.append('ops', JSON.stringify(ops))
 
   let response: Response

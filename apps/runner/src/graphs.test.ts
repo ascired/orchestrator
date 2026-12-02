@@ -5911,6 +5911,132 @@ test("generator first complete writes cache and a later Start hits without a mod
   }
 })
 
+test('bypassCache reruns the graph and the next Start reads the rewritten cache entry', async () => {
+  let calls = 0
+  const fixture = runFixture(async () => {
+    calls += 1
+    return chatResponse(calls === 1 ? 'one' : 'two')
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, { schemaVersion: 1, nodes: [runNode(runNodeA, 'Write')], edges: [] })
+    ).json()) as GraphDocument
+    const first = await startSaved(fixture.app, saved.id)
+    const firstId = ((await first.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(firstId))
+    const firstSha = fixture.runs.records(firstId).find((entry) => entry.kind === 'node-finished')?.sha256s[0]
+    assert.equal(calls, 1)
+
+    const forced = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+      bypassCache: true,
+    })
+    assert.equal(forced.status, 200)
+    const forcedId = ((await forced.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(forcedId))
+    assert.equal(calls, 2)
+    assert.equal(executionFor(fixture.runs, forcedId, runNodeA).status, 'completed')
+    const forcedSha = fixture.runs.records(forcedId).find((entry) => entry.kind === 'node-finished')?.sha256s[0]
+    assert.notEqual(forcedSha, firstSha)
+    assert.equal(fixture.runs.records(forcedId).find((entry) => entry.kind === 'pin')?.cacheBypassed, true)
+    const listed = runListSchema.parse(await (await fixture.app.request(listRunsPath(saved.id))).json())
+    assert.equal(listed.runs.find((run) => run.id === forcedId)?.cacheBypassed, true)
+    assert.equal(listed.runs.find((run) => run.id === firstId)?.cacheBypassed, undefined)
+
+    const third = await startSaved(fixture.app, saved.id)
+    const thirdId = ((await third.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(thirdId))
+    assert.equal(calls, 2)
+    assert.equal(executionFor(fixture.runs, thirdId, runNodeA).status, 'cached')
+    assert.deepEqual(
+      fixture.runs.records(thirdId).find((entry) => entry.kind === 'cache-hit')?.sha256s,
+      [forcedSha],
+    )
+    assert.equal(openRunResultSchema.safeParse(await (await fixture.app.request(`/runs/${forcedId}`)).json()).success, true)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('bypassNodeIds reruns that node and a downstream node when its output hash changes', async () => {
+  const calls: string[] = []
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    calls.push(instruction)
+    const n = calls.filter((item) => item === instruction).length
+    return chatResponse(`${instruction}-${n}`)
+  })
+  const side = '00000000-0000-4000-8000-0000000000a6'
+  const down = '00000000-0000-4000-8000-0000000000a7'
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(runNodeB, 'Next'), runNode(down, 'After'), runNode(side, 'Side')],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000000b1',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: runNodeB,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000000b2',
+            source: runNodeB,
+            sourcePort: 'text',
+            target: down,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const first = await startSaved(fixture.app, saved.id)
+    const firstId = ((await first.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(firstId))
+    assert.equal(calls.length, 4)
+
+    const forced = await postCommand(fixture.app, graphCommands.startRun.path, {
+      graphId: saved.id,
+      bibleVersionId: null,
+      exemplarSha256s: [],
+      bypassNodeIds: [runNodeB],
+    })
+    assert.equal(forced.status, 200)
+    const forcedId = ((await forced.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(forcedId))
+    assert.deepEqual(
+      calls.filter((item) => item === 'Write'),
+      ['Write'],
+    )
+    assert.deepEqual(
+      calls.filter((item) => item === 'Side'),
+      ['Side'],
+    )
+    assert.deepEqual(
+      calls.filter((item) => item === 'Next'),
+      ['Next', 'Next'],
+    )
+    assert.deepEqual(
+      calls.filter((item) => item === 'After'),
+      ['After', 'After'],
+    )
+    assert.equal(executionFor(fixture.runs, forcedId, runNodeA).status, 'cached')
+    assert.equal(executionFor(fixture.runs, forcedId, side).status, 'cached')
+    assert.equal(executionFor(fixture.runs, forcedId, runNodeB).status, 'completed')
+    assert.equal(executionFor(fixture.runs, forcedId, down).status, 'completed')
+    assert.deepEqual(fixture.runs.records(forcedId).find((entry) => entry.kind === 'pin')?.bypassedNodeIds, [runNodeB])
+    const listed = runListSchema.parse(await (await fixture.app.request(listRunsPath(saved.id))).json())
+    assert.deepEqual(listed.runs.find((run) => run.id === forcedId)?.bypassedNodeIds, [runNodeB])
+  } finally {
+    fixture.close()
+  }
+})
+
 test("critic pass is cached and a later Start replays checklist then cache-hit into waiting for approval", async () => {
   let calls = 0
   const fixture = runFixture(async (_input, init) => {
@@ -7386,6 +7512,114 @@ test('game.pixel passes an empty config through and stays queued without an inpu
     const alone = (await (await fixture.app.request(`/runs/${waiting.runId}`)).json()) as OpenRunResult
     assert.equal(alone.executions[0]?.status, 'queued')
     assert.equal(posts, 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('game.pixel atlas packs every upstream image into one sheet', async () => {
+  const calls: { sources: number; ops: unknown }[] = []
+  const fixture = runFixture(
+    async (_input, init) => {
+      const body = init?.body
+      assert.ok(body instanceof FormData)
+      calls.push({
+        sources: body.getAll('source').length,
+        ops: JSON.parse(String(body.get('ops'))),
+      })
+      const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('atlas')])
+      return new Response(png, { status: 200, headers: { 'content-type': pngMediaType } })
+    },
+    (registry) => {
+      registry.register({
+        typeId: 'fixture.image',
+        configSchema: { $schema: schemaDialect, type: 'object', additionalProperties: false, properties: {} },
+        ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+        targetMediaType: null,
+        split: () => [
+          { config: {}, meta: { emotion: 'calm' } },
+          { config: {}, meta: { emotion: 'angry' } },
+        ],
+      })
+    },
+    workerUrl,
+  )
+  const sourceId = '00000000-0000-4000-8000-0000000001b1'
+  const pixelId = '00000000-0000-4000-8000-0000000001b2'
+  const edgeId = '00000000-0000-4000-8000-0000000001b3'
+  try {
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: sourceId, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+          {
+            id: pixelId,
+            typeId: 'game.pixel',
+            position: { x: 40, y: 0 },
+            config: { atlas: { columns: 2, cellWidth: 8, cellHeight: 8 } },
+          },
+        ],
+        edges: [
+          { id: edgeId, source: sourceId, sourcePort: 'image', target: pixelId, targetPort: 'image' },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await settledRun(fixture, started.runId)
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    const pixelExecutions = opened.executions.filter((item) => item.graphNodeId === pixelId)
+    assert.equal(pixelExecutions.length, 1)
+    assert.equal(pixelExecutions[0]?.status, 'completed')
+    const plan = (fixture.runs.snapshot(started.runId) as { plan: ExecutionPlan }).plan
+    const pixelExecutionId = pixelExecutions[0]?.id ?? ''
+    assert.deepEqual(
+      plan.edges.filter((edge) => edge.target === pixelExecutionId).map((edge) => edge.source),
+      [`${sourceId}.0`, `${sourceId}.1`],
+    )
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]?.sources, 2)
+    assert.deepEqual(calls[0]?.ops, [{ op: 'atlas', columns: 2, cellWidth: 8, cellHeight: 8 }])
+
+    calls.length = 0
+    const separate = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: sourceId, typeId: 'fixture.image', position: { x: 0, y: 0 }, config: {} },
+          {
+            id: pixelId,
+            typeId: 'game.pixel',
+            position: { x: 40, y: 0 },
+            config: { resize: { width: 8, height: 8 } },
+          },
+        ],
+        edges: [
+          { id: edgeId, source: sourceId, sourcePort: 'image', target: pixelId, targetPort: 'image' },
+        ],
+      })
+    ).json()) as GraphDocument
+    const zipped = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: separate.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await settledRun(fixture, zipped.runId)
+    const zippedRun = (await (await fixture.app.request(`/runs/${zipped.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      zippedRun.executions.filter((item) => item.graphNodeId === pixelId).map((item) => item.id),
+      [`${pixelId}.0`, `${pixelId}.1`],
+    )
+    assert.equal(calls.length, 2)
+    assert.equal(calls.every((call) => call.sources === 1), true)
   } finally {
     fixture.close()
   }
