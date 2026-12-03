@@ -53,6 +53,11 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
+function listedType(entry: NodeTypeDefinition): Omit<NodeTypeDefinition, 'split' | 'join'> {
+  const { split: _split, join: _join, ...rest } = entry
+  return rest
+}
+
 function definition(typeId: string, targetMediaType: NodeTypeDefinition['targetMediaType'] = null): NodeTypeDefinition {
   return {
     typeId,
@@ -458,7 +463,7 @@ test('an empty pack beside the kernel and the game pack lists the critics then g
   const body = (await response.json()) as { nodeTypes: NodeTypeDefinition[] }
   assert.deepEqual(
     body.nodeTypes,
-    registry.list().map(({ split: _split, ...rest }) => rest),
+    registry.list().map(listedType),
   )
   assert.deepEqual(
     body.nodeTypes.map((entry) => entry.typeId),
@@ -501,7 +506,7 @@ test('one fixture type is listed with its four fields', async () => {
   const response = await app.request('/node-types')
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), {
-    nodeTypes: [...loadPacks().list().map(({ split: _split, ...rest }) => rest), entry],
+    nodeTypes: [...loadPacks().list().map(listedType), entry],
   })
 
   const sample = { ...node, typeId: 'fixture.sample' }
@@ -691,7 +696,7 @@ test('a duplicate type id during load does not listen and the first stays', asyn
       },
     )
     assert.equal(running, undefined)
-    assert.deepEqual(registry?.list(), [...loadPacks().list(), entry])
+    assert.deepEqual(registry?.list().map(listedType), [...loadPacks().list().map(listedType), entry])
   } finally {
     if (running) await running.close()
     rmSync(dataDir, { recursive: true, force: true })
