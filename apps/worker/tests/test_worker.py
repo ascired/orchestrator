@@ -99,6 +99,14 @@ def test_each_op_has_its_geometry():
     assert resized.size == (4, 2)
     assert resized.getpixel((0, 0))[:3] == (255, 0, 0)
 
+    mixed_down = _solid(2, 2, (0, 0, 255, 255))
+    mixed_down.putpixel((0, 0), (255, 0, 0, 255))
+    averaged = _open(_post(mixed_down, [{"op": "resize", "width": 1, "height": 1}]))
+    assert averaged.getpixel((0, 0)) == (64, 0, 192, 255)
+    sparse = _solid(2, 2, (0, 0, 0, 0))
+    sparse.putpixel((0, 0), (255, 0, 0, 255))
+    assert _open(_post(sparse, [{"op": "resize", "width": 1, "height": 1}])).getpixel((0, 0))[3] == 0
+
     centered = _open(_post(source.crop((0, 0, 2, 2)), [{"op": "center", "width": 4, "height": 4}]))
     assert centered.size == (4, 4)
     assert centered.getpixel((0, 0))[3] == 0
@@ -136,7 +144,7 @@ def test_each_op_has_its_geometry():
 
 def test_atlas_places_each_source_image_in_its_own_cell():
     left = _solid(4, 4, (0, 0, 255, 255))
-    left.putpixel((0, 0), (255, 0, 0, 255))
+    _paint(left, (0, 0, 2, 2), (255, 0, 0, 255))
     right = _solid(2, 2, (0, 255, 0, 255))
     third = _solid(2, 2, (255, 255, 0, 255))
     ops = [{"op": "atlas", "columns": 2, "cellWidth": 2, "cellHeight": 2}]
@@ -171,7 +179,7 @@ def test_atlas_places_each_source_image_in_its_own_cell():
 
 def test_resize_then_center_scales_a_large_image_instead_of_cropping_it():
     image = _solid(1024, 1024, (10, 20, 30, 255))
-    image.putpixel((0, 0), (255, 0, 0, 255))
+    _paint(image, (0, 0, 16, 16), (255, 0, 0, 255))
     scaled = _open(
         _post(
             image,
@@ -193,6 +201,43 @@ def test_resize_then_center_scales_a_large_image_instead_of_cropping_it():
     assert scaled.size == (64, 64)
     assert scaled.getpixel((0, 0)) == (255, 0, 0, 255)
     assert cropped.getpixel((0, 0)) != (255, 0, 0, 255)
+
+
+def test_closed_outline_keeps_interior_pixels_through_background_removal_and_downscale():
+    background = (0x1C, 0x20, 0x26, 255)
+    outline = (0x09, 0x0E, 0x14, 255)
+    interior = (0x22, 0x26, 0x2C, 255)
+    yellow = (0xF0, 0xD0, 0x30, 255)
+    image = _solid(1024, 1024, background)
+    left, top, right, bottom = 256, 256, 767, 767
+    _paint(image, (left, top, right + 1, top + 1), outline)
+    _paint(image, (left, bottom, right + 1, bottom + 1), outline)
+    _paint(image, (left, top, left + 1, bottom + 1), outline)
+    _paint(image, (right, top, right + 1, bottom + 1), outline)
+    _paint(image, (left + 1, top + 1, right, bottom), interior)
+    _paint(image, (320, 320, 480, 480), yellow)
+    image.putpixel((400, 400), interior)
+    image.putpixel((420, 420), yellow)
+
+    result = _open(
+        _post(
+            image,
+            [
+                {"op": "remove-background"},
+                {"op": "resize", "width": 64, "height": 64},
+            ],
+        )
+    )
+    assert result.size == (64, 64)
+    scale = 1024 // 64
+    for y in range(64):
+        for x in range(64):
+            src_x0 = x * scale
+            src_y0 = y * scale
+            src_x1 = src_x0 + scale - 1
+            src_y1 = src_y0 + scale - 1
+            inside = src_x1 >= left and src_x0 <= right and src_y1 >= top and src_y0 <= bottom
+            assert result.getpixel((x, y))[3] == (255 if inside else 0)
 
 
 def test_ops_run_in_received_order():

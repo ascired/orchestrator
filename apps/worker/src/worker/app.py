@@ -5,7 +5,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-import rembg.bg as rembg_bg
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from PIL import Image
@@ -72,6 +71,8 @@ GEOMETRY_SETTINGS_SCHEMA: dict[str, Any] = {
 PALETTE_LIMIT = 12
 PALETTE_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Euclidean RGB distance. A #090e14 outline on #1c2026 is about 31.8, so 28 stops at the contour.
+BACKGROUND_TOLERANCE = 28
 FIELD_KEYS = {
     "crop": ("x", "y", "width", "height"),
     "center": ("width", "height"),
@@ -81,11 +82,6 @@ FIELD_KEYS = {
 }
 
 app = FastAPI()
-
-
-class _LocalBackgroundSession:
-    def predict(self, img: Image.Image, *_args: Any, **_kwargs: Any) -> list[Image.Image]:
-        return [_background_mask(img)]
 
 
 def _integer(value: Any) -> int:
@@ -139,34 +135,36 @@ def _png_bytes(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
-def _background_mask(image: Image.Image) -> Image.Image:
-    rgb = image.convert("RGB")
-    width, height = rgb.size
+def _background_mask(rgb: np.ndarray, tolerance: int = BACKGROUND_TOLERANCE) -> np.ndarray:
+    height, width = rgb.shape[:2]
     if width < 1 or height < 1:
         raise ValueError("bad dimensions")
-    pixels = rgb.load()
-    corners = [
-        pixels[0, 0],
-        pixels[width - 1, 0],
-        pixels[0, height - 1],
-        pixels[width - 1, height - 1],
-    ]
-    background = tuple(sum(pixel[channel] for pixel in corners) // 4 for channel in range(3))
-    mask = Image.new("L", rgb.size, 0)
-    output = mask.load()
-    for y in range(height):
-        for x in range(width):
-            pixel = pixels[x, y]
-            distance = sum((int(pixel[channel]) - int(background[channel])) ** 2 for channel in range(3))
-            output[x, y] = 0 if distance <= 30 * 30 else 255
-    return mask
+    limit = tolerance * tolerance
+    remove = np.zeros((height, width), dtype=bool)
+    seeds_by_color: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
+    for y, x in ((0, 0), (0, width - 1), (height - 1, 0), (height - 1, width - 1)):
+        color = (int(rgb[y, x, 0]), int(rgb[y, x, 1]), int(rgb[y, x, 2]))
+        seeds_by_color.setdefault(color, []).append((y, x))
+    for color, seeds in seeds_by_color.items():
+        delta = rgb.astype(np.int16) - np.asarray(color, dtype=np.int16)
+        similar = np.einsum("hwc,hwc->hw", delta, delta) <= limit
+        count, labels = cv2.connectedComponents(similar.astype(np.uint8), connectivity=4)
+        if count <= 1:
+            continue
+        matched = {int(labels[y, x]) for y, x in seeds}
+        matched.discard(0)
+        if matched:
+            remove |= np.isin(labels, list(matched))
+    return remove
 
 
 def _remove_background(image: Image.Image) -> Image.Image:
-    result = rembg_bg.remove(_png_bytes(image.convert("RGB")), session=_LocalBackgroundSession())
-    if not isinstance(result, bytes):
-        raise ValueError("background removal failed")
-    return Image.open(io.BytesIO(result)).convert("RGBA")
+    rgba = np.array(image.convert("RGBA"))
+    if rgba.shape[0] < 1 or rgba.shape[1] < 1:
+        raise ValueError("bad dimensions")
+    mask = _background_mask(rgba[:, :, :3])
+    rgba[:, :, 3] = np.where(mask, np.uint8(0), rgba[:, :, 3])
+    return Image.fromarray(rgba, "RGBA")
 
 
 def _crop(image: Image.Image, x: int, y: int, width: int, height: int) -> Image.Image:
@@ -198,7 +196,21 @@ def _center(image: Image.Image, width: int, height: int) -> Image.Image:
 def _resize(image: Image.Image, width: int, height: int) -> Image.Image:
     if width < 1 or height < 1 or image.width < 1 or image.height < 1:
         raise ValueError("bad dimensions")
-    array = np.asarray(image.convert("RGBA"))
+    source = image.convert("RGBA")
+    if width <= source.width and height <= source.height and (width, height) != source.size:
+        red, green, blue, alpha = source.split()
+        rgb = Image.merge(
+            "RGB",
+            (
+                red.resize((width, height), Image.Resampling.BOX),
+                green.resize((width, height), Image.Resampling.BOX),
+                blue.resize((width, height), Image.Resampling.BOX),
+            ),
+        )
+        reduced = np.asarray(alpha.resize((width, height), Image.Resampling.BOX))
+        rgb.putalpha(Image.fromarray(np.where(reduced > 128, np.uint8(255), np.uint8(0)), "L"))
+        return rgb
+    array = np.asarray(source)
     resized = cv2.resize(array, (width, height), interpolation=cv2.INTER_NEAREST)
     return Image.fromarray(resized, "RGBA")
 
