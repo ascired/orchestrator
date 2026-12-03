@@ -403,6 +403,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
   const documentRef = useRef(document)
+  const persistedKey = useRef<string | null>(null)
   const versionsRef = useRef(versions)
   versionsRef.current = versions
   const sourceClickRef = useRef<(nodeId: string, portId: string) => void>(() => {})
@@ -680,16 +681,25 @@ export function Canvas({ client }: { client: GraphClient }) {
     if (starting.current) return
     starting.current = true
     try {
-      const current = documentRef.current
-      if (!current.id) {
+      setFieldError(null)
+      let current = documentRef.current
+      if (!current.id || graphFingerprint(current) !== persistedKey.current) {
+        const saved = await persistDocument()
+        if (!saved?.id) {
+          if (saved) setStartNotice('The graph is not saved.')
+          return
+        }
+        current = saved
+      }
+      const graphId = current.id
+      if (!graphId) {
         setStartNotice('The graph is not saved.')
         return
       }
       setStartNotice(null)
-      setFieldError(null)
       try {
         const started = await client.startRun({
-          graphId: current.id,
+          graphId,
           bibleVersionId: pinnedId === '' ? null : pinnedId,
           exemplarSha256s: exemplars.map((item) => item.sha256),
           ...(cache?.bypassCache === true ? { bypassCache: true } : {}),
@@ -1036,19 +1046,29 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
-  async function save() {
-    if (saving.current) return
-    saving.current = true
+  async function persistDocument(): Promise<GraphSave | null> {
     try {
-      const saved = await client.save(saveBody(document))
+      const saved = await client.save(saveBody(documentRef.current))
+      documentRef.current = saved
+      persistedKey.current = graphFingerprint(saved)
       setAdoptedDocument(saved)
       setDocument(saved)
       setNotice(null)
       setStartNotice(null)
       remember({ id: saved.id, name: saved.name })
       writeStoredPin(saved.id, pinnedId)
+      return saved
     } catch (error) {
       setNotice(noticeFrom(error))
+      return null
+    }
+  }
+
+  async function save() {
+    if (saving.current) return
+    saving.current = true
+    try {
+      await persistDocument()
     } finally {
       saving.current = false
     }
@@ -1090,6 +1110,8 @@ export function Canvas({ client }: { client: GraphClient }) {
       if (documentRef.current.id === id) {
         activeRunId.current = null
         stashedNodeRuns.current = null
+        documentRef.current = emptyDocument
+        persistedKey.current = null
         setDocument(emptyDocument)
         setAdoptedDocument(emptyDocument)
         setSelectedId(null)
@@ -1483,6 +1505,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     try {
       const opened = await client.open(id)
       documentRef.current = opened
+      persistedKey.current = graphFingerprint(opened)
       setAdoptedDocument(opened)
       dragFrom.current = null
       armed.current = null
@@ -1542,6 +1565,8 @@ export function Canvas({ client }: { client: GraphClient }) {
       const saved = await client.save(renameBody(opened, drafts[id] ?? ''))
       remember({ id: saved.id, name: saved.name })
       if (documentRef.current.id === id) {
+        documentRef.current = saved
+        persistedKey.current = graphFingerprint(saved)
         setAdoptedDocument(saved)
         setDocument(saved)
       }
@@ -1994,14 +2019,11 @@ export function Canvas({ client }: { client: GraphClient }) {
   }
 
   function writeChecklist(items: ChecklistItem[]) {
-    if (gateDraft) {
-      setGateDraft({ ...gateDraft, checklist: items })
-      return
+    if (selectedId) {
+      const node = documentRef.current.nodes.find((item) => item.id === selectedId)
+      if (node) commitConfig(selectedId, { ...node.config, checklist: items })
     }
-    if (!selectedId) return
-    const node = documentRef.current.nodes.find((item) => item.id === selectedId)
-    if (!node) return
-    commitConfig(selectedId, { ...node.config, checklist: items })
+    if (gateDraft) setGateDraft({ ...gateDraft, checklist: items })
   }
 
   function writeStringArray(key: string, items: string[]) {
@@ -2150,11 +2172,13 @@ export function Canvas({ client }: { client: GraphClient }) {
             )
             .at(-1)
           const sha256 = finished?.sha256s.length === 1 ? finished.sha256s[0] ?? null : null
+          const graphCritic = documentRef.current.nodes.find((node) => node.id === critic.graphNodeId)
+          const liveChecklist = graphCritic ? checklistItems(graphCritic.config.checklist) : []
           built.push({
             targetExecutionId: target.id,
             criticExecutionId: critic.id,
             targetConfig: { ...target.config },
-            checklist: checklistItems(critic.config.checklist),
+            checklist: liveChecklist.length > 0 ? liveChecklist : checklistItems(critic.config.checklist),
             bound: typeof critic.config.bound === 'number' ? critic.config.bound : undefined,
             sha256,
             targetTypeId: target.typeId,
@@ -3408,13 +3432,7 @@ export function Canvas({ client }: { client: GraphClient }) {
               ? fields.map((field) => {
                   const editingGate = (selectedNeedsDecision || selectedIdleAfterReject) && gateDraft
                   if (editingGate && field.key === 'targetNodeId') return null
-                  const stored = editingGate
-                    ? field.key === 'checklist'
-                      ? gateDraft.checklist
-                      : field.key === 'bound'
-                        ? gateDraft.bound
-                        : selected.config[field.key]
-                    : selected.config[field.key]
+                  const stored = editingGate && field.key === 'bound' ? gateDraft.bound : selected.config[field.key]
                   const value = typeof stored === 'string' ? stored : ''
                   if (field.kind === 'checklist') {
                     const items = checklistItems(stored)
@@ -4460,6 +4478,10 @@ function renderStyleExemplars(previews: readonly StylePreview[]) {
       </p>
     ),
   )
+}
+
+function graphFingerprint(document: GraphSave): string {
+  return JSON.stringify(saveBody(document))
 }
 
 function noticeFrom(error: unknown): Notice {

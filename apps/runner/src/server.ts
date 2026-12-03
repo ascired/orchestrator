@@ -1053,6 +1053,7 @@ function integerFits(schema: Record<string, unknown>, value: unknown): boolean {
 
 function arrayFits(schema: Record<string, unknown>, value: unknown): boolean {
   if (!Array.isArray(value)) return false
+  if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return false
   if (!isPlainObject(schema.items)) return true
   const items = schema.items
   return value.every((item) => propertySatisfies(items, item))

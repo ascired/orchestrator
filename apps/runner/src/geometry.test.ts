@@ -48,7 +48,8 @@ test('contracts holds one draft-2020-12 geometry settings schema', () => {
     width: { type: 'integer' },
     height: { type: 'integer' },
   })
-  assert.equal(geometrySettingsSchema.properties.palette.items.pattern, '^#[0-9a-f]{6}$')
+  assert.equal(geometrySettingsSchema.properties.palette.maxItems, 12)
+  assert.equal(geometrySettingsSchema.properties.palette.items.pattern, '^#[0-9a-fA-F]{6}$')
   assert.equal(geometrySettingsSchema.properties['pixel-grid'].additionalProperties, false)
   assert.deepEqual(geometrySettingsSchema.properties['pixel-grid'].required, ['cellSize'])
   assert.deepEqual(geometrySettingsSchema.properties['pixel-grid'].properties, {
@@ -149,7 +150,7 @@ test('remove-background false is omitted and true is first when other ops exist'
     resolveGeometryOps({
       atlas: { columns: 2, cellWidth: 8, cellHeight: 8 },
       'pixel-grid': { cellSize: 4 },
-      palette: ['#00ffaa'],
+      palette: ['#00FFAA'],
       resize: { width: 32, height: 32 },
       center: { width: 16, height: 16 },
       crop: { x: 1, y: 2, width: 3, height: 4 },
@@ -160,7 +161,7 @@ test('remove-background false is omitted and true is first when other ops exist'
       { op: 'crop', x: 1, y: 2, width: 3, height: 4 },
       { op: 'resize', width: 32, height: 32 },
       { op: 'center', width: 16, height: 16 },
-      { op: 'palette', colors: ['#00ffaa'] },
+      { op: 'palette', colors: ['#00FFAA'] },
       { op: 'pixel-grid', cellSize: 4 },
       { op: 'atlas', columns: 2, cellWidth: 8, cellHeight: 8 },
     ] satisfies GeometryOp[],
@@ -218,7 +219,8 @@ test('happy POST stores PNG bytes as the output ref and stub does not persist', 
 })
 
 test('bad palette fails before fetch', async () => {
-  for (const palette of [['#FF00GG'], ['#abc'], ['#00FFAA'], ['ff00aa'], ['#00ffaa0']]) {
+  const tooMany = Array.from({ length: 13 }, () => '#00ffaa')
+  for (const palette of [['#FF00GG'], ['#abc'], ['ff00aa'], ['#00ffaa0'], tooMany]) {
     assert.throws(() => resolveGeometryOps({ palette }))
     let fetched = false
     await assert.rejects(() =>

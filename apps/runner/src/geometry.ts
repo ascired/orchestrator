@@ -1,6 +1,7 @@
 import { pngMediaType } from '@orchestrator/contracts'
 
-const palettePattern = /^#[0-9a-f]{6}$/
+const palettePattern = /^#[0-9a-fA-F]{6}$/
+const paletteLimit = 12
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex')
 
 const knownKeys = [
@@ -85,10 +86,11 @@ export function resolveGeometryOps(config: Record<string, unknown>): GeometryOp[
   if (Object.hasOwn(config, 'palette')) {
     const value = config.palette
     if (!Array.isArray(value)) throw new Error('palette must be an array.')
+    if (value.length > paletteLimit) throw new Error('palette accepts at most 12 colors.')
     const colors: string[] = []
     for (const color of value) {
       if (typeof color !== 'string' || !palettePattern.test(color)) {
-        throw new Error('palette colors must be # plus six lowercase hex digits.')
+        throw new Error('palette colors must be # plus six hex digits.')
       }
       colors.push(color)
     }

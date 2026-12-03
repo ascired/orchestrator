@@ -47,7 +47,8 @@ GEOMETRY_SETTINGS_SCHEMA: dict[str, Any] = {
         },
         "palette": {
             "type": "array",
-            "items": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+            "maxItems": 12,
+            "items": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"},
         },
         "pixel-grid": {
             "type": "object",
@@ -68,7 +69,8 @@ GEOMETRY_SETTINGS_SCHEMA: dict[str, Any] = {
     },
 }
 
-PALETTE_PATTERN = re.compile(r"^#[0-9a-f]{6}$")
+PALETTE_LIMIT = 12
+PALETTE_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 FIELD_KEYS = {
     "crop": ("x", "y", "width", "height"),
@@ -112,6 +114,8 @@ def _validate_ops(payload: Any) -> list[dict[str, Any]]:
             colors = item.get("colors")
             if set(item) != {"op", "colors"} or not isinstance(colors, list):
                 raise ValueError("palette fields")
+            if len(colors) > PALETTE_LIMIT:
+                raise ValueError("palette length")
             checked: list[str] = []
             for color in colors:
                 if not isinstance(color, str) or PALETTE_PATTERN.fullmatch(color) is None:

@@ -1618,6 +1618,160 @@ test('checklist rows and bound follow the critic schema', async () => {
   await view.cleanup()
 })
 
+test('a saved critic checklist stays after the node loses focus', async () => {
+  let onStatus: ((event: StatusEvent) => void) | null = null
+  const view = await render({
+    async save(body) {
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [gameTextType, criticType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async startRun() {
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun(_runId, listener) {
+      onStatus = listener
+      return () => {}
+    },
+    async openRun() {
+      const target = graphNodes()[0]?.getAttribute('data-id') ?? ''
+      const critic = graphNodes()[1]?.getAttribute('data-id') ?? ''
+      return {
+        snapshot: {
+          plan: {
+            executions: [
+              {
+                id: target,
+                graphNodeId: target,
+                typeId: 'game.text',
+                config: { kind: 'lore', instruction: 'Write' },
+              },
+              {
+                id: critic,
+                graphNodeId: critic,
+                typeId: 'core.critic-text',
+                config: {
+                  checklist: [{ itemId: 'item-1', text: 'old rule' }],
+                  targetNodeId: target,
+                  bound: 0,
+                },
+              },
+            ],
+          },
+        },
+        graphNodeStatuses: {},
+        executions: [],
+        records: [
+          {
+            seq: 1,
+            kind: 'node-finished' as const,
+            at: '2026-11-24T00:00:00.000Z',
+            executionId: target,
+            sha256s: ['ab'.repeat(32)],
+          },
+          {
+            seq: 2,
+            kind: 'checklist-result' as const,
+            at: '2026-11-24T00:00:01.000Z',
+            executionId: critic,
+            sha256s: ['ab'.repeat(32)],
+            rows: [{ itemId: 'item-1', result: 'missed' as const, reason: 'old' }],
+          },
+        ],
+      }
+    },
+  })
+  await place('game.text')
+  await place('core.critic-text')
+  const [target, critic] = graphNodes()
+  assert.ok(target && critic)
+  await act(async () => {
+    critic.click()
+  })
+  await act(async () => {
+    button('Add').click()
+  })
+  const row = document.querySelector('.inspector textarea.field-control')
+  assert.ok(row instanceof HTMLTextAreaElement)
+  await act(async () => {
+    setControlValue(row, 'new rule')
+  })
+  await act(async () => {
+    setControlValue(targetField(), target.getAttribute('data-id') ?? '')
+  })
+  const bound = document.querySelector('.inspector input.field-control')
+  assert.ok(bound instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(bound, '0')
+  })
+  await act(async () => {
+    button('Save').click()
+  })
+  const pane = document.querySelector('.react-flow__pane')
+  assert.ok(pane instanceof HTMLElement)
+  await act(async () => {
+    pane.click()
+  })
+  assert.equal(document.querySelector('.inspector textarea.field-control'), null)
+  await act(async () => {
+    critic.click()
+  })
+  const again = document.querySelector('.inspector textarea.field-control')
+  assert.ok(again instanceof HTMLTextAreaElement)
+  assert.equal(again.value, 'new rule')
+  await act(async () => {
+    button('Start').click()
+  })
+  assert.ok(onStatus)
+  const criticId = critic.getAttribute('data-id') ?? ''
+  const targetId = target.getAttribute('data-id') ?? ''
+  await act(async () => {
+    onStatus?.({
+      runId: '00000000-0000-4000-8000-0000000000f1',
+      executionId: targetId,
+      graphNodeId: targetId,
+      status: 'completed',
+      delta: null,
+      artifacts: [],
+      tokenIn: null,
+      tokenOut: null,
+    })
+    onStatus?.({
+      runId: '00000000-0000-4000-8000-0000000000f1',
+      executionId: criticId,
+      graphNodeId: criticId,
+      status: 'needs decision',
+      delta: 'old',
+      artifacts: [],
+      tokenIn: null,
+      tokenOut: null,
+    })
+    for (let attempt = 0; document.querySelector('.decision-cluster') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  await act(async () => {
+    pane.click()
+  })
+  await act(async () => {
+    critic.click()
+    for (let attempt = 0; document.querySelector('.inspector textarea.field-control') === null && attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  })
+  const duringGate = document.querySelector('.inspector textarea[aria-label="Checklist"]')
+  assert.ok(duringGate instanceof HTMLTextAreaElement)
+  assert.equal(duringGate.value, 'new rule')
+  await view.cleanup()
+})
+
 const bibleId = '00000000-0000-4000-8000-0000000000b1'
 const laterBibleId = '00000000-0000-4000-8000-0000000000b2'
 const textSha = 'ab'.repeat(32)
@@ -2900,26 +3054,66 @@ test('Start sits before Save, refuses an unsaved graph, and shows a critic sente
   assert.match(css, /IBMPlexMono-Regular\.woff2/)
   assert.equal(css.includes('Queued. The GPU is on another image.'), false)
   let started = 0
-  const unsaved = await render({
+  const blocked = await render({
     ...quietClient(),
+    async save() {
+      throw new Error('offline')
+    },
     async startRun() {
       started += 1
       throw new Error('start should not run')
     },
+  })
+  const blockedStart = button('Start')
+  blockedStart.focus()
+  await act(async () => {
+    blockedStart.click()
+  })
+  assert.equal(started, 0)
+  assert.equal(document.body.textContent?.includes('The graph could not be saved.'), true)
+  assert.equal(document.activeElement, blockedStart)
+  await blocked.cleanup()
+
+  const posted: { nodes: { config: Record<string, unknown> }[] }[] = []
+  let startedGraphId = ''
+  const unsaved = await render({
+    ...quietClient(),
+    async nodeTypes() {
+      return [criticType]
+    },
+    async save(body) {
+      posted.push(body)
+      return { schemaVersion: 1, id: savedId, name: 'Untitled', nodes: body.nodes, edges: body.edges }
+    },
+    async startRun(input) {
+      startedGraphId = input.graphId
+      return { runId: '00000000-0000-4000-8000-0000000000f1' }
+    },
+    subscribeRun() {
+      return () => {}
+    },
+  })
+  await place('core.critic-text')
+  await act(async () => {
+    button('Add').click()
+  })
+  const draft = document.querySelector('.inspector textarea.field-control')
+  assert.ok(draft instanceof HTMLTextAreaElement)
+  await act(async () => {
+    setControlValue(draft, 'Names the city')
   })
   const start = button('Start')
   start.focus()
   await act(async () => {
     start.click()
   })
-  assert.equal(started, 0)
-  assert.equal(document.body.textContent?.includes('The graph is not saved.'), true)
+  assert.equal(startedGraphId, savedId)
+  assert.equal(
+    (posted.at(-1)?.nodes[0]?.config.checklist as { text?: string }[] | undefined)?.[0]?.text,
+    'Names the city',
+  )
+  assert.equal(document.body.textContent?.includes('The graph is not saved.'), false)
   assert.equal(document.activeElement, start)
-  await act(async () => {
-    start.focus()
-    pressKey('Enter')
-  })
-  assert.equal(started, 0)
   await unsaved.cleanup()
 
   const refusal: { current: { code: string; nodeId: string } | null } = { current: null }

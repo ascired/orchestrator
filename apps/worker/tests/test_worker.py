@@ -53,6 +53,9 @@ def test_schema_copy_matches_the_geometry_contract():
         "pixel-grid",
         "atlas",
     ]
+    palette = GEOMETRY_SETTINGS_SCHEMA["properties"]["palette"]
+    assert palette["maxItems"] == 12
+    assert palette["items"]["pattern"] == "^#[0-9a-fA-F]{6}$"
 
 
 def test_the_same_source_and_ops_are_byte_identical_and_open_no_socket():
@@ -112,7 +115,7 @@ def test_each_op_has_its_geometry():
     mixed = _solid(2, 2, (255, 0, 0, 255))
     mixed.putpixel((1, 0), (0, 0, 255, 255))
     mixed.putpixel((0, 1), (0, 0, 0, 0))
-    paletted = _open(_post(mixed, [{"op": "palette", "colors": ["#000000", "#ffffff"]}]))
+    paletted = _open(_post(mixed, [{"op": "palette", "colors": ["#000000", "#FFFFFF"]}]))
     assert paletted.getpixel((0, 0))[:3] in {(0, 0, 0), (255, 255, 255)}
     assert paletted.getpixel((1, 0))[:3] in {(0, 0, 0), (255, 255, 255)}
     assert paletted.getpixel((0, 1))[3] == 0
@@ -210,7 +213,7 @@ def test_invalid_ops_and_bad_dimensions_are_rejected():
         "{",
         json.dumps({"resize": {"width": 1, "height": 1}}),
         json.dumps([{"op": "resize", "width": 1.5, "height": 2}]),
-        json.dumps([{"op": "palette", "colors": ["#FF00AA"]}]),
+        json.dumps([{"op": "palette", "colors": ["#00ffaa"] * 13}]),
         json.dumps([{"op": "crop", "x": 0, "y": 0, "width": 0, "height": 1}]),
         json.dumps([{"op": "nope"}]),
         json.dumps([{"op": "resize", "width": 1, "height": 1, "extra": 1}]),

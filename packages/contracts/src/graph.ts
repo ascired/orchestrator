@@ -120,9 +120,10 @@ export const geometrySettingsSchema = {
     },
     palette: {
       type: 'array',
+      maxItems: 12,
       items: {
         type: 'string',
-        pattern: '^#[0-9a-f]{6}$',
+        pattern: '^#[0-9a-fA-F]{6}$',
       },
     },
     'pixel-grid': {
