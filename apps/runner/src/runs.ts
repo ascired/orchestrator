@@ -24,6 +24,7 @@ export type RecordEntry = {
   at: string
   executionId: string | null
   sha256s: string[]
+  inputSha256s?: string[]
   rows?: ChecklistRow[]
   misses?: { itemId: string; reason: string }[]
   action?: 'reject' | 'accept'
@@ -245,6 +246,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
         executionId: row.executionId,
         sha256s: stringList(body.sha256s),
       }
+      if (isSha256List(body.inputSha256s)) entry.inputSha256s = body.inputSha256s
       const checklist = checklistRows(body.rows)
       if (checklist) entry.rows = checklist
       const misses = missRows(body.misses)
@@ -278,6 +280,7 @@ export function createRunStore(db: SqliteDatabase): RunStore {
     append(runId, entry) {
       const seq = (nextSeq.get(runId) as { seq: number }).seq
       const body: Record<string, unknown> = { sha256s: entry.sha256s }
+      if (entry.inputSha256s !== undefined) body.inputSha256s = entry.inputSha256s
       if (entry.rows !== undefined) body.rows = entry.rows
       if (entry.misses !== undefined) body.misses = entry.misses
       if (entry.action !== undefined) body.action = entry.action
@@ -424,6 +427,10 @@ function checklistRows(value: unknown): ChecklistRow[] | undefined {
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : []
+}
+
+function isSha256List(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string' && /^[0-9a-f]{64}$/.test(item))
 }
 
 function missRows(value: unknown): { itemId: string; reason: string }[] | undefined {

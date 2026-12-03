@@ -577,6 +577,8 @@ export function createApp(options: {
       runId,
       statusEvent(runId, parsed.data.executionId, claim.graphNodeId, 'queued', null, null, null, null),
     )
+    const retrySnapshot = storedSnapshot(runs.snapshot(runId))
+    if (retrySnapshot) requeueDataFollowers(runs, runId, retrySnapshot.plan, parsed.data.executionId)
     enqueueLaunch(runId, runs, () =>
       launchTextRun({
         runId,
@@ -699,7 +701,13 @@ export function createApp(options: {
     const records = runs.records(runId)
     const bibleSha256 =
       snapshot.bibleVersionId === null ? null : blobs.bible(snapshot.bibleVersionId)?.sha256 ?? null
-    const entries = collectAcceptedExportEntries(snapshot.plan, records, blobs, bibleSha256)
+    const entries = collectAcceptedExportEntries(
+      snapshot.plan,
+      records,
+      blobs,
+      bibleSha256,
+      readStatuses(runs, runId),
+    )
     if (entries === null) {
       return c.json(errorBody(errorCodes.exportFailed, 'Nothing was copied.'), 500)
     }
@@ -780,6 +788,7 @@ export function createApp(options: {
     runs.reopen(runId)
     runs.pushEvent(runId, statusEvent(runId, target.id, target.graphNodeId, 'queued', null, null, null, null))
     runs.pushEvent(runId, statusEvent(runId, critic.id, critic.graphNodeId, 'retrying', null, null, null, null))
+    requeueDataFollowers(runs, runId, plan, target.id)
     enqueueLaunch(runId, runs, () =>
       launchTextRun({
         runId,
@@ -1623,6 +1632,7 @@ function launchTextRun(input: {
           { kind: 'generator', refs: [outcome.ref] },
         )
       }
+      const recordedInputs = inputHashesByNode.get(nodeId)
       if (cacheHits.has(nodeId)) {
         input.runs.setStatus(input.runId, execution.id, 'cached')
         input.runs.append(input.runId, {
@@ -1630,6 +1640,7 @@ function launchTextRun(input: {
           at: new Date().toISOString(),
           executionId: execution.id,
           sha256s: [outcome.ref.sha256],
+          ...(recordedInputs === undefined ? {} : { inputSha256s: recordedInputs }),
           amount: '0',
           currency: null,
         })
@@ -1653,6 +1664,7 @@ function launchTextRun(input: {
           at: new Date().toISOString(),
           executionId: execution.id,
           sha256s: [outcome.ref.sha256],
+          ...(recordedInputs === undefined ? {} : { inputSha256s: recordedInputs }),
         })
         input.runs.pushEvent(
           input.runId,
@@ -1690,11 +1702,13 @@ function launchTextRun(input: {
       if (error instanceof CountedFailure) {
         const note = providerNote(error)
         if (!latestRef.has(execution.id)) {
+          const failedInputs = inputHashesByNode.get(execution.id)
           input.runs.append(input.runId, {
             kind: 'node-finished',
             at: new Date().toISOString(),
             executionId: execution.id,
             sha256s: [],
+            ...(failedInputs === undefined ? {} : { inputSha256s: failedInputs }),
             ...(note ? { errorMessage: note } : {}),
           })
         }
@@ -1934,6 +1948,7 @@ async function judgeTarget(options: {
         at: new Date().toISOString(),
         executionId: critic.id,
         sha256s: [outcome.ref.sha256],
+        inputSha256s: [outcome.ref.sha256],
         amount: '0',
         currency: null,
       })
@@ -2129,6 +2144,7 @@ function collectAcceptedExportEntries(
   records: readonly RecordEntry[],
   blobs: BlobStore,
   bibleSha256: string | null,
+  statuses: ReadonlyMap<string, ExecutionStatus>,
 ): ExportManifestEntry[] | null {
   const order: string[] = []
   const sha256ByExecution = new Map<string, string>()
@@ -2142,23 +2158,306 @@ function collectAcceptedExportEntries(
   }
   for (const execution of plan.executions) {
     if (isCriticType(execution.typeId) || sha256ByExecution.has(execution.id)) continue
+    if (dataSuccessorIds(plan, execution.id).length > 0) continue
     const sha256 = latestFinishedHash(records, execution.id)
     if (!sha256 || latestGateDecision(records, sha256) !== 'accept') continue
     sha256ByExecution.set(execution.id, sha256)
     order.push(execution.id)
   }
+  const accepted = new Set(order)
+  const suppressed = new Set<string>()
+  for (const executionId of order) {
+    for (const descendant of dataDescendants(plan, executionId)) {
+      if (accepted.has(descendant)) suppressed.add(descendant)
+    }
+  }
   const entries: ExportManifestEntry[] = []
   for (const executionId of order) {
+    if (suppressed.has(executionId)) continue
     const sha256 = sha256ByExecution.get(executionId)
     if (!sha256) continue
-    const execution = plan.executions.find((entry) => entry.id === executionId)
-    if (!execution || isCriticType(execution.typeId)) continue
-    if (latestFinishedHash(records, execution.id) !== sha256) continue
-    const entry = exportManifestEntry(execution, sha256, blobs, bibleSha256)
-    if (!entry) return null
-    entries.push(entry)
+    const walked = walkLineage(plan, records, blobs, bibleSha256, statuses, executionId, sha256)
+    if (walked.status === 'unresolved') return null
+    if (walked.status === 'omit') continue
+    entries.push(...walked.entries)
   }
   return entries
+}
+
+type LineageWalk =
+  | { status: 'entries'; entries: ExportManifestEntry[] }
+  | { status: 'omit' }
+  | { status: 'unresolved' }
+
+const unresolvedActivity = new Set<ExecutionStatus>(['queued', 'running', 'retrying', 'failed'])
+
+function requeueDataFollowers(runs: RunStore, runId: string, plan: ExecutionPlan, originId: string): void {
+  const pending = dataSuccessorIds(plan, originId)
+  const seen = new Set<string>()
+  while (pending.length > 0) {
+    const executionId = pending.shift()
+    if (executionId === undefined || seen.has(executionId)) continue
+    seen.add(executionId)
+    const execution = plan.executions.find((entry) => entry.id === executionId)
+    if (!execution || isCriticType(execution.typeId)) continue
+    runs.setStatus(runId, execution.id, 'queued')
+    runs.pushEvent(runId, statusEvent(runId, execution.id, execution.graphNodeId, 'queued', null, null, null, null))
+    pending.push(...dataSuccessorIds(plan, execution.id))
+  }
+}
+
+function dataSuccessorIds(plan: ExecutionPlan, executionId: string): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const edge of plan.edges) {
+    if (edge.source !== executionId || seen.has(edge.target)) continue
+    const target = plan.executions.find((entry) => entry.id === edge.target)
+    if (!target || isCriticType(target.typeId)) continue
+    seen.add(edge.target)
+    ids.push(edge.target)
+  }
+  return ids
+}
+
+function dataDescendants(plan: ExecutionPlan, executionId: string): Set<string> {
+  const seen = new Set<string>()
+  const pending = dataSuccessorIds(plan, executionId)
+  while (pending.length > 0) {
+    const current = pending.shift()
+    if (current === undefined || seen.has(current)) continue
+    seen.add(current)
+    pending.push(...dataSuccessorIds(plan, current))
+  }
+  return seen
+}
+
+function inboundSourceIds(plan: ExecutionPlan, executionId: string): string[] {
+  const ids: string[] = []
+  for (const edge of plan.edges) {
+    if (edge.target !== executionId) continue
+    const source = plan.executions.find((entry) => entry.id === edge.source)
+    if (!source || isCriticType(source.typeId)) continue
+    ids.push(edge.source)
+  }
+  return ids
+}
+
+function walkLineage(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  blobs: BlobStore,
+  bibleSha256: string | null,
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+  rootId: string,
+  acceptedSha: string,
+): LineageWalk {
+  const successors = dataSuccessorIds(plan, rootId)
+  if (successors.length === 0) {
+    const joined = terminalJoin(plan, records, blobs, bibleSha256, statuses, rootId, acceptedSha)
+    if (joined) return joined
+    if (latestFinishedHash(records, rootId) !== acceptedSha) return { status: 'omit' }
+    const execution = plan.executions.find((entry) => entry.id === rootId)
+    if (!execution || isCriticType(execution.typeId)) return { status: 'omit' }
+    const entry = exportManifestEntry(execution, acceptedSha, blobs, bibleSha256)
+    if (!entry) return { status: 'unresolved' }
+    return { status: 'entries', entries: [entry] }
+  }
+  return walkFollowers(plan, records, blobs, bibleSha256, statuses, successors, acceptedSha)
+}
+
+function walkFollowers(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  blobs: BlobStore,
+  bibleSha256: string | null,
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+  followerIds: readonly string[],
+  lineageInput: string,
+): LineageWalk {
+  const entries: ExportManifestEntry[] = []
+  for (const followerId of followerIds) {
+    const walked = walkFollower(plan, records, blobs, bibleSha256, statuses, followerId, lineageInput)
+    if (walked.status === 'unresolved') return walked
+    if (walked.status === 'omit') continue
+    entries.push(...walked.entries)
+  }
+  return { status: 'entries', entries }
+}
+
+function walkFollower(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  blobs: BlobStore,
+  bibleSha256: string | null,
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+  followerId: string,
+  lineageInput: string,
+): LineageWalk {
+  const status = statuses.get(followerId) ?? 'idle'
+  if (unresolvedActivity.has(status)) return { status: 'unresolved' }
+  const finish = latestFinish(records, followerId)
+  if (!finish?.sha256) {
+    if (status === 'completed' || status === 'cached') return { status: 'unresolved' }
+    return { status: 'omit' }
+  }
+  if (finish.inputSha256s === undefined) return { status: 'unresolved' }
+  const incoming = inboundSourceIds(plan, followerId)
+  let expected: string[]
+  if (incoming.length > 1) {
+    expected = []
+    for (const sourceId of incoming) {
+      const traced = tracedChecksum(plan, records, statuses, sourceId)
+      if (traced === 'unresolved') return { status: 'unresolved' }
+      if (traced === 'omit') return { status: 'omit' }
+      expected.push(traced)
+    }
+  } else {
+    expected = [lineageInput]
+  }
+  if (!sameChecksums(finish.inputSha256s, expected)) {
+    return inputMismatch(records, expected, finish.inputSha256s)
+  }
+  const execution = plan.executions.find((entry) => entry.id === followerId)
+  if (!execution || isCriticType(execution.typeId)) return { status: 'omit' }
+  if (criticForTarget(plan, execution) && acceptedChecksumFor(records, execution.id) !== finish.sha256) {
+    return { status: 'omit' }
+  }
+  const successors = dataSuccessorIds(plan, followerId)
+  if (successors.length === 0) {
+    const entry = exportManifestEntry(execution, finish.sha256, blobs, bibleSha256)
+    if (!entry) return { status: 'unresolved' }
+    return { status: 'entries', entries: [entry] }
+  }
+  return walkFollowers(plan, records, blobs, bibleSha256, statuses, successors, finish.sha256)
+}
+
+function terminalJoin(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  blobs: BlobStore,
+  bibleSha256: string | null,
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+  rootId: string,
+  acceptedSha: string,
+): LineageWalk | null {
+  const incoming = inboundSourceIds(plan, rootId)
+  if (incoming.length <= 1) return null
+  const status = statuses.get(rootId) ?? 'idle'
+  if (unresolvedActivity.has(status)) return { status: 'unresolved' }
+  const finish = latestFinish(records, rootId)
+  if (!finish?.sha256) {
+    if (status === 'completed' || status === 'cached') return { status: 'unresolved' }
+    return { status: 'omit' }
+  }
+  if (finish.inputSha256s === undefined) return { status: 'unresolved' }
+  const expected: string[] = []
+  for (const sourceId of incoming) {
+    const traced = tracedChecksum(plan, records, statuses, sourceId)
+    if (traced === 'unresolved') return { status: 'unresolved' }
+    if (traced === 'omit') return { status: 'omit' }
+    expected.push(traced)
+  }
+  if (!sameChecksums(finish.inputSha256s, expected)) return inputMismatch(records, expected, finish.inputSha256s)
+  if (finish.sha256 !== acceptedSha) return { status: 'omit' }
+  const execution = plan.executions.find((entry) => entry.id === rootId)
+  if (!execution || isCriticType(execution.typeId)) return { status: 'omit' }
+  const entry = exportManifestEntry(execution, acceptedSha, blobs, bibleSha256)
+  if (!entry) return { status: 'unresolved' }
+  return { status: 'entries', entries: [entry] }
+}
+
+function acceptedChecksumFor(records: readonly RecordEntry[], executionId: string): string | null {
+  let hash: string | null = null
+  for (const record of records) {
+    if (record.kind !== 'gate-decision' || record.action !== 'accept' || record.executionId !== executionId) continue
+    const sha256 = record.sha256s.length === 1 ? record.sha256s[0] : undefined
+    if (!sha256 || latestGateDecision(records, sha256) !== 'accept') continue
+    hash = sha256
+  }
+  return hash
+}
+
+function tracedChecksum(
+  plan: ExecutionPlan,
+  records: readonly RecordEntry[],
+  statuses: ReadonlyMap<string, ExecutionStatus>,
+  executionId: string,
+): string | 'omit' | 'unresolved' {
+  const status = statuses.get(executionId) ?? 'idle'
+  if (unresolvedActivity.has(status)) return 'unresolved'
+  const execution = plan.executions.find((entry) => entry.id === executionId)
+  if (!execution || isCriticType(execution.typeId)) return 'omit'
+  const ownAccept = acceptedChecksumFor(records, executionId)
+  if (ownAccept) return ownAccept
+  if (criticForTarget(plan, execution)) return 'omit'
+  const finish = latestFinish(records, executionId)
+  if (!finish?.sha256) return 'omit'
+  const incoming = inboundSourceIds(plan, executionId)
+  if (incoming.length === 0) {
+    return latestGateDecision(records, finish.sha256) === 'accept' ? finish.sha256 : 'omit'
+  }
+  if (finish.inputSha256s === undefined) return 'unresolved'
+  const expected: string[] = []
+  for (const sourceId of incoming) {
+    const traced = tracedChecksum(plan, records, statuses, sourceId)
+    if (traced === 'unresolved' || traced === 'omit') return traced
+    expected.push(traced)
+  }
+  if (!sameChecksums(finish.inputSha256s, expected)) {
+    return inputMismatch(records, expected, finish.inputSha256s).status === 'omit' ? 'omit' : 'unresolved'
+  }
+  return finish.sha256
+}
+
+function inputMismatch(
+  records: readonly RecordEntry[],
+  expected: readonly string[],
+  recorded: readonly string[],
+): LineageWalk {
+  if (recorded.length === 0) return { status: 'unresolved' }
+  let foreign = false
+  let ineligible = false
+  const count = Math.max(expected.length, recorded.length)
+  for (let index = 0; index < count; index += 1) {
+    const actual = recorded[index]
+    if (actual !== undefined && actual === expected[index]) continue
+    if (actual === undefined) {
+      ineligible = true
+      continue
+    }
+    const decision = latestGateDecision(records, actual)
+    if (decision === 'accept') foreign = true
+    else ineligible = true
+  }
+  if (ineligible) return { status: 'omit' }
+  if (foreign) return { status: 'unresolved' }
+  return { status: 'unresolved' }
+}
+
+function sameChecksums(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
+function latestFinish(
+  records: readonly RecordEntry[],
+  executionId: string,
+): { sha256: string | null; inputSha256s: string[] | undefined } | null {
+  let seen = false
+  let sha256: string | null = null
+  let inputSha256s: string[] | undefined
+  for (const record of records) {
+    if (
+      (record.kind !== 'node-finished' && record.kind !== 'cache-hit') ||
+      record.executionId !== executionId
+    ) {
+      continue
+    }
+    seen = true
+    const candidate = record.sha256s.length === 1 ? record.sha256s[0] : undefined
+    sha256 = candidate !== undefined && /^[0-9a-f]{64}$/.test(candidate) ? candidate : null
+    inputSha256s = record.inputSha256s
+  }
+  return seen ? { sha256, inputSha256s } : null
 }
 
 function hasAcceptLatestChecksum(records: readonly RecordEntry[]): boolean {

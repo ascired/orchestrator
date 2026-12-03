@@ -498,6 +498,7 @@ export const openRunRecordSchema = z
     at: z.string(),
     executionId: executionIdSchema.nullable(),
     sha256s: z.array(sha256Hex),
+    inputSha256s: z.array(sha256Hex).optional(),
     rows: z.array(checklistRowSchema).optional(),
     misses: z.array(criticMissSchema).optional(),
     action: z.enum(['reject', 'accept']).optional(),

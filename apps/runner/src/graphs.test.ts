@@ -8120,3 +8120,1330 @@ test('OpenRouter image 404 is stored once and does not spend the critic bound', 
     fixture.close()
   }
 })
+
+const lineagePng = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+)
+
+function lineageFinish(
+  records: readonly { kind: string; executionId: string | null; sha256s: string[]; inputSha256s?: string[] }[],
+  executionId: string,
+) {
+  return records.filter((record) => (record.kind === 'node-finished' || record.kind === 'cache-hit') && record.executionId === executionId).at(-1)
+}
+
+function imageReply(png: Buffer) {
+  return new Response(
+    JSON.stringify({
+      choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }] } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  )
+}
+
+test('export copies a pixel terminal and not the accepted image', async () => {
+  const pixelPng = Buffer.from(lineagePng)
+  pixelPng[pixelPng.length - 1] = 0x83
+  const fixture = runFixture(
+    async (_url, init) => {
+      if (init?.body instanceof FormData) {
+        return new Response(pixelPng, { status: 200, headers: { 'content-type': pngMediaType } })
+      }
+      return imageReply(lineagePng)
+    },
+    undefined,
+    workerUrl,
+  )
+  const iconId = '00000000-0000-4000-8000-0000000001d1'
+  const pixelId = '00000000-0000-4000-8000-0000000001d2'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } },
+          {
+            id: pixelId,
+            typeId: 'game.pixel',
+            position: { x: 40, y: 0 },
+            config: { resize: { width: 8, height: 8 } },
+          },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001d3',
+            source: iconId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const icon = executionFor(fixture.runs, runId, iconId)
+    const pixel = executionFor(fixture.runs, runId, pixelId)
+    const records = fixture.runs.records(runId)
+    const iconHash = lineageFinish(records, icon.id)?.sha256s[0]
+    const pixelFinish = lineageFinish(records, pixel.id)
+    assert.ok(iconHash)
+    assert.ok(pixelFinish?.sha256s[0])
+    assert.notEqual(pixelFinish.sha256s[0], iconHash)
+    assert.deepEqual(pixelFinish.inputSha256s, [iconHash])
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: icon.id,
+      sha256s: [iconHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      const opened = await fixture.app.request(`/runs/${runId}`)
+      assert.equal(opened.status, 200)
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as {
+        sha256: string
+        nodeType: string
+      }[]
+      assert.deepEqual(
+        manifest.map((entry) => ({ sha256: entry.sha256, nodeType: entry.nodeType })),
+        [{ sha256: pixelFinish.sha256s[0], nodeType: 'game.pixel' }],
+      )
+      assert.equal(existsSync(join(exportDir, `${pixelFinish.sha256s[0]}.png`)), true)
+      assert.equal(existsSync(join(exportDir, `${iconHash}.png`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export passthrough keeps the accepted checksum and names the follower', async () => {
+  const fixture = runFixture(async () => imageReply(lineagePng))
+  const iconId = '00000000-0000-4000-8000-0000000001d4'
+  const pixelId = '00000000-0000-4000-8000-0000000001d5'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } },
+          { id: pixelId, typeId: 'game.pixel', position: { x: 40, y: 0 }, config: {} },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001d6',
+            source: iconId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const icon = executionFor(fixture.runs, runId, iconId)
+    const pixel = executionFor(fixture.runs, runId, pixelId)
+    const records = fixture.runs.records(runId)
+    const iconHash = lineageFinish(records, icon.id)?.sha256s[0]
+    const pixelFinish = lineageFinish(records, pixel.id)
+    assert.ok(iconHash)
+    assert.equal(pixelFinish?.sha256s[0], iconHash)
+    assert.deepEqual(pixelFinish?.inputSha256s, [iconHash])
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: icon.id,
+      sha256s: [iconHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as {
+        sha256: string
+        nodeType: string
+      }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [iconHash])
+      assert.deepEqual(manifest.map((entry) => entry.nodeType), ['game.pixel'])
+      assert.deepEqual(readdirSync(exportDir).filter((name) => name.endsWith('.png')), [`${iconHash}.png`])
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies two branch terminals in plan-edge order', async () => {
+  const leftId = '00000000-0000-4000-8000-0000000001e1'
+  const rightId = '00000000-0000-4000-8000-0000000001e2'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Left') return chatResponse('Left text')
+    if (instruction === 'Right') return chatResponse('Right text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(leftId, 'Left'), runNode(rightId, 'Right'), criticNode(runNodeA, 0)],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001e3',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: leftId,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000001e4',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: rightId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const left = executionFor(fixture.runs, runId, leftId)
+    const right = executionFor(fixture.runs, runId, rightId)
+    const records = fixture.runs.records(runId)
+    const sourceHash = lineageFinish(records, source.id)?.sha256s[0] ?? ''
+    const leftHash = lineageFinish(records, left.id)?.sha256s[0] ?? ''
+    const rightHash = lineageFinish(records, right.id)?.sha256s[0] ?? ''
+    assert.deepEqual(lineageFinish(records, left.id)?.inputSha256s, [sourceHash])
+    assert.deepEqual(lineageFinish(records, right.id)?.inputSha256s, [sourceHash])
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string; nodeType: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [leftHash, rightHash])
+      assert.deepEqual(manifest.map((entry) => entry.nodeType), ['game.text', 'game.text'])
+      assert.equal(readFileSync(join(exportDir, `${leftHash}.txt`), 'utf8'), 'Left text')
+      assert.equal(readFileSync(join(exportDir, `${rightHash}.txt`), 'utf8'), 'Right text')
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export omits a follower whose critic has not accepted and still copies the other branch', async () => {
+  const heldId = '00000000-0000-4000-8000-0000000001e5'
+  const freeId = '00000000-0000-4000-8000-0000000001e6'
+  const heldCritic = '00000000-0000-4000-8000-0000000001e7'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Held') return chatResponse('Held text')
+    if (instruction === 'Free') return chatResponse('Free text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          runNode(runNodeA, 'Write'),
+          runNode(heldId, 'Held'),
+          runNode(freeId, 'Free'),
+          criticNode(runNodeA, 0),
+          {
+            id: heldCritic,
+            typeId: 'core.critic-text',
+            position: { x: 8, y: 8 },
+            config: {
+              checklist: [
+                { itemId: runItem, text: 'voice' },
+                { itemId: runNodeC, text: 'tone' },
+              ],
+              targetNodeId: heldId,
+              bound: 0,
+            },
+          },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001e8',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: heldId,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000001e9',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: freeId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const held = executionFor(fixture.runs, runId, heldId)
+    const free = executionFor(fixture.runs, runId, freeId)
+    assert.equal(executionFor(fixture.runs, runId, heldCritic).status, 'waiting for approval')
+    const records = fixture.runs.records(runId)
+    const sourceHash = lineageFinish(records, source.id)?.sha256s[0] ?? ''
+    const heldHash = lineageFinish(records, held.id)?.sha256s[0] ?? ''
+    const freeHash = lineageFinish(records, free.id)?.sha256s[0] ?? ''
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [freeHash])
+      assert.equal(existsSync(join(exportDir, `${heldHash}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+      assert.equal(existsSync(join(fixture.dataDir, 'blobs', heldHash)), true)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export omits an atlas join when one input is rejected and still copies another lineage', async () => {
+  const angryPng = Buffer.from(lineagePng)
+  angryPng[angryPng.length - 1] = 0x83
+  const sheetPng = Buffer.from(lineagePng)
+  sheetPng[sheetPng.length - 2] = 0x11
+  const portraitId = '00000000-0000-4000-8000-0000000001f1'
+  const pixelId = '00000000-0000-4000-8000-0000000001f2'
+  const fixture = runFixture(
+    async (_url, init) => {
+      if (init?.body instanceof FormData) {
+        return new Response(sheetPng, { status: 200, headers: { 'content-type': pngMediaType } })
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: unknown }[] }
+      const content = body.messages?.[0]?.content
+      if (Array.isArray(content)) {
+        const emotion = content.find((part) => part && typeof part === 'object' && 'text' in part && (part.text === 'angry' || part.text === 'calm')) as
+          | { text?: string }
+          | undefined
+        return imageReply(emotion?.text === 'angry' ? angryPng : lineagePng)
+      }
+      const instruction = typeof content === 'string' ? content.split('\n\n')[0] : ''
+      if (instruction === 'Write') return chatResponse('Side draft')
+      return chatResponse(metJudgment())
+    },
+    undefined,
+    workerUrl,
+  )
+  try {
+    await localTextRoute(fixture.app)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm', 'angry'] },
+          },
+          {
+            id: pixelId,
+            typeId: 'game.pixel',
+            position: { x: 40, y: 0 },
+            config: { atlas: { columns: 2, cellWidth: 8, cellHeight: 8 } },
+          },
+          runNode(runNodeA, 'Write'),
+          criticNode(runNodeA, 0),
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001f3',
+            source: portraitId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const calm = fixture.runs.executions(runId).find((execution) => execution.id === `${portraitId}.0`)
+    const angry = fixture.runs.executions(runId).find((execution) => execution.id === `${portraitId}.1`)
+    const pixel = executionFor(fixture.runs, runId, pixelId)
+    const text = executionFor(fixture.runs, runId, runNodeA)
+    assert.ok(calm)
+    assert.ok(angry)
+    const records = fixture.runs.records(runId)
+    const calmHash = lineageFinish(records, calm.id)?.sha256s[0] ?? ''
+    const angryHash = lineageFinish(records, angry.id)?.sha256s[0] ?? ''
+    const pixelFinish = lineageFinish(records, pixel.id)
+    const textHash = lineageFinish(records, text.id)?.sha256s[0] ?? ''
+    assert.notEqual(calmHash, angryHash)
+    assert.deepEqual(pixelFinish?.inputSha256s, [calmHash, angryHash])
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: text.id, sha256: textHash, action: 'accept' })).status, 200)
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: calm.id,
+      sha256s: [calmHash],
+      action: 'accept',
+    })
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: angry.id,
+      sha256s: [angryHash],
+      action: 'reject',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string; nodeType: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [textHash])
+      assert.equal(manifest[0]?.nodeType, 'game.text')
+      assert.equal(existsSync(join(exportDir, `${pixelFinish?.sha256s[0]}.png`)), false)
+      assert.equal(existsSync(join(fixture.dataDir, 'blobs', angryHash)), true)
+      assert.equal(existsSync(join(fixture.dataDir, 'blobs', pixelFinish?.sha256s[0] ?? '')), true)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('an accepted portrait child does not take its sibling emotion as a follower input', async () => {
+  const angryPng = Buffer.from(lineagePng)
+  angryPng[angryPng.length - 1] = 0x83
+  const portraitId = '00000000-0000-4000-8000-0000000001f4'
+  const pixelId = '00000000-0000-4000-8000-0000000001f5'
+  const fixture = runFixture(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: { text?: string }[] }[] }
+    const content = body.messages?.[0]?.content ?? []
+    const emotion = content.find((part) => part.text === 'angry' || part.text === 'calm')
+    return imageReply(emotion?.text === 'angry' ? angryPng : lineagePng)
+  })
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm', 'angry'] },
+          },
+          { id: pixelId, typeId: 'game.pixel', position: { x: 40, y: 0 }, config: {} },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001f6',
+            source: portraitId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const records = fixture.runs.records(runId)
+    const calmHash = lineageFinish(records, `${portraitId}.0`)?.sha256s[0] ?? ''
+    const angryHash = lineageFinish(records, `${portraitId}.1`)?.sha256s[0] ?? ''
+    const calmPixel = lineageFinish(records, `${pixelId}.0`)
+    const angryPixel = lineageFinish(records, `${pixelId}.1`)
+    assert.notEqual(calmHash, angryHash)
+    assert.deepEqual(calmPixel?.inputSha256s, [calmHash])
+    assert.deepEqual(angryPixel?.inputSha256s, [angryHash])
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: `${portraitId}.0`,
+      sha256s: [calmHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string; nodeType: string }[]
+      assert.equal(manifest.length, 1)
+      assert.equal(manifest[0]?.sha256, calmPixel?.sha256s[0])
+      assert.equal(manifest[0]?.nodeType, 'game.pixel')
+      assert.equal(existsSync(join(exportDir, `${angryHash}.png`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+async function acceptedTextPair(fixture: ReturnType<typeof runFixture>, downstreamId: string) {
+  await localTextRoute(fixture.app)
+  const sideId = '00000000-0000-4000-8000-0000000001b4'
+  const saved = (await (
+    await post(fixture.app, {
+      schemaVersion: 1,
+      nodes: [
+        runNode(runNodeA, 'Write'),
+        runNode(downstreamId, 'Tail'),
+        runNode(sideId, 'Side'),
+        criticNode(runNodeA, 0),
+        {
+          id: '00000000-0000-4000-8000-0000000001b5',
+          typeId: 'core.critic-text',
+          position: { x: 12, y: 0 },
+          config: {
+            checklist: [
+              { itemId: runItem, text: 'voice' },
+              { itemId: runNodeC, text: 'tone' },
+            ],
+            targetNodeId: sideId,
+            bound: 0,
+          },
+        },
+      ],
+      edges: [
+        {
+          id: '00000000-0000-4000-8000-0000000001b6',
+          source: runNodeA,
+          sourcePort: 'text',
+          target: downstreamId,
+          targetPort: 'text',
+        },
+      ],
+    })
+  ).json()) as GraphDocument
+  const started = await startSaved(fixture.app, saved.id)
+  const { runId } = (await started.json()) as { runId: string }
+  await waitUntil(() => fixture.runs.settled(runId))
+  const source = executionFor(fixture.runs, runId, runNodeA)
+  const tail = executionFor(fixture.runs, runId, downstreamId)
+  const side = executionFor(fixture.runs, runId, sideId)
+  const records = fixture.runs.records(runId)
+  const sourceHash = lineageFinish(records, source.id)?.sha256s[0] ?? ''
+  const tailHash = lineageFinish(records, tail.id)?.sha256s[0] ?? ''
+  const sideHash = lineageFinish(records, side.id)?.sha256s[0] ?? ''
+  assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+  assert.equal((await decideExecution(fixture.app, runId, { executionId: side.id, sha256: sideHash, action: 'accept' })).status, 200)
+  return { runId, source, tail, side, sourceHash, tailHash, sideHash }
+}
+
+test('export copies nothing when a follower is queued, failed, or finished from another accepted checksum', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001b7'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Tail') return chatResponse('Tail text')
+    if (instruction === 'Side') return chatResponse('Side text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await acceptedTextPair(fixture, tailId)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      writeFileSync(join(exportDir, 'keeper.txt'), 'stay', 'utf8')
+      fixture.runs.setStatus(ready.runId, ready.tail.id, 'queued')
+      const queued = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      assert.equal(queued.status, 500)
+      assert.equal(((await queued.json()) as { error: { code: string; message: string } }).error.message, 'Nothing was copied.')
+      assert.equal(existsSync(join(exportDir, `${ready.sideHash}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, 'manifest.json')), false)
+      assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+
+      fixture.runs.setStatus(ready.runId, ready.tail.id, 'failed')
+      const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      assert.equal(failed.status, 500)
+      assert.equal(((await failed.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+      assert.equal(readdirSync(exportDir).filter((name) => name !== 'keeper.txt').length, 0)
+
+      fixture.runs.setStatus(ready.runId, ready.tail.id, 'completed')
+      const other = fixture.blobs.writeText('other tail')
+      fixture.runs.append(ready.runId, {
+        kind: 'node-finished',
+        at: new Date().toISOString(),
+        executionId: ready.tail.id,
+        sha256s: [other.sha256],
+        inputSha256s: [ready.sideHash],
+      })
+      const mismatched = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      assert.equal(mismatched.status, 500)
+      assert.equal(((await mismatched.json()) as { error: { code: string } }).error.code, errorCodes.exportFailed)
+      assert.equal(existsSync(join(exportDir, `${ready.sideHash}.txt`)), false)
+      assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies nothing when a follower finish has no stored input checksums', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001b8'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Tail') return chatResponse('Tail text')
+    if (instruction === 'Side') return chatResponse('Side text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await acceptedTextPair(fixture, tailId)
+    const bare = fixture.blobs.writeText('bare tail')
+    fixture.runs.append(ready.runId, {
+      kind: 'node-finished',
+      at: new Date().toISOString(),
+      executionId: ready.tail.id,
+      sha256s: [bare.sha256],
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      writeFileSync(join(exportDir, 'keeper.txt'), 'stay', 'utf8')
+      const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+      const failedBody = (await failed.json()) as { error: { code: string; message: string } }
+      assert.equal(failed.status, 500)
+      assert.equal(failedBody.error.code, errorCodes.exportFailed)
+      assert.equal(failedBody.error.message, 'Nothing was copied.')
+      assert.equal(existsSync(join(exportDir, `${ready.sideHash}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, `${ready.tailHash}.txt`)), false)
+      assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('edit-and-rerun requeues downstream followers and export copies the new tail', async () => {
+  let writes = 0
+  const tailId = '00000000-0000-4000-8000-0000000001b9'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    const content = requestContent(init)
+    if (instruction === 'Write' || instruction === 'Rewrite') {
+      writes += 1
+      return chatResponse(writes === 1 ? 'Draft one' : 'Draft two')
+    }
+    if (instruction === 'Tail') return chatResponse(content.includes('Draft two') ? 'Tail two' : 'Tail one')
+    if (writes === 1) return chatResponse(JSON.stringify([{ itemId: runItem, result: 'missed', reason: 'too sharp' }]))
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(tailId, 'Tail'), criticNode(runNodeA, 0)],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001ba',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const tail = executionFor(fixture.runs, runId, tailId)
+    assert.equal(executionFor(fixture.runs, runId, runCritic).status, 'needs decision')
+    assert.equal(tail.status, 'completed')
+    const firstTail = lineageFinish(fixture.runs.records(runId), tail.id)?.sha256s[0] ?? ''
+    const edited = await editAndRerun(fixture.app, runId, {
+      executionId: source.id,
+      config: { kind: 'lore', instruction: 'Rewrite' },
+    })
+    assert.equal(edited.status, 200)
+    assert.equal(
+      fixture.runs.events(runId).filter((event) => event.executionId === tail.id && event.status === 'queued').length,
+      2,
+    )
+    await waitUntil(() => fixture.runs.settled(runId))
+    const sourceHash = lineageFinish(fixture.runs.records(runId), source.id)?.sha256s[0] ?? ''
+    const tailFinish = lineageFinish(fixture.runs.records(runId), tail.id)
+    assert.notEqual(tailFinish?.sha256s[0], firstTail)
+    assert.deepEqual(tailFinish?.inputSha256s, [sourceHash])
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string; nodeType: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [tailFinish?.sha256s[0]])
+      assert.equal(manifest[0]?.nodeType, 'game.text')
+      assert.equal(readFileSync(join(exportDir, `${tailFinish?.sha256s[0]}.txt`), 'utf8'), 'Tail two')
+      assert.equal(existsSync(join(exportDir, `${firstTail}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('retry requeues a finished downstream follower', async () => {
+  let upstreams = 0
+  const tailId = '00000000-0000-4000-8000-0000000001bb'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    const content = requestContent(init)
+    if (instruction === 'Upstream') {
+      upstreams += 1
+      return chatResponse(upstreams === 1 ? 'Up one' : 'Up two')
+    }
+    if (instruction === 'Tail') return chatResponse(content.includes('Up two') ? 'Tail two' : 'Tail one')
+    return chatResponse('unused')
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Upstream'), runNode(tailId, 'Tail')],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001bc',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const tail = executionFor(fixture.runs, runId, tailId)
+    const firstTail = lineageFinish(fixture.runs.records(runId), tail.id)?.sha256s[0] ?? ''
+    fixture.runs.setStatus(runId, source.id, 'failed')
+    const retried = await retryExecution(fixture.app, runId, { executionId: source.id })
+    assert.equal(retried.status, 200)
+    assert.equal(
+      fixture.runs.events(runId).filter((event) => event.executionId === tail.id && event.status === 'queued').length,
+      2,
+    )
+    await waitUntil(() => fixture.runs.settled(runId))
+    const sourceHash = lineageFinish(fixture.runs.records(runId), source.id)?.sha256s[0] ?? ''
+    const tailFinish = lineageFinish(fixture.runs.records(runId), tail.id)
+    assert.deepEqual(tailFinish?.inputSha256s, [sourceHash])
+    assert.notEqual(tailFinish?.sha256s[0], firstTail)
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: source.id,
+      sha256s: [sourceHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [tailFinish?.sha256s[0]])
+      assert.equal(readFileSync(join(exportDir, `${tailFinish?.sha256s[0]}.txt`), 'utf8'), 'Tail two')
+      assert.equal(existsSync(join(exportDir, `${firstTail}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies nothing while a follower is running or retrying', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001c4'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Tail') return chatResponse('Tail text')
+    if (instruction === 'Side') return chatResponse('Side text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await acceptedTextPair(fixture, tailId)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      writeFileSync(join(exportDir, 'keeper.txt'), 'stay', 'utf8')
+      for (const status of ['running', 'retrying'] as const) {
+        fixture.runs.setStatus(ready.runId, ready.tail.id, status)
+        const failed = await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })
+        const body = (await failed.json()) as { error: { code: string; message: string } }
+        assert.equal(failed.status, 500)
+        assert.equal(body.error.code, errorCodes.exportFailed)
+        assert.equal(body.error.message, 'Nothing was copied.')
+        assert.equal(existsSync(join(exportDir, `${ready.sideHash}.txt`)), false)
+        assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+      }
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies the far end of a two-hop chain', async () => {
+  const midId = '00000000-0000-4000-8000-0000000001c5'
+  const tailId = '00000000-0000-4000-8000-0000000001c6'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Mid') return chatResponse('Middle')
+    if (instruction === 'Tail') return chatResponse('End')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(midId, 'Mid'), runNode(tailId, 'Tail'), criticNode(runNodeA, 0)],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001c7',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: midId,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000001c8',
+            source: midId,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const mid = executionFor(fixture.runs, runId, midId)
+    const tail = executionFor(fixture.runs, runId, tailId)
+    const records = fixture.runs.records(runId)
+    const sourceHash = lineageFinish(records, source.id)?.sha256s[0] ?? ''
+    const midHash = lineageFinish(records, mid.id)?.sha256s[0] ?? ''
+    const tailHash = lineageFinish(records, tail.id)?.sha256s[0] ?? ''
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [tailHash])
+      assert.equal(existsSync(join(exportDir, `${midHash}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('edit-and-rerun requeues past the direct follower', async () => {
+  let writes = 0
+  const midId = '00000000-0000-4000-8000-0000000001c9'
+  const tailId = '00000000-0000-4000-8000-0000000001ca'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write' || instruction === 'Rewrite') {
+      writes += 1
+      return chatResponse(writes === 1 ? 'Draft one' : 'Draft two')
+    }
+    if (instruction === 'Mid' || instruction === 'Tail') return chatResponse(instruction)
+    if (writes === 1) return chatResponse(JSON.stringify([{ itemId: runItem, result: 'missed', reason: 'too sharp' }]))
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [runNode(runNodeA, 'Write'), runNode(midId, 'Mid'), runNode(tailId, 'Tail'), criticNode(runNodeA, 0)],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001cb',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: midId,
+            targetPort: 'text',
+          },
+          {
+            id: '00000000-0000-4000-8000-0000000001cc',
+            source: midId,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const edited = await editAndRerun(fixture.app, runId, {
+      executionId: executionFor(fixture.runs, runId, runNodeA).id,
+      config: { kind: 'lore', instruction: 'Rewrite' },
+    })
+    assert.equal(edited.status, 200)
+    const mid = executionFor(fixture.runs, runId, midId)
+    const tail = executionFor(fixture.runs, runId, tailId)
+    assert.equal(fixture.runs.events(runId).filter((event) => event.executionId === mid.id && event.status === 'queued').length, 2)
+    assert.equal(fixture.runs.events(runId).filter((event) => event.executionId === tail.id && event.status === 'queued').length, 2)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export omits a join for a missing or undecided input', async () => {
+  const angryPng = Buffer.from(lineagePng)
+  angryPng[angryPng.length - 1] = 0x83
+  const sheetPng = Buffer.from(lineagePng)
+  sheetPng[sheetPng.length - 2] = 0x11
+  const portraitId = '00000000-0000-4000-8000-0000000001cd'
+  const pixelId = '00000000-0000-4000-8000-0000000001ce'
+  const fixture = runFixture(
+    async (_url, init) => {
+      if (init?.body instanceof FormData) {
+        return new Response(sheetPng, { status: 200, headers: { 'content-type': pngMediaType } })
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: { content?: unknown }[] }
+      const content = body.messages?.[0]?.content
+      if (Array.isArray(content)) {
+        const emotion = content.find((part) => part && typeof part === 'object' && 'text' in part && (part.text === 'angry' || part.text === 'calm')) as
+          | { text?: string }
+          | undefined
+        return imageReply(emotion?.text === 'angry' ? angryPng : lineagePng)
+      }
+      const instruction = typeof content === 'string' ? content.split('\n\n')[0] : ''
+      if (instruction === 'Write') return chatResponse('Side draft')
+      return chatResponse(metJudgment())
+    },
+    undefined,
+    workerUrl,
+  )
+  try {
+    await localTextRoute(fixture.app)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Kai', emotions: ['calm', 'angry'] },
+          },
+          {
+            id: pixelId,
+            typeId: 'game.pixel',
+            position: { x: 40, y: 0 },
+            config: { atlas: { columns: 2, cellWidth: 8, cellHeight: 8 } },
+          },
+          runNode(runNodeA, 'Write'),
+          criticNode(runNodeA, 0),
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001cf',
+            source: portraitId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const pixel = executionFor(fixture.runs, runId, pixelId)
+    const text = executionFor(fixture.runs, runId, runNodeA)
+    const records = fixture.runs.records(runId)
+    const pixelHash = lineageFinish(records, pixel.id)?.sha256s[0] ?? ''
+    const textHash = lineageFinish(records, text.id)?.sha256s[0] ?? ''
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: text.id, sha256: textHash, action: 'accept' })).status, 200)
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: pixel.id,
+      sha256s: [pixelHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const undecided = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(undecided.map((entry) => entry.sha256), [textHash])
+      assert.equal(existsSync(join(exportDir, `${pixelHash}.png`)), false)
+      unlinkSync(join(exportDir, 'manifest.json'))
+      unlinkSync(join(exportDir, `${textHash}.txt`))
+      fixture.runs.append(runId, {
+        kind: 'node-finished',
+        at: new Date().toISOString(),
+        executionId: `${portraitId}.0`,
+        sha256s: [],
+      })
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const missing = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(missing.map((entry) => entry.sha256), [textHash])
+      assert.equal(existsSync(join(exportDir, `${pixelHash}.png`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export omits a linear follower finished from a rejected or undecided input', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001d7'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Tail') return chatResponse('Tail text')
+    if (instruction === 'Side') return chatResponse('Side text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    const ready = await acceptedTextPair(fixture, tailId)
+    const loose = fixture.blobs.writeText('loose input')
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      fixture.runs.append(ready.runId, {
+        kind: 'node-finished',
+        at: new Date().toISOString(),
+        executionId: ready.tail.id,
+        sha256s: [loose.sha256],
+        inputSha256s: [ready.tailHash],
+      })
+      assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+      const undecided = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(undecided.map((entry) => entry.sha256), [ready.sideHash])
+      assert.equal(existsSync(join(exportDir, `${loose.sha256}.txt`)), false)
+      unlinkSync(join(exportDir, 'manifest.json'))
+      unlinkSync(join(exportDir, `${ready.sideHash}.txt`))
+      fixture.runs.append(ready.runId, {
+        kind: 'gate-decision',
+        at: new Date().toISOString(),
+        executionId: ready.source.id,
+        sha256s: [loose.sha256],
+        action: 'reject',
+      })
+      fixture.runs.append(ready.runId, {
+        kind: 'node-finished',
+        at: new Date().toISOString(),
+        executionId: ready.tail.id,
+        sha256s: [ready.tailHash],
+        inputSha256s: [loose.sha256],
+      })
+      assert.equal((await exportRun(fixture.app, ready.runId, { runId: ready.runId, directory: exportDir })).status, 200)
+      const rejected = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(rejected.map((entry) => entry.sha256), [ready.sideHash])
+      assert.equal(existsSync(join(exportDir, `${ready.tailHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export uses a pixel cache-hit and its stored inputs', async () => {
+  const fixture = runFixture(async () => imageReply(lineagePng))
+  const iconId = '00000000-0000-4000-8000-0000000001d8'
+  const pixelId = '00000000-0000-4000-8000-0000000001d9'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } },
+          { id: pixelId, typeId: 'game.pixel', position: { x: 40, y: 0 }, config: {} },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001da',
+            source: iconId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const first = await startSaved(fixture.app, saved.id)
+    const firstId = ((await first.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(firstId))
+    const second = await startSaved(fixture.app, saved.id)
+    const runId = ((await second.json()) as { runId: string }).runId
+    await waitUntil(() => fixture.runs.settled(runId))
+    const icon = executionFor(fixture.runs, runId, iconId)
+    const pixel = executionFor(fixture.runs, runId, pixelId)
+    const records = fixture.runs.records(runId)
+    const iconHash = lineageFinish(records, icon.id)?.sha256s[0] ?? ''
+    const hit = records.find((record) => record.kind === 'cache-hit' && record.executionId === pixel.id)
+    assert.ok(hit)
+    assert.deepEqual(hit.inputSha256s, [iconHash])
+    fixture.runs.append(runId, {
+      kind: 'gate-decision',
+      at: new Date().toISOString(),
+      executionId: icon.id,
+      sha256s: [iconHash],
+      action: 'accept',
+    })
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string; nodeType: string }[]
+      assert.deepEqual(manifest.map((entry) => ({ sha256: entry.sha256, nodeType: entry.nodeType })), [
+        { sha256: iconHash, nodeType: 'game.pixel' },
+      ])
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export of a connected lineage accepted at both ends copies the terminal once', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001db'
+  const tailCritic = '00000000-0000-4000-8000-0000000001dc'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write') return chatResponse('Draft')
+    if (instruction === 'Tail') return chatResponse('Tail text')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          runNode(runNodeA, 'Write'),
+          runNode(tailId, 'Tail'),
+          criticNode(runNodeA, 0),
+          {
+            id: tailCritic,
+            typeId: 'core.critic-text',
+            position: { x: 8, y: 8 },
+            config: {
+              checklist: [
+                { itemId: runItem, text: 'voice' },
+                { itemId: runNodeC, text: 'tone' },
+              ],
+              targetNodeId: tailId,
+              bound: 0,
+            },
+          },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001dd',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const tail = executionFor(fixture.runs, runId, tailId)
+    const records = fixture.runs.records(runId)
+    const sourceHash = lineageFinish(records, source.id)?.sha256s[0] ?? ''
+    const tailHash = lineageFinish(records, tail.id)?.sha256s[0] ?? ''
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: tail.id, sha256: tailHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      assert.equal((await exportRun(fixture.app, runId, { runId, directory: exportDir })).status, 200)
+      const manifest = JSON.parse(readFileSync(join(exportDir, 'manifest.json'), 'utf8')) as { sha256: string }[]
+      assert.deepEqual(manifest.map((entry) => entry.sha256), [tailHash])
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})
+
+test('export copies nothing when every lineage is omitted', async () => {
+  const tailId = '00000000-0000-4000-8000-0000000001de'
+  const tailCritic = '00000000-0000-4000-8000-0000000001df'
+  const fixture = runFixture(async (_input, init) => {
+    const instruction = requestInstruction(init)
+    if (instruction === 'Write' || instruction === 'Tail') return chatResponse('Draft')
+    return chatResponse(metJudgment())
+  })
+  try {
+    await localTextRoute(fixture.app)
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          runNode(runNodeA, 'Write'),
+          runNode(tailId, 'Tail'),
+          criticNode(runNodeA, 0),
+          {
+            id: tailCritic,
+            typeId: 'core.critic-text',
+            position: { x: 8, y: 8 },
+            config: {
+              checklist: [
+                { itemId: runItem, text: 'voice' },
+                { itemId: runNodeC, text: 'tone' },
+              ],
+              targetNodeId: tailId,
+              bound: 0,
+            },
+          },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001e0',
+            source: runNodeA,
+            sourcePort: 'text',
+            target: tailId,
+            targetPort: 'text',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = await startSaved(fixture.app, saved.id)
+    const { runId } = (await started.json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(runId))
+    const source = executionFor(fixture.runs, runId, runNodeA)
+    const sourceHash = lineageFinish(fixture.runs.records(runId), source.id)?.sha256s[0] ?? ''
+    assert.equal((await decideExecution(fixture.app, runId, { executionId: source.id, sha256: sourceHash, action: 'accept' })).status, 200)
+    const exportDir = mkdtempSync(join(tmpdir(), 'orchestrator-export-'))
+    try {
+      writeFileSync(join(exportDir, 'keeper.txt'), 'stay', 'utf8')
+      const failed = await exportRun(fixture.app, runId, { runId, directory: exportDir })
+      const body = (await failed.json()) as { error: { code: string; message: string } }
+      assert.equal(failed.status, 500)
+      assert.equal(body.error.code, errorCodes.exportFailed)
+      assert.equal(body.error.message, 'Nothing was copied.')
+      assert.equal(existsSync(join(exportDir, `${sourceHash}.txt`)), false)
+      assert.equal(existsSync(join(exportDir, 'manifest.json')), false)
+      assert.equal(readFileSync(join(exportDir, 'keeper.txt'), 'utf8'), 'stay')
+    } finally {
+      rmSync(exportDir, { recursive: true, force: true })
+    }
+  } finally {
+    fixture.close()
+  }
+})

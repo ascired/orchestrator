@@ -81,3 +81,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-game-pixel-inspector-and-resize-order.md`
   summary: Escape and Tab on the remove-background checkbox do not use the inspector field key handler.
   evidence: The checkbox never had `onKeyDown={onFieldKeyDown}`. Other inspector controls use it to return focus to the node on Escape and to move between `.field-control` elements on Tab. Native Tab still reaches the next control.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-export-lineage.md`
+  summary: Raise-the-bound still relaunches the judged execution and leaves its followers on the previous finish.
+  evidence: On the baseline, `raiseTheBound` sets the target to `queued` and calls `launchTextRun`. This story does not requeue followers there. The frozen text says raise-the-bound does not rerun the judged node, and the existing raise-the-bound test expects the pair to rerun. Medium because a new checksum then fails lineage matching.
