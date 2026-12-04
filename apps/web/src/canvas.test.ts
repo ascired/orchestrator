@@ -2403,6 +2403,7 @@ const localRoute = {
   target: 'http://127.0.0.1:11434/v1',
   concurrency: 1,
   model: 'local',
+  imageEndpoint: null,
 }
 
 function tierTarget(tier: string): HTMLInputElement {
@@ -2422,6 +2423,125 @@ function pressKey(key: string, shiftKey = false) {
   if (!(element instanceof HTMLElement)) throw new Error('nothing focused')
   element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey }))
 }
+
+test('the image endpoint control is only on an OpenRouter image row', async () => {
+  const sent: { tier: string; mode: string; imageEndpoint?: string }[] = []
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return { routes: [], credentialPresent: true }
+    },
+    async setTierRoute(input) {
+      const recorded: { tier: string; mode: string; imageEndpoint?: 'images' | 'chat' | null } = {
+        tier: input.tier,
+        mode: input.mode,
+      }
+      if (input.imageEndpoint !== undefined) recorded.imageEndpoint = input.imageEndpoint
+      sent.push(recorded)
+      return {
+        tier: input.tier as 'text' | 'image' | 'vision',
+        mode: input.mode as 'local' | 'openrouter',
+        target: input.target,
+        concurrency: input.mode === 'local' ? (input.concurrency ?? 1) : null,
+        model: input.mode === 'local' ? (input.model ?? 'local') : null,
+        imageEndpoint: input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null,
+      }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  await act(async () => {
+    setControlValue(tierMode('text'), 'openrouter')
+    setControlValue(tierMode('vision'), 'openrouter')
+    setControlValue(tierMode('image'), 'local')
+  })
+  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  await act(async () => {
+    setControlValue(tierMode('image'), 'openrouter')
+  })
+  const endpoint = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(endpoint instanceof HTMLSelectElement)
+  assert.equal(endpoint.classList.contains('tier-stop'), true)
+  const row = document.querySelector('[data-tier-row="image"]')
+  assert.ok(row)
+  const controls = [...row.querySelectorAll('.field-control')]
+  assert.equal(controls[controls.indexOf(tierTarget('image')) + 1], endpoint)
+  assert.deepEqual([...endpoint.options].map((option) => option.textContent), ['images', 'chat'])
+  assert.equal(endpoint.value, 'images')
+  assert.equal(document.querySelector('[data-tier-row="text"] [aria-label="image endpoint"]'), null)
+  assert.equal(document.querySelector('[data-tier-row="vision"] [aria-label="image endpoint"]'), null)
+  await act(async () => {
+    setControlValue(endpoint, 'chat')
+  })
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+  })
+  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  await act(async () => {
+    setControlValue(tierMode('image'), 'openrouter')
+  })
+  const restored = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(restored instanceof HTMLSelectElement)
+  assert.equal(restored.value, 'chat')
+  await act(async () => {
+    setInputValue(tierTarget('image'), 'author/model')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.tier, 'image')
+  assert.equal(sent.at(-1)?.mode, 'openrouter')
+  assert.equal(sent.at(-1)?.imageEndpoint, 'chat')
+  await act(async () => {
+    setControlValue(tierMode('image'), 'local')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.mode, 'local')
+  assert.equal(sent.at(-1)?.imageEndpoint, 'chat')
+  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  await act(async () => {
+    setInputValue(tierTarget('text'), 'author/text')
+    tierTarget('text').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.tier, 'text')
+  assert.equal(Object.hasOwn(sent.at(-1) ?? {}, 'imageEndpoint'), false)
+  await view.cleanup()
+})
+
+test('a listed OpenRouter image chat choice opens on the endpoint select', async () => {
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return {
+        routes: [
+          {
+            tier: 'image',
+            mode: 'openrouter',
+            target: 'author/model',
+            concurrency: null,
+            model: null,
+            imageEndpoint: 'chat',
+          },
+        ],
+        credentialPresent: true,
+      }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const endpoint = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(endpoint instanceof HTMLSelectElement)
+  assert.equal(endpoint.value, 'chat')
+  await view.cleanup()
+})
 
 test('tier routes stay hidden until the read finishes, then list every tier', async () => {
   let resolveRoutes: (body: { routes: typeof localRoute[]; credentialPresent: boolean }) => void = () => {}
@@ -2530,12 +2650,33 @@ test('Enter stores a tier, Esc returns to Tier routes, and the secret is not ref
     async setTierRoute(input) {
       sent.push(input)
       if (input.tier === 'vision') {
-        return { tier: 'vision', mode: 'openrouter' as const, target: 'author/model', concurrency: null, model: null }
+        return {
+          tier: 'vision',
+          mode: 'openrouter' as const,
+          target: 'author/model',
+          concurrency: null,
+          model: null,
+          imageEndpoint: null,
+        }
       }
       if (input.tier === 'image') {
-        return { tier: 'image' as const, mode: 'local' as const, target: input.target, concurrency: input.concurrency ?? 1, model: 'local' }
+        return {
+          tier: 'image' as const,
+          mode: 'local' as const,
+          target: input.target,
+          concurrency: input.concurrency ?? 1,
+          model: 'local',
+          imageEndpoint: input.imageEndpoint === 'chat' ? 'chat' : 'images',
+        }
       }
-      return { tier: 'text' as const, mode: 'local' as const, target: input.target, concurrency: input.concurrency ?? 1, model: input.model ?? 'local' }
+      return {
+        tier: 'text' as const,
+        mode: 'local' as const,
+        target: input.target,
+        concurrency: input.concurrency ?? 1,
+        model: input.model ?? 'local',
+        imageEndpoint: null,
+      }
     },
     async setOpenRouterCredential(value) {
       secret = value
@@ -2772,6 +2913,7 @@ test('Save and close store the tiers that are set and show them on the next open
       target: string
       concurrency: number | null
       model: string | null
+      imageEndpoint: 'images' | 'chat' | null
     }
   >()
   const sent: string[] = []
@@ -2789,6 +2931,7 @@ test('Save and close store the tiers that are set and show them on the next open
         target: input.target,
         concurrency: input.mode === 'local' ? (input.concurrency ?? 1) : null,
         model: input.mode === 'local' ? (input.model ?? 'local') : null,
+        imageEndpoint: input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null,
       }
       stored.set(input.tier, route)
       return route
@@ -2926,6 +3069,7 @@ test('opening Graphs stores a set tier and leaves a graph notice in place', asyn
         target: input.target,
         concurrency: input.concurrency ?? 1,
         model: input.model ?? 'local',
+        imageEndpoint: null,
       }
     },
   })
@@ -2984,7 +3128,14 @@ test('route colors stay off the node and save omits the route', async () => {
       return {
         routes: [
           localRoute,
-          { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
+          {
+            tier: 'vision',
+            mode: 'openrouter',
+            target: 'author/model',
+            concurrency: null,
+            model: null,
+            imageEndpoint: null,
+          },
         ],
         credentialPresent: true,
       }
@@ -7260,6 +7411,7 @@ test('a tier save follows drafts that change while it is in flight and shows eve
         target: input.target,
         concurrency: input.concurrency ?? 1,
         model: 'local',
+        imageEndpoint: input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null,
       }))
     },
   })

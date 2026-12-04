@@ -477,7 +477,10 @@ test('image tier routes local and openrouter calls, enforces credential/unset, a
   const calls: { url: string; init: RequestInit | undefined }[] = []
   const writes: Uint8Array[] = []
   const makeClient = (options: {
-    imageRoute: { mode: 'local'; baseUrl: string; model: string } | { mode: 'openrouter'; model: string } | null
+    imageRoute:
+      | { mode: 'local'; baseUrl: string; model: string }
+      | { mode: 'openrouter'; model: string; imageEndpoint?: 'images' | 'chat' }
+      | null
     credential?: string | null
     fetch: typeof fetch
   }) =>
@@ -585,7 +588,7 @@ test('image tier routes local and openrouter calls, enforces credential/unset, a
   assert.equal(localResult.byteLength, validPng.length)
 
   const hosted = makeClient({
-    imageRoute: { mode: 'openrouter', model: 'img/model' },
+    imageRoute: { mode: 'openrouter', model: 'img/model', imageEndpoint: 'images' },
     credential: 'sk-img',
     fetch: async (url, init) => {
       calls.push({ url: String(url), init })
@@ -775,4 +778,70 @@ test('image tier routes local and openrouter calls, enforces credential/unset, a
     (error: unknown) => error instanceof GatewayError && error.code === 'bad-result' && error.message === '503: overloaded',
   )
   assert.equal(writes.length, 3)
+})
+
+test('an OpenRouter image chat choice uses chat completions and the image message parts', async () => {
+  const pngExemplar = sha('png-exemplar-chat')
+  const calls: { url: string; init: RequestInit | undefined }[] = []
+  const client = createGateway({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${validPng.toString('base64')}` } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 3, completion_tokens: 1, cost: 0.02, currency: 'USD' },
+        }),
+        { status: 200 },
+      )
+    },
+    readBlob(hash) {
+      if (hash === bibleSha) return Buffer.from('The bible', 'utf8')
+      if (hash === pngExemplar) return validPng
+      return null
+    },
+    writeBlob(bytes) {
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      return { sha256: hash, byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [pngExemplar],
+    route: null,
+    imageRoute: { mode: 'openrouter', model: 'img/chat', imageEndpoint: 'chat' },
+    credential: 'sk-chat',
+  })
+  const result = await client.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [pngExemplar],
+    parts: [{ text: 'Draw a helm' }, { sha256: pngExemplar }],
+  })
+  assert.equal(calls[0]?.url, 'https://openrouter.ai/api/v1/chat/completions')
+  const body = JSON.parse(String(calls[0]?.init?.body)) as {
+    model: string
+    modalities: string[]
+    prompt?: unknown
+    response_format?: unknown
+    messages: { role: string; content: { type: string; text?: string; image_url?: { url: string } }[] }[]
+  }
+  assert.equal(body.model, 'img/chat')
+  assert.deepEqual(body.modalities, ['image', 'text'])
+  assert.equal(body.prompt, undefined)
+  assert.equal(body.response_format, undefined)
+  assert.equal(body.messages[0]?.role, 'user')
+  assert.deepEqual(body.messages[0]?.content[0], { type: 'text', text: 'Draw a helm' })
+  assert.equal(body.messages[0]?.content[1]?.type, 'image_url')
+  assert.equal(body.messages[0]?.content[1]?.image_url?.url.startsWith('data:image/png;base64,'), true)
+  assert.equal((calls[0]?.init?.headers as Record<string, string>).Authorization, 'Bearer sk-chat')
+  assert.equal(result.mode, 'openrouter')
+  assert.equal(result.amount, '0.02')
+  assert.equal(result.currency, 'USD')
+  assert.equal(result.text, null)
+  assert.equal(result.byteLength, validPng.length)
 })

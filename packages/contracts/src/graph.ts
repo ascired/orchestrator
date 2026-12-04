@@ -226,6 +226,8 @@ export const exemplarListSchema = z
 
 export const tierNames = ['text', 'image', 'vision'] as const
 
+export const imageEndpointValues = ['images', 'chat'] as const
+
 export const tierRouteSetSchema = z
   .object({
     tier: z.enum(tierNames),
@@ -233,6 +235,7 @@ export const tierRouteSetSchema = z
     target: z.string(),
     concurrency: z.number().nullable().optional(),
     model: z.string().optional(),
+    imageEndpoint: z.enum(imageEndpointValues).nullable().optional(),
   })
   .strict()
 
@@ -243,8 +246,12 @@ export const tierRouteSchema = z
     target: z.string().min(1),
     concurrency: z.number().int().min(1).nullable(),
     model: z.string().nullable(),
+    imageEndpoint: z.enum(imageEndpointValues).nullable(),
   })
   .strict()
+  .refine((route) => (route.tier === 'image' ? route.imageEndpoint !== null : route.imageEndpoint === null), {
+    path: ['imageEndpoint'],
+  })
 
 export const tierRouteListSchema = z
   .object({

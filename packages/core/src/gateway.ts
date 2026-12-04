@@ -27,7 +27,7 @@ export class GatewayError extends Error {
 
 export type TextRoute =
   | { mode: 'local'; baseUrl: string; model: string }
-  | { mode: 'openrouter'; model: string }
+  | { mode: 'openrouter'; model: string; imageEndpoint?: 'images' | 'chat' }
   | null
 
 export type GatewaySuccess = {
@@ -93,7 +93,8 @@ export function createGateway(options: {
       if (route.mode === 'openrouter' && (options.credential === null || options.credential === '')) {
         throw new GatewayError('credential-missing', 'OpenRouter credential is missing.')
       }
-      const hostedImage = request.tier === 'image' && route.mode === 'openrouter'
+      const hostedImage =
+        request.tier === 'image' && route.mode === 'openrouter' && route.imageEndpoint !== 'chat'
       const message =
         request.tier === 'vision'
           ? visionContent(request.parts, options.readBlob)

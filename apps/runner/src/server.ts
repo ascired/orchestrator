@@ -978,18 +978,27 @@ export async function start(
 }
 
 function storedRoute(input: TierRouteSet): TierRoute | null {
+  if (input.tier !== 'image' && (input.imageEndpoint === 'images' || input.imageEndpoint === 'chat')) return null
+  const imageEndpoint = input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null
   if (input.mode === 'openrouter') {
     const target = input.target.trim()
     if (target === '') return null
-    return { tier: input.tier, mode: 'openrouter', target, concurrency: null, model: null }
+    return { tier: input.tier, mode: 'openrouter', target, concurrency: null, model: null, imageEndpoint }
   }
   if (!localTarget(input.target)) return null
   const model = localModel(input.model)
   if (input.concurrency === undefined) {
-    return { tier: input.tier, mode: 'local', target: input.target, concurrency: 1, model }
+    return { tier: input.tier, mode: 'local', target: input.target, concurrency: 1, model, imageEndpoint }
   }
   if (input.concurrency === null || !Number.isInteger(input.concurrency) || input.concurrency < 1) return null
-  return { tier: input.tier, mode: 'local', target: input.target, concurrency: input.concurrency, model }
+  return {
+    tier: input.tier,
+    mode: 'local',
+    target: input.target,
+    concurrency: input.concurrency,
+    model,
+    imageEndpoint,
+  }
 }
 
 function localModel(value: string | undefined): string {
@@ -2664,14 +2673,29 @@ function createLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
 
 function gatewayRoute(route: TierRoute | null): TextRoute {
   if (!route) return null
-  if (route.mode === 'openrouter') return { mode: 'openrouter', model: route.target }
+  if (route.mode === 'openrouter') {
+    if (route.tier === 'image') {
+      return {
+        mode: 'openrouter',
+        model: route.target,
+        imageEndpoint: route.imageEndpoint === 'chat' ? 'chat' : 'images',
+      }
+    }
+    return { mode: 'openrouter', model: route.target }
+  }
   const model = route.model?.trim() ? route.model.trim() : 'local'
   return { mode: 'local', baseUrl: route.target, model }
 }
 
 function cacheBinding(route: TierRoute | null): CacheBinding | '' {
   if (!route) return ''
-  return { tier: route.tier, mode: route.mode, target: route.target }
+  if (route.tier !== 'image') return { tier: route.tier, mode: route.mode, target: route.target }
+  return {
+    tier: route.tier,
+    mode: route.mode,
+    target: route.target,
+    imageEndpoint: route.imageEndpoint === 'chat' ? 'chat' : 'images',
+  }
 }
 
 function schedulerStatuses(

@@ -213,7 +213,16 @@ test('tier routes and the credential use the command table and hide the secret',
     const url = String(input)
     if (init?.method === 'GET' && url.endsWith(graphCommands.listTierRoutes.path)) {
       return jsonResponse(200, {
-        routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
+        routes: [
+          {
+            tier: 'text',
+            mode: 'local',
+            target: 'http://127.0.0.1:11434/v1',
+            concurrency: 1,
+            model: 'local',
+            imageEndpoint: null,
+          },
+        ],
         credentialPresent: false,
       })
     }
@@ -222,16 +231,34 @@ test('tier routes and the credential use the command table and hide the secret',
       if (Array.isArray(parsed)) {
         return jsonResponse(
           200,
-          parsed.map((item: { tier: string; mode: string; target: string; concurrency?: number; model?: string }) => ({
-            tier: item.tier,
-            mode: item.mode,
-            target: item.target,
-            concurrency: item.concurrency ?? null,
-            model: item.model ?? null,
-          })),
+          parsed.map(
+            (item: {
+              tier: string
+              mode: string
+              target: string
+              concurrency?: number
+              model?: string
+              imageEndpoint?: string
+            }) => ({
+              tier: item.tier,
+              mode: item.mode,
+              target: item.target,
+              concurrency: item.concurrency ?? null,
+              model: item.model ?? null,
+              imageEndpoint:
+                item.tier === 'image' ? (item.imageEndpoint === 'chat' ? 'chat' : 'images') : null,
+            }),
+          ),
         )
       }
-      return jsonResponse(200, { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null })
+      return jsonResponse(200, {
+        tier: 'vision',
+        mode: 'openrouter',
+        target: 'author/model',
+        concurrency: null,
+        model: null,
+        imageEndpoint: null,
+      })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.setOpenRouterCredential.path)) {
       return jsonResponse(200, { credentialPresent: true })
@@ -253,7 +280,12 @@ test('tier routes and the credential use the command table and hide the secret',
   assert.equal(calls[1]?.url, `http://127.0.0.1:8787${graphCommands.setTierRoute.path}`)
   assert.deepEqual(JSON.parse(String(calls[1]?.body)), { tier: 'vision', mode: 'openrouter', target: 'author/model' })
   await client.setTierRoute({ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 2 })
-  assert.equal(JSON.parse(String(calls[2]?.body)).concurrency, 2)
+  assert.deepEqual(JSON.parse(String(calls[2]?.body)), {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:11434/v1',
+    concurrency: 2,
+  })
   const presence = await client.setOpenRouterCredential('sk-secret')
   assert.deepEqual(presence, { credentialPresent: true })
   assert.equal(JSON.stringify(presence).includes('sk-secret'), false)
@@ -264,7 +296,7 @@ test('tier routes and the credential use the command table and hide the secret',
   assert.equal(calls[4]?.method, graphCommands.clearOpenRouterCredential.method)
   const batch = await client.setTierRoutes([
     { tier: 'text', mode: 'local', target: 'http://127.0.0.1:1/v1', concurrency: 1 },
-    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2, imageEndpoint: 'chat' },
   ])
   assert.deepEqual(
     batch.map((route) => ({ tier: route.tier, target: route.target, concurrency: route.concurrency })),
@@ -275,8 +307,20 @@ test('tier routes and the credential use the command table and hide the secret',
   )
   assert.deepEqual(JSON.parse(String(calls[5]?.body)), [
     { tier: 'text', mode: 'local', target: 'http://127.0.0.1:1/v1', concurrency: 1 },
-    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:2/v1', concurrency: 2, imageEndpoint: 'chat' },
   ])
+  await client.setTierRoute({
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+    imageEndpoint: 'chat',
+  })
+  assert.deepEqual(JSON.parse(String(calls[6]?.body)), {
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+    imageEndpoint: 'chat',
+  })
 })
 
 test('start and subscribe use the command table and carry nodeId', async () => {

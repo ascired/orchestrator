@@ -5,6 +5,7 @@ export type CacheBinding = {
   tier: string
   mode: 'local' | 'openrouter'
   target: string
+  imageEndpoint?: 'images' | 'chat'
 }
 
 export type CacheKeyMaterial = {
@@ -29,14 +30,7 @@ export type CachedCriticValue = {
 export type CacheValue = CachedGeneratorValue | CachedCriticValue
 
 export function cacheKey(material: CacheKeyMaterial): string {
-  const binding =
-    material.binding === ''
-      ? ''
-      : {
-          mode: material.binding.mode,
-          target: material.binding.target,
-          tier: material.binding.tier,
-        }
+  const binding = material.binding === '' ? '' : bindingSnapshot(material.binding)
   const payload = [
     material.typeId,
     canonicalize(material.config),
@@ -72,6 +66,26 @@ export function isCachedCriticValue(value: unknown): value is CachedCriticValue 
 
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value))
+}
+
+function bindingSnapshot(binding: CacheBinding): {
+  mode: CacheBinding['mode']
+  target: string
+  tier: string
+  imageEndpoint?: 'images' | 'chat'
+} {
+  const snapshot: {
+    mode: CacheBinding['mode']
+    target: string
+    tier: string
+    imageEndpoint?: 'images' | 'chat'
+  } = {
+    mode: binding.mode,
+    target: binding.target,
+    tier: binding.tier,
+  }
+  if (binding.imageEndpoint !== undefined) snapshot.imageEndpoint = binding.imageEndpoint
+  return snapshot
 }
 
 function canonicalize(value: unknown): unknown {

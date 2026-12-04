@@ -78,6 +78,47 @@ test('binding snapshot and empty bible or binding change the key', () => {
   assert.notEqual(hosted, withBible)
 })
 
+test('an image endpoint changes only an image cache key', () => {
+  const material = {
+    typeId: 'game.portrait',
+    config: { character: 'Boris' },
+    inputSha256s: [] as string[],
+    bibleVersionId: '',
+    exemplarSha256s: [] as string[],
+  }
+  const images = cacheKey({
+    ...material,
+    binding: { tier: 'image', mode: 'openrouter', target: 'author/model', imageEndpoint: 'images' },
+  })
+  const chat = cacheKey({
+    ...material,
+    binding: { tier: 'image', mode: 'openrouter', target: 'author/model', imageEndpoint: 'chat' },
+  })
+  const text = cacheKey({
+    ...material,
+    binding: { tier: 'text', mode: 'openrouter', target: 'author/model' },
+  })
+  const textPayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    { mode: 'openrouter', target: 'author/model', tier: 'text' },
+  ]
+  const imagePayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    { imageEndpoint: 'images', mode: 'openrouter', target: 'author/model', tier: 'image' },
+  ]
+  assert.notEqual(images, chat)
+  assert.equal(images, createHash('sha256').update(Buffer.from(JSON.stringify(imagePayload), 'utf8')).digest('hex'))
+  assert.equal(text, createHash('sha256').update(Buffer.from(JSON.stringify(textPayload), 'utf8')).digest('hex'))
+})
+
 test('portless critic input is the target artifact hash alone', () => {
   const key = cacheKey({
     typeId: 'core.critic-text',

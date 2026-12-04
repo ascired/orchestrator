@@ -65,6 +65,27 @@ export class GraphRequestError extends Error {
   }
 }
 
+type TierRouteWrite = {
+  tier: string
+  mode: string
+  target: string
+  concurrency?: number
+  model?: string
+  imageEndpoint?: 'images' | 'chat' | null
+}
+
+function tierRoutePayload(input: TierRouteWrite): TierRouteWrite {
+  const payload: TierRouteWrite = {
+    tier: input.tier,
+    mode: input.mode,
+    target: input.target,
+  }
+  if (input.concurrency !== undefined) payload.concurrency = input.concurrency
+  if (input.model !== undefined) payload.model = input.model
+  if (input.imageEndpoint !== undefined) payload.imageEndpoint = input.imageEndpoint
+  return payload
+}
+
 export type GraphClient = {
   save(body: GraphSave): Promise<GraphDocument>
   list(): Promise<GraphSummary[]>
@@ -82,22 +103,8 @@ export type GraphClient = {
   deleteArtifact(sha256: string): Promise<void>
   deleteExemplar(sha256: string): Promise<void>
   listTierRoutes(): Promise<TierRouteList>
-  setTierRoute(input: {
-    tier: string
-    mode: string
-    target: string
-    concurrency?: number
-    model?: string
-  }): Promise<TierRoute>
-  setTierRoutes(
-    inputs: readonly {
-      tier: string
-      mode: string
-      target: string
-      concurrency?: number
-      model?: string
-    }[],
-  ): Promise<TierRoute[]>
+  setTierRoute(input: TierRouteWrite): Promise<TierRoute>
+  setTierRoutes(inputs: readonly TierRouteWrite[]): Promise<TierRoute[]>
   setOpenRouterCredential(secret: string): Promise<CredentialPresence>
   clearOpenRouterCredential(): Promise<CredentialPresence>
   startRun(input: StartRunBody): Promise<{ runId: string }>
@@ -287,17 +294,10 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
       return parsed.data
     },
     async setTierRoute(input) {
-      const payload: { tier: string; mode: string; target: string; concurrency?: number; model?: string } = {
-        tier: input.tier,
-        mode: input.mode,
-        target: input.target,
-      }
-      if (input.concurrency !== undefined) payload.concurrency = input.concurrency
-      if (input.model !== undefined) payload.model = input.model
       const response = await fetchImpl(`${baseUrl}${graphCommands.setTierRoute.path}`, {
         method: graphCommands.setTierRoute.method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(tierRoutePayload(input)),
       })
       const body = await readJson(response)
       if (!response.ok) throw errorFrom(body)
@@ -310,16 +310,7 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
         method: graphCommands.setTierRoute.method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
-          inputs.map((input) => {
-            const payload: { tier: string; mode: string; target: string; concurrency?: number; model?: string } = {
-              tier: input.tier,
-              mode: input.mode,
-              target: input.target,
-            }
-            if (input.concurrency !== undefined) payload.concurrency = input.concurrency
-            if (input.model !== undefined) payload.model = input.model
-            return payload
-          }),
+          inputs.map((input) => tierRoutePayload(input)),
         ),
       })
       const body = await readJson(response)

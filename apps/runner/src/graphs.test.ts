@@ -370,7 +370,7 @@ test('a two-tier save stores neither new row when the later tier is refused', as
   assert.equal(refused.status, 400)
   assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-route')
   assert.deepEqual(routeRows(db), [
-    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local', imageEndpoint: null },
   ])
   const saved = await postCommand(app, graphCommands.setTierRoute.path, [
     { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4 },
@@ -378,8 +378,8 @@ test('a two-tier save stores neither new row when the later tier is refused', as
   ])
   assert.equal(saved.status, 200)
   assert.deepEqual(routeRows(db), [
-    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8/v1', concurrency: 2, model: 'local' },
-    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4, model: 'local' },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8/v1', concurrency: 2, model: 'local', imageEndpoint: 'images' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 4, model: 'local', imageEndpoint: null },
   ])
 })
 
@@ -1815,13 +1815,17 @@ function routeRows(db: Database.Database): {
   target: string
   concurrency: number | null
   model: string | null
+  imageEndpoint: string | null
 }[] {
-  return db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes ORDER BY tier').all() as {
+  return db
+    .prepare('SELECT tier, mode, target, concurrency, model, imageEndpoint FROM tier_routes ORDER BY tier')
+    .all() as {
     tier: string
     mode: string
     target: string
     concurrency: number | null
     model: string | null
+    imageEndpoint: string | null
   }[]
 }
 
@@ -1846,6 +1850,7 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     target: 'http://127.0.0.1:11434/v1',
     concurrency: 1,
     model: 'local',
+    imageEndpoint: null,
   })
   const replaced = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'text',
@@ -1860,6 +1865,7 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     target: 'HTTP://LocalHost:11434/v1',
     concurrency: 2,
     model: 'local',
+    imageEndpoint: null,
   })
   const bareHost = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'image',
@@ -1879,11 +1885,12 @@ test('a local route replaces that tier and an omitted limit is 1', async () => {
     target: 'https://127.0.0.1:11434/v1',
     concurrency: 1,
     model: 'local',
+    imageEndpoint: null,
   })
   assert.deepEqual(routeRows(db), [
-    { tier: 'image', mode: 'local', target: 'http://127.0.0.1', concurrency: 1, model: 'local' },
-    { tier: 'text', mode: 'local', target: 'HTTP://LocalHost:11434/v1', concurrency: 2, model: 'local' },
-    { tier: 'vision', mode: 'local', target: 'https://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1', concurrency: 1, model: 'local', imageEndpoint: 'images' },
+    { tier: 'text', mode: 'local', target: 'HTTP://LocalHost:11434/v1', concurrency: 2, model: 'local', imageEndpoint: null },
+    { tier: 'vision', mode: 'local', target: 'https://127.0.0.1:11434/v1', concurrency: 1, model: 'local', imageEndpoint: null },
   ])
 })
 
@@ -1901,6 +1908,7 @@ test('an openrouter route stores no concurrency', async () => {
     target: 'author/model',
     concurrency: null,
     model: null,
+    imageEndpoint: null,
   })
   const present = await postCommand(app, graphCommands.setTierRoute.path, {
     tier: 'vision',
@@ -1915,6 +1923,7 @@ test('an openrouter route stores no concurrency', async () => {
     target: 'author/model',
     concurrency: null,
     model: null,
+    imageEndpoint: null,
   })
   assert.equal(
     (
@@ -1939,10 +1948,11 @@ test('an openrouter route stores no concurrency', async () => {
     target: 'author/model',
     concurrency: null,
     model: null,
+    imageEndpoint: null,
   })
   assert.deepEqual(routeRows(db), [
-    { tier: 'text', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
-    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
+    { tier: 'text', mode: 'openrouter', target: 'author/model', concurrency: null, model: null, imageEndpoint: null },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null, imageEndpoint: null },
   ])
 })
 
@@ -2011,7 +2021,7 @@ test('a route read never returns the secret, and clear leaves the routes', async
     assert.equal(listedText.includes('sk-route-secret'), false)
     assert.equal(listedText.includes('"secret"'), false)
     assert.deepEqual(JSON.parse(listedText), {
-      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local', imageEndpoint: null }],
       credentialPresent: true,
     })
     const cleared = await postCommand(app, graphCommands.clearOpenRouterCredential.path)
@@ -2022,7 +2032,7 @@ test('a route read never returns the secret, and clear leaves the routes', async
     assert.equal(again.status, 200)
     const after = await (await app.request(graphCommands.listTierRoutes.path)).json()
     assert.deepEqual(after, {
-      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' }],
+      routes: [{ tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local', imageEndpoint: null }],
       credentialPresent: false,
     })
     assert.equal(lines.some((line) => line.includes('sk-route-secret')), false)
@@ -2136,7 +2146,7 @@ test('a fresh directory keeps the route and secret in runner.sqlite', async () =
     const db = new Database(join(dataDir, 'runner.sqlite'), { readonly: true })
     try {
       assert.deepEqual(routeRows(db), [
-        { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local' },
+        { tier: 'text', mode: 'local', target: 'http://127.0.0.1:11434/v1', concurrency: 1, model: 'local', imageEndpoint: null },
       ])
       assert.equal(storedSecret(db), 'sk-route-secret')
     } finally {
@@ -2870,10 +2880,92 @@ test('existing tier rows gain local or null in the model column', () => {
     'author/model',
     null,
   )
+  db.prepare('INSERT INTO tier_routes (tier, mode, target, concurrency) VALUES (?, ?, ?, ?)').run(
+    'image',
+    'openrouter',
+    'author/image',
+    null,
+  )
   createTierRouteStore(db)
   assert.deepEqual(routeRows(db), [
-    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1, model: 'local' },
-    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null },
+    { tier: 'image', mode: 'openrouter', target: 'author/image', concurrency: null, model: null, imageEndpoint: 'images' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1, model: 'local', imageEndpoint: null },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', concurrency: null, model: null, imageEndpoint: null },
+  ])
+  db.prepare(`UPDATE tier_routes SET imageEndpoint = 'chat' WHERE tier = 'image'`).run()
+  createTierRouteStore(db)
+  const image = routeRows(db).find((row) => row.tier === 'image')
+  assert.equal(image?.imageEndpoint, 'chat')
+  assert.equal(image?.model, null)
+})
+
+test('an image endpoint is stored only on the image tier', async () => {
+  const { app, db } = tierApp()
+  const omitted = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+  })
+  assert.equal(omitted.status, 200)
+  assert.deepEqual(await omitted.json(), {
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+    concurrency: null,
+    model: null,
+    imageEndpoint: 'images',
+  })
+  const chat = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+    imageEndpoint: 'chat',
+  })
+  assert.equal(chat.status, 200)
+  assert.equal(((await chat.json()) as { imageEndpoint: string }).imageEndpoint, 'chat')
+  const local = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1:9/v1',
+    imageEndpoint: 'chat',
+  })
+  assert.equal(local.status, 200)
+  assert.deepEqual(await local.json(), {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1:9/v1',
+    concurrency: 1,
+    model: 'local',
+    imageEndpoint: 'chat',
+  })
+  const restored = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'openrouter',
+    target: 'author/image',
+    imageEndpoint: 'chat',
+  })
+  assert.equal(restored.status, 200)
+  assert.equal(((await restored.json()) as { imageEndpoint: string }).imageEndpoint, 'chat')
+  for (const tier of ['text', 'vision']) {
+    const refused = await postCommand(app, graphCommands.setTierRoute.path, {
+      tier,
+      mode: 'openrouter',
+      target: 'author/model',
+      imageEndpoint: 'chat',
+    })
+    assert.equal(refused.status, 400)
+    assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'invalid-route')
+  }
+  const text = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'text',
+    mode: 'local',
+    target: 'http://127.0.0.1:9/v1',
+  })
+  assert.equal(text.status, 200)
+  assert.equal(((await text.json()) as { imageEndpoint: string | null }).imageEndpoint, null)
+  assert.deepEqual(routeRows(db), [
+    { tier: 'image', mode: 'openrouter', target: 'author/image', concurrency: null, model: null, imageEndpoint: 'chat' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:9/v1', concurrency: 1, model: 'local', imageEndpoint: null },
   ])
 })
 
@@ -8126,6 +8218,95 @@ test('OpenRouter image 404 is stored once and does not spend the critic bound', 
   }
 })
 
+test('an OpenRouter image chat choice calls chat completions and an old snapshot stays on images', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fixture = runFixture(async (input, init) => {
+    seen.push({ url: String(input), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return new Response(JSON.stringify({ error: { message: 'no', code: 404 } }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
+  const portraitId = '00000000-0000-4000-8000-0000000001c1'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'openrouter',
+          target: 'author/model',
+          imageEndpoint: 'chat',
+        })
+      ).status,
+      200,
+    )
+    assert.equal(
+      (await postCommand(fixture.app, graphCommands.setOpenRouterCredential.path, { secret: 'sk-image' })).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          {
+            id: portraitId,
+            typeId: 'game.portrait',
+            position: { x: 0, y: 0 },
+            config: { character: 'Boris', emotions: ['calm'] },
+          },
+        ],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    assert.equal(JSON.stringify(saved).includes('imageEndpoint'), false)
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0]?.url, 'https://openrouter.ai/api/v1/chat/completions')
+    const chatBody = seen[0]?.body as {
+      model?: string
+      modalities?: string[]
+      prompt?: unknown
+      response_format?: unknown
+      messages?: { content?: { type?: string; text?: string }[] }[]
+    }
+    assert.equal(chatBody.model, 'author/model')
+    assert.deepEqual(chatBody.modalities, ['image', 'text'])
+    assert.equal(chatBody.prompt, undefined)
+    assert.equal(chatBody.response_format, undefined)
+    const content = chatBody.messages?.[0]?.content ?? []
+    assert.equal(content.some((part) => part.text === 'Boris'), true)
+    assert.equal(content.some((part) => part.text === 'calm'), true)
+    assert.equal(fixture.runs.list(saved.id)[0]?.routes, 'image openrouter')
+    const snapshot = fixture.runs.snapshot(started.runId) as {
+      document: GraphDocument
+      routes: { tier: string; imageEndpoint?: string }[]
+    }
+    assert.equal(JSON.stringify(snapshot.document).includes('imageEndpoint'), false)
+    assert.equal(snapshot.routes.find((route) => route.tier === 'image')?.imageEndpoint, 'chat')
+    const stripped = JSON.parse(JSON.stringify(snapshot)) as { routes: { tier: string; imageEndpoint?: string }[] }
+    for (const route of stripped.routes) {
+      if (route.tier === 'image') delete route.imageEndpoint
+    }
+    fixture.runs.replaceSnapshot(started.runId, stripped)
+    const retried = await retryExecution(fixture.app, started.runId, { executionId: `${portraitId}.0` })
+    assert.equal(retried.status, 200)
+    await waitUntil(() => fixture.runs.settled(started.runId))
+    assert.equal(seen.length, 2)
+    assert.equal(seen[1]?.url, 'https://openrouter.ai/api/v1/images')
+    assert.equal(seen[1]?.body.prompt, 'Boris\n\ncalm')
+    assert.equal(seen[1]?.body.modalities, undefined)
+  } finally {
+    fixture.close()
+  }
+})
+
 const lineagePng = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
   'hex',
@@ -8147,6 +8328,65 @@ function imageReply(png: Buffer) {
     { status: 200, headers: { 'Content-Type': 'application/json' } },
   )
 }
+
+test('an image endpoint change misses the cached image call', async () => {
+  let calls = 0
+  const fixture = runFixture(async () => {
+    calls += 1
+    return imageReply(lineagePng)
+  })
+  const iconId = '00000000-0000-4000-8000-0000000001c2'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+          imageEndpoint: 'images',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [{ id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } }],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const first = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(first.runId))
+    const firstRun = (await (await fixture.app.request(`/runs/${first.runId}`)).json()) as OpenRunResult
+    assert.equal(firstRun.executions.find((item) => item.graphNodeId === iconId)?.status, 'completed')
+    assert.equal(firstRun.records.filter((record) => record.kind === 'model-call').length, 1)
+    assert.equal(calls, 1)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:11434/v1',
+          concurrency: 1,
+          model: 'flux',
+          imageEndpoint: 'chat',
+        })
+      ).status,
+      200,
+    )
+    const second = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(second.runId))
+    const secondRun = (await (await fixture.app.request(`/runs/${second.runId}`)).json()) as OpenRunResult
+    assert.equal(secondRun.executions.find((item) => item.graphNodeId === iconId)?.status, 'completed')
+    assert.equal(secondRun.records.filter((record) => record.kind === 'model-call').length, 1)
+    assert.equal(secondRun.records.some((record) => record.kind === 'cache-hit'), false)
+    assert.equal(calls, 2)
+  } finally {
+    fixture.close()
+  }
+})
 
 test('export copies a pixel terminal and not the accepted image', async () => {
   const pixelPng = Buffer.from(lineagePng)

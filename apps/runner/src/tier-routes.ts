@@ -23,7 +23,8 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
     mode TEXT NOT NULL,
     target TEXT NOT NULL,
     concurrency INTEGER,
-    model TEXT
+    model TEXT,
+    imageEndpoint TEXT
   )`)
   const columns = db.prepare('PRAGMA table_info(tier_routes)').all() as { name: string }[]
   if (!columns.some((column) => column.name === 'model')) {
@@ -31,20 +32,30 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
   }
   db.exec(`UPDATE tier_routes SET model = 'local' WHERE mode = 'local' AND (model IS NULL OR trim(model) = '')`)
   db.exec(`UPDATE tier_routes SET model = NULL WHERE mode = 'openrouter'`)
+  if (!columns.some((column) => column.name === 'imageEndpoint')) {
+    db.exec('ALTER TABLE tier_routes ADD COLUMN imageEndpoint TEXT')
+  }
+  db.exec(
+    `UPDATE tier_routes SET imageEndpoint = 'images' WHERE tier = 'image' AND (imageEndpoint IS NULL OR trim(imageEndpoint) = '')`,
+  )
+  db.exec(`UPDATE tier_routes SET imageEndpoint = NULL WHERE tier != 'image'`)
   db.exec(`CREATE TABLE IF NOT EXISTS openrouter_credential (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     secret TEXT NOT NULL
   )`)
 
-  const writeRoute = db.prepare(`INSERT INTO tier_routes (tier, mode, target, concurrency, model)
-    VALUES (?, ?, ?, ?, ?)
+  const writeRoute = db.prepare(`INSERT INTO tier_routes (tier, mode, target, concurrency, model, imageEndpoint)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(tier) DO UPDATE SET
       mode = excluded.mode,
       target = excluded.target,
       concurrency = excluded.concurrency,
-      model = excluded.model`)
-  const readRoutes = db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes')
-  const readRoute = db.prepare('SELECT tier, mode, target, concurrency, model FROM tier_routes WHERE tier = ?')
+      model = excluded.model,
+      imageEndpoint = excluded.imageEndpoint`)
+  const readRoutes = db.prepare('SELECT tier, mode, target, concurrency, model, imageEndpoint FROM tier_routes')
+  const readRoute = db.prepare(
+    'SELECT tier, mode, target, concurrency, model, imageEndpoint FROM tier_routes WHERE tier = ?',
+  )
   const removeRoute = db.prepare('DELETE FROM tier_routes WHERE tier = ?')
   const readCredential = db.prepare('SELECT id FROM openrouter_credential WHERE id = 1')
   const readSecret = db.prepare('SELECT secret FROM openrouter_credential WHERE id = 1')
@@ -55,7 +66,14 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
 
   return {
     set(route) {
-      writeRoute.run(route.tier, route.mode, route.target, route.concurrency, route.model)
+      writeRoute.run(
+        route.tier,
+        route.mode,
+        route.target,
+        route.concurrency,
+        route.model,
+        route.imageEndpoint,
+      )
       return route
     },
     setMany(routes) {
@@ -72,7 +90,14 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
       )
       const apply = db.transaction(() => {
         for (const route of ready) {
-          writeRoute.run(route.tier, route.mode, route.target, route.concurrency, route.model)
+          writeRoute.run(
+            route.tier,
+            route.mode,
+            route.target,
+            route.concurrency,
+            route.model,
+            route.imageEndpoint,
+          )
         }
       })
       try {
@@ -84,7 +109,16 @@ export function createTierRouteStore(db: SqliteDatabase): TierRouteStore {
             const tier = ready[index]?.tier
             if (!tier) continue
             if (!before) removeRoute.run(tier)
-            else writeRoute.run(before.tier, before.mode, before.target, before.concurrency, before.model)
+            else {
+              writeRoute.run(
+                before.tier,
+                before.mode,
+                before.target,
+                before.concurrency,
+                before.model,
+                before.imageEndpoint,
+              )
+            }
           }
         })
         undo()

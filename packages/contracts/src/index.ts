@@ -69,6 +69,7 @@ export {
   textKinds,
   textMediaType,
   tierNames,
+  imageEndpointValues,
   tierRouteListSchema,
   tierRouteSchema,
   tierRouteSetSchema,

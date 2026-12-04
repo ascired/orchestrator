@@ -84,3 +84,6 @@
 - source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-export-lineage.md`
   summary: Raise-the-bound still relaunches the judged execution and leaves its followers on the previous finish.
   evidence: On the baseline, `raiseTheBound` sets the target to `queued` and calls `launchTextRun`. This story does not requeue followers there. The frozen text says raise-the-bound does not rerun the judged node, and the existing raise-the-bound test expects the pair to rerun. Medium because a new checksum then fails lineage matching.
+- source_spec: `D:\orchestrator\_bmad-output\implementation-artifacts\spec-openrouter-image-endpoint.md`
+  summary: A chat image response with an empty `images` array and the picture in `content` would fail before reading `content`.
+  evidence: Unverified medium. `extractImageRef` was not changed. It returns null when `message.images` exists and its length is not 1, and it does not then read `message.content`. A captured OpenRouter chat body with that shape would settle it.

@@ -75,7 +75,13 @@ type StylePreview =
   | { sha256: string; mediaType: typeof textMediaType; text: string }
   | { sha256: string; mediaType: typeof pngMediaType; url: string | null; error: string | null }
 type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
-type TierDraft = { mode: '' | 'local' | 'openrouter'; target: string; concurrency: string; model: string }
+type TierDraft = {
+  mode: '' | 'local' | 'openrouter'
+  target: string
+  concurrency: string
+  model: string
+  imageEndpoint: 'images' | 'chat'
+}
 type PortView = { id: string; direction: 'in' | 'out' }
 
 const imageZoomSteps = [
@@ -1341,9 +1347,23 @@ export function Canvas({ client }: { client: GraphClient }) {
   function tierInput(
     tier: TierName,
     draft: TierDraft,
-  ): { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } | null {
+  ): {
+    tier: TierName
+    mode: string
+    target: string
+    concurrency?: number
+    model?: string
+    imageEndpoint?: 'images' | 'chat'
+  } | null {
     if (draft.mode === '') return null
-    const input: { tier: TierName; mode: string; target: string; concurrency?: number; model?: string } = {
+    const input: {
+      tier: TierName
+      mode: string
+      target: string
+      concurrency?: number
+      model?: string
+      imageEndpoint?: 'images' | 'chat'
+    } = {
       tier,
       mode: draft.mode,
       target: draft.target,
@@ -1354,6 +1374,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       if (!Number.isInteger(concurrency) || concurrency < 1) return null
       input.concurrency = concurrency
     }
+    if (tier === 'image') input.imageEndpoint = draft.imageEndpoint
     return input
   }
 
@@ -1365,6 +1386,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         target: saved.target,
         concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
         model: saved.model ?? '',
+        imageEndpoint: saved.tier === 'image' && saved.imageEndpoint === 'chat' ? 'chat' : 'images',
       },
     }))
   }
@@ -3258,6 +3280,22 @@ export function Canvas({ client }: { client: GraphClient }) {
                               changeTierDraft(tier, { target: event.target.value })
                             }}
                           />
+                          {tier === 'image' && draft.mode === 'openrouter' ? (
+                            <select
+                              className="field-control tier-stop"
+                              aria-label="image endpoint"
+                              value={draft.imageEndpoint}
+                              onChange={(event) => {
+                                const value = event.target.value
+                                if (value === 'images' || value === 'chat') {
+                                  changeTierDraft(tier, { imageEndpoint: value })
+                                }
+                              }}
+                            >
+                              <option value="images">images</option>
+                              <option value="chat">chat</option>
+                            </select>
+                          ) : null}
                           {draft.mode === 'local' ? (
                             <input
                               className="field-control"
@@ -4419,9 +4457,9 @@ function recordLines(record: OpenRunRecord, snapshot?: unknown): { text: string;
 
 function blankTierDrafts(): Record<TierName, TierDraft> {
   return {
-    text: { mode: '', target: '', concurrency: '', model: '' },
-    image: { mode: '', target: '', concurrency: '', model: '' },
-    vision: { mode: '', target: '', concurrency: '', model: '' },
+    text: { mode: '', target: '', concurrency: '', model: '', imageEndpoint: 'images' },
+    image: { mode: '', target: '', concurrency: '', model: '', imageEndpoint: 'images' },
+    vision: { mode: '', target: '', concurrency: '', model: '', imageEndpoint: 'images' },
   }
 }
 
@@ -4433,6 +4471,7 @@ function draftsFromRoutes(routes: readonly TierRoute[]): Record<TierName, TierDr
       target: route.target,
       concurrency: route.concurrency === null ? '' : String(route.concurrency),
       model: route.model ?? '',
+      imageEndpoint: route.tier === 'image' && route.imageEndpoint === 'chat' ? 'chat' : 'images',
     }
   }
   return drafts
