@@ -43,6 +43,7 @@ function quietClient(): GraphClient {
     deleteBibleVersion: unused,
     listExemplars: async () => [],
     storeExemplar: unused,
+    storeImage: unused,
     readBlob: unused,
     listRuns: async () => [],
     deleteRun: unused,

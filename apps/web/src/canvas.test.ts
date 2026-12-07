@@ -109,6 +109,7 @@ type CanvasClient = Omit<
   | 'deleteBibleVersion'
   | 'listExemplars'
   | 'storeExemplar'
+  | 'storeImage'
   | 'readBlob'
   | 'listRuns'
   | 'deleteArtifact'
@@ -135,6 +136,7 @@ type CanvasClient = Omit<
   deleteBibleVersion?: GraphClient['deleteBibleVersion']
   listExemplars?: GraphClient['listExemplars']
   storeExemplar?: GraphClient['storeExemplar']
+  storeImage?: GraphClient['storeImage']
   readBlob?: GraphClient['readBlob']
   listRuns?: GraphClient['listRuns']
   deleteGraph?: GraphClient['deleteGraph']
@@ -188,6 +190,11 @@ async function render(client: CanvasClient) {
       client.storeExemplar ??
       (async () => {
         throw new Error('store exemplar should not run')
+      }),
+    storeImage:
+      client.storeImage ??
+      (async () => {
+        throw new Error('store image should not run')
       }),
     readBlob:
       client.readBlob ??
@@ -6735,6 +6742,8 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="crop x"]')?.placeholder, 'Pixels')
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas columns"]')?.placeholder, 'How many columns')
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="pixel-grid cellSize"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="pixel-fit logicalSize"]')?.placeholder, 'Pixels')
+  assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="pixel-fit finalSize"]')?.placeholder, 'Pixels')
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas cellWidth"]')?.placeholder, 'Pixels')
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="atlas cellHeight"]')?.placeholder, 'Pixels')
   assert.equal(document.querySelector('.inspector input[type="checkbox"]')?.getAttribute('placeholder'), null)
@@ -6748,6 +6757,8 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
     'resize height',
     'center width',
     'center height',
+    'pixel-fit logicalSize',
+    'pixel-fit finalSize',
     'pixel-grid cellSize',
     'atlas columns',
     'atlas cellWidth',
@@ -6761,6 +6772,7 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
   assert.ok(document.querySelector('.inspector input[aria-label="crop x"]')?.closest('.field-pair-grid'))
   assert.ok(document.querySelector('.inspector input[aria-label="resize width"]')?.closest('.field-pair-grid'))
   assert.ok(document.querySelector('.inspector input[aria-label="center width"]')?.closest('.field-pair-grid'))
+  assert.ok(document.querySelector('.inspector input[aria-label="pixel-fit logicalSize"]')?.closest('.field-pair-grid'))
   assert.ok(document.querySelector('.inspector input[aria-label="atlas columns"]')?.closest('.field-span'))
   assert.ok(document.querySelector('.inspector input[aria-label="atlas cellWidth"]')?.closest('.field-pair-grid'))
   await act(async () => {
@@ -6794,6 +6806,95 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
     button('Add').click()
   })
   assert.equal(document.querySelector<HTMLInputElement>('.inspector input[aria-label="palette"]')?.placeholder, '#aabbcc')
+  await view.cleanup()
+})
+
+test('a game.image inspector stores a PNG and clears it', async () => {
+  const imageType: NodeTypeEntry = {
+    typeId: 'game.image',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        sha256: {
+          type: 'string',
+          pattern: '^[0-9a-f]{64}$',
+          title: 'Image',
+          contentMediaType: pngMediaType,
+        },
+      },
+    },
+    ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+    targetMediaType: null,
+  }
+  const sha256 = 'ab'.repeat(32)
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9])
+  const uploads: Uint8Array[] = []
+  const saves: { nodes: { typeId: string; config: Record<string, unknown> }[] }[] = []
+  const view = await render({
+    async save(body) {
+      saves.push(body)
+      return {
+        schemaVersion: 1,
+        id: savedId,
+        name: 'Untitled',
+        nodes: body.nodes,
+        edges: body.edges,
+      }
+    },
+    async list() {
+      return []
+    },
+    async nodeTypes() {
+      return [imageType]
+    },
+    async open() {
+      throw new Error('open should not run')
+    },
+    async storeImage(bytes) {
+      uploads.push(Uint8Array.from(bytes))
+      return { sha256, mediaType: pngMediaType, byteLength: bytes.byteLength }
+    },
+    async readBlob() {
+      return png
+    },
+  })
+  await place('game.image')
+  const file = document.querySelector('.inspector .node-image-file')
+  assert.ok(file instanceof HTMLInputElement)
+  assert.equal(file.accept, 'image/png,.png')
+  assert.equal(document.querySelector('.inspector textarea'), null)
+  assert.equal(document.querySelector('.inspector .field-hint')?.textContent, 'PNG file. Connect the output to pixel or portrait.')
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves[0]?.nodes[0]?.config, {})
+  await act(async () => {
+    setFiles(file, new Uint8Array([1, 2, 3]))
+  })
+  assert.equal(uploads.length, 0)
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /The image file is not a PNG\./)
+  await act(async () => {
+    setFiles(file, png)
+  })
+  assert.equal(uploads.length, 1)
+  assert.deepEqual([...uploads[0]], [...png])
+  const preview = document.querySelector('.node-image-preview')
+  assert.ok(preview instanceof HTMLImageElement)
+  assert.match(preview.src, /^data:image\/png;base64,/)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves[1]?.nodes[0]?.config, { sha256 })
+  await act(async () => {
+    button('Remove').click()
+  })
+  assert.equal(document.querySelector('.node-image-preview'), null)
+  await act(async () => {
+    button('Save').click()
+  })
+  assert.deepEqual(saves[2]?.nodes[0]?.config, {})
   await view.cleanup()
 })
 

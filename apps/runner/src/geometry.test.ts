@@ -23,6 +23,7 @@ test('contracts holds one draft-2020-12 geometry settings schema', () => {
     'crop',
     'center',
     'resize',
+    'pixel-fit',
     'palette',
     'pixel-grid',
     'atlas',
@@ -47,6 +48,12 @@ test('contracts holds one draft-2020-12 geometry settings schema', () => {
   assert.deepEqual(geometrySettingsSchema.properties.resize.properties, {
     width: { type: 'integer' },
     height: { type: 'integer' },
+  })
+  assert.equal(geometrySettingsSchema.properties['pixel-fit'].additionalProperties, false)
+  assert.deepEqual(geometrySettingsSchema.properties['pixel-fit'].required, ['logicalSize', 'finalSize'])
+  assert.deepEqual(geometrySettingsSchema.properties['pixel-fit'].properties, {
+    logicalSize: { type: 'integer' },
+    finalSize: { type: 'integer' },
   })
   assert.equal(geometrySettingsSchema.properties.palette.maxItems, 12)
   assert.equal(geometrySettingsSchema.properties.palette.items.pattern, '^#[0-9a-fA-F]{6}$')
@@ -81,7 +88,7 @@ test('game.pixel is registered and the worker is the Python geometry app', () =>
   const listed = loadPacks().list()
   assert.deepEqual(
     listed.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel', 'game.image'],
   )
   const pixel = listed.find((entry) => entry.typeId === 'game.pixel')
   assert.ok(pixel)
@@ -151,6 +158,7 @@ test('remove-background false is omitted and true is first when other ops exist'
       atlas: { columns: 2, cellWidth: 8, cellHeight: 8 },
       'pixel-grid': { cellSize: 4 },
       palette: ['#00FFAA'],
+      'pixel-fit': { logicalSize: 24, finalSize: 48 },
       resize: { width: 32, height: 32 },
       center: { width: 16, height: 16 },
       crop: { x: 1, y: 2, width: 3, height: 4 },
@@ -161,6 +169,7 @@ test('remove-background false is omitted and true is first when other ops exist'
       { op: 'crop', x: 1, y: 2, width: 3, height: 4 },
       { op: 'resize', width: 32, height: 32 },
       { op: 'center', width: 16, height: 16 },
+      { op: 'pixel-fit', logicalSize: 24, finalSize: 48 },
       { op: 'palette', colors: ['#00FFAA'] },
       { op: 'pixel-grid', cellSize: 4 },
       { op: 'atlas', columns: 2, cellWidth: 8, cellHeight: 8 },
@@ -250,6 +259,7 @@ test('non-integer settings fail before fetch', async () => {
     { center: { width: 1.5, height: 1 } },
     { resize: { width: 1, height: 2.2 } },
     { 'pixel-grid': { cellSize: 1.1 } },
+    { 'pixel-fit': { logicalSize: 24.5, finalSize: 48 } },
     { atlas: { columns: 1.5, cellWidth: 8, cellHeight: 8 } },
   ]
   for (const config of invalid) {
@@ -285,6 +295,8 @@ test('unknown keys, extra fields, and wrong kinds fail before fetch', async () =
     { 'pixel-grid': { cellSize: 4, extra: 1 } },
     { atlas: { columns: 2, cellWidth: 8, cellHeight: 8, extra: 1 } },
     { 'remove-background': 'yes' },
+    { 'pixel-fit': { logicalSize: 24, finalSize: 48, extra: 1 } },
+    { 'pixel-fit': 24 },
     { crop: 1 },
     { center: 'wide' },
     { resize: true },

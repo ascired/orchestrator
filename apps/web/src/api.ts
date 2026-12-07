@@ -97,6 +97,7 @@ export type GraphClient = {
   deleteBibleVersion(id: string): Promise<void>
   listExemplars(): Promise<ExemplarRef[]>
   storeExemplar(bytes: Uint8Array): Promise<ExemplarRef>
+  storeImage(bytes: Uint8Array): Promise<ExemplarRef>
   readBlob(sha256: string): Promise<Uint8Array>
   listRuns(graphId: string): Promise<RunSummary[]>
   deleteRun(runId: string): Promise<void>
@@ -223,6 +224,17 @@ export function createRunnerClient(fetchImpl: typeof fetch = fetch, baseUrl = ru
     async storeExemplar(bytes) {
       const response = await fetchImpl(`${baseUrl}${graphCommands.storeExemplar.path}`, {
         method: graphCommands.storeExemplar.method,
+        body: bytesBody(bytes),
+      })
+      const body = await readJson(response)
+      if (!response.ok) throw errorFrom(body)
+      const parsed = exemplarRefSchema.safeParse(body)
+      if (!parsed.success) throw new GraphRequestError('invalid-blob', 'That cannot be stored.')
+      return parsed.data
+    },
+    async storeImage(bytes) {
+      const response = await fetchImpl(`${baseUrl}${graphCommands.storeImage.path}`, {
+        method: graphCommands.storeImage.method,
         body: bytesBody(bytes),
       })
       const body = await readJson(response)

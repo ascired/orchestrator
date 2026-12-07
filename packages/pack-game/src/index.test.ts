@@ -9,11 +9,11 @@ import {
   type ExecutionContext,
   type GatewayRequest,
 } from '@orchestrator/contracts'
-import { register, runGameIcon, runGamePortrait, runGameText } from './index.ts'
+import { register, runGameIcon, runGameImage, runGamePortrait, runGameText } from './index.ts'
 
 const schemaDialect = 'https://json-schema.org/draft/2020-12/schema'
 
-test('register adds game.text, game.icon, game.portrait, and game.pixel', () => {
+test('register adds game.text, game.icon, game.portrait, game.pixel, and game.image', () => {
   const seen: {
     typeId: string
     targetMediaType: 'text' | 'image' | null
@@ -30,7 +30,7 @@ test('register adds game.text, game.icon, game.portrait, and game.pixel', () => 
       seen.push(definition)
     },
   })
-  assert.equal(seen.length, 4)
+  assert.equal(seen.length, 5)
   const entry = seen[0]
   assert.ok(entry)
   assert.equal(entry.typeId, 'game.text')
@@ -124,6 +124,86 @@ test('register adds game.text, game.icon, game.portrait, and game.pixel', () => 
     { id: 'image', direction: 'out', mediaType: 'image', required: true },
   ])
   assert.deepEqual(pixel.configSchema, geometrySettingsSchema)
+
+  const image = seen[4]
+  assert.ok(image)
+  assert.equal(image.typeId, 'game.image')
+  assert.equal(image.targetMediaType, null)
+  assert.equal(image.split, undefined)
+  assert.equal(image.join, undefined)
+  assert.deepEqual(image.ports, [{ id: 'image', direction: 'out', mediaType: 'image', required: true }])
+  assert.equal(image.configSchema.$schema, schemaDialect)
+  assert.equal(image.configSchema.additionalProperties, false)
+  assert.equal(image.configSchema.required, undefined)
+  assert.deepEqual(image.configSchema.properties, {
+    sha256: {
+      type: 'string',
+      pattern: '^[0-9a-f]{64}$',
+      title: 'Image',
+      contentMediaType: pngMediaType,
+    },
+  })
+})
+
+test('runGameImage publishes the stored PNG and does not call the gateway', async () => {
+  const sha256 = 'ab'.repeat(32)
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
+  let calls = 0
+  const ref = await runGameImage({
+    config: { sha256 },
+    inputs: [],
+    bible: { sha256: 'b'.repeat(64) },
+    exemplars: [{ sha256: 'c'.repeat(64) }],
+    misses: [{ itemId: 'face', reason: 'blurred' }],
+    readBlob() {
+      return bytes
+    },
+    async callGateway() {
+      calls += 1
+      throw new Error('the gateway should not be called')
+    },
+  })
+  assert.equal(calls, 0)
+  assert.deepEqual(ref, {
+    sha256,
+    mediaType: pngMediaType,
+    byteLength: bytes.byteLength,
+    meta: {},
+  })
+  await assert.rejects(
+    () =>
+      runGameImage({
+        config: {},
+        inputs: [],
+        bible: null,
+        exemplars: [],
+        misses: [],
+        readBlob() {
+          throw new Error('read should not run')
+        },
+        async callGateway() {
+          throw new Error('the gateway should not be called')
+        },
+      }),
+    /The image file is missing\./,
+  )
+  await assert.rejects(
+    () =>
+      runGameImage({
+        config: { sha256 },
+        inputs: [],
+        bible: null,
+        exemplars: [],
+        misses: [],
+        readBlob() {
+          return new Uint8Array([1, 2, 3])
+        },
+        async callGateway() {
+          throw new Error('the gateway should not be called')
+        },
+      }),
+    /The image file is not a PNG\./,
+  )
 })
 
 const inputSha = 'a'.repeat(64)

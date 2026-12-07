@@ -132,6 +132,25 @@ export function register(registrar: TypeRegistrar): void {
     targetMediaType: null,
     join: (config) => Object.hasOwn(config, 'atlas'),
   })
+
+  registrar.register({
+    typeId: 'game.image',
+    configSchema: {
+      $schema: schemaDialect,
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        sha256: {
+          type: 'string',
+          pattern: '^[0-9a-f]{64}$',
+          title: 'Image',
+          contentMediaType: pngMediaType,
+        },
+      },
+    },
+    ports: [{ id: 'image', direction: 'out', mediaType: 'image', required: true }],
+    targetMediaType: null,
+  })
 }
 
 const textKinds = ['lore', 'dialogue', 'corporate-letter'] as const
@@ -197,6 +216,36 @@ async function runImageGateway(
 export async function runGameIcon(context: ExecutionContext): Promise<ArtifactRef> {
   const instruction = typeof context.config.instruction === 'string' ? context.config.instruction : ''
   return runImageGateway(context, [instruction])
+}
+
+const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+
+function isPng(bytes: Uint8Array): boolean {
+  if (bytes.length < pngSignature.length) return false
+  for (let index = 0; index < pngSignature.length; index += 1) {
+    if (bytes[index] !== pngSignature[index]) return false
+  }
+  return true
+}
+
+export async function runGameImage(context: ExecutionContext): Promise<ArtifactRef> {
+  const sha256 = context.config.sha256
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error('The image file is missing.')
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = await context.readBlob(sha256)
+  } catch {
+    throw new Error('The image file is missing.')
+  }
+  if (!isPng(bytes)) throw new Error('The image file is not a PNG.')
+  return {
+    sha256,
+    mediaType: pngMediaType,
+    byteLength: bytes.byteLength,
+    meta: {},
+  }
 }
 
 export async function runGamePortrait(context: ExecutionContext): Promise<ArtifactRef> {

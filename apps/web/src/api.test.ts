@@ -106,6 +106,7 @@ test('bible and exemplar calls use the command table and ignore a client hash', 
       return jsonResponse(200, { versions: [version] })
     }
     if (init?.method === 'POST' && url.endsWith(graphCommands.storeExemplar.path)) return jsonResponse(200, exemplar)
+    if (init?.method === 'POST' && url.endsWith(graphCommands.storeImage.path)) return jsonResponse(200, exemplar)
     if (init?.method === 'GET' && url.endsWith(graphCommands.listExemplars.path)) {
       return jsonResponse(200, { exemplars: [exemplar] })
     }
@@ -133,6 +134,12 @@ test('bible and exemplar calls use the command table and ignore a client hash', 
   assert.equal(calls[2]?.contentType, null)
   assert.ok(calls[2]?.body instanceof ArrayBuffer)
   assert.deepEqual([...new Uint8Array(calls[2].body)], [...bytes])
+  assert.deepEqual(await client.storeImage(bytes), exemplar)
+  assert.equal(calls[3]?.method, graphCommands.storeImage.method)
+  assert.equal(calls[3]?.url, `http://127.0.0.1:8787${graphCommands.storeImage.path}`)
+  assert.equal(calls[3]?.contentType, null)
+  assert.ok(calls[3]?.body instanceof ArrayBuffer)
+  assert.deepEqual([...new Uint8Array(calls[3].body as ArrayBuffer)], [...bytes])
   assert.deepEqual(await client.listExemplars(), [exemplar])
 
   assert.deepEqual([...(await client.readBlob(version.sha256))], [72, 105])

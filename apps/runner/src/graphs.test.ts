@@ -443,7 +443,7 @@ test('the runner lists the critics and then game.text', () => {
   const listed = loadPacks().list()
   assert.deepEqual(
     listed.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel', 'game.image'],
   )
   assert.equal(listed[0]?.targetMediaType, 'text')
   assert.equal(listed[1]?.targetMediaType, 'image')
@@ -467,7 +467,7 @@ test('an empty pack beside the kernel and the game pack lists the critics then g
   )
   assert.deepEqual(
     body.nodeTypes.map((entry) => entry.typeId),
-    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel'],
+    ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel', 'game.image'],
   )
   const gameText = body.nodeTypes.find((entry) => entry.typeId === 'game.text')
   assert.equal(gameText?.targetMediaType, null)
@@ -727,7 +727,7 @@ test('pack id core during load does not listen and names the type id', async () 
     assert.equal(running, undefined)
     assert.deepEqual(
       listed.map((entry) => entry.typeId),
-      ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel'],
+      ['core.critic-text', 'core.critic-vision', 'game.text', 'game.icon', 'game.portrait', 'game.pixel', 'game.image'],
     )
     assert.equal(listed.some((entry) => entry.typeId === 'core.example'), false)
   } finally {
@@ -1273,6 +1273,37 @@ function pngBytes(suffix: string): Buffer {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(suffix)])
 }
 
+test('a stored image is a PNG blob and not an exemplar', async () => {
+  const fixture = openBlobApp()
+  try {
+    const png = pngBytes('upload')
+    const response = await fixture.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: png,
+    })
+    assert.equal(response.status, 200)
+    const stored = (await response.json()) as { sha256: string; mediaType: string; byteLength: number }
+    assert.equal(stored.sha256, sha256(png))
+    assert.equal(stored.mediaType, pngMediaType)
+    assert.equal(stored.byteLength, png.length)
+    const read = await fixture.app.request(`/blobs/${stored.sha256}`)
+    assert.equal(read.status, 200)
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), png)
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: unknown[] }
+    assert.deepEqual(listed.exemplars, [])
+    const refused = await fixture.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: Buffer.from('not a png'),
+    })
+    assert.equal(refused.status, 400)
+    assert.deepEqual(await refused.json(), {
+      error: { code: 'invalid-blob', message: 'The image file is not a PNG.' },
+    })
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
 test('a bible version stores one file and a new lowercase id', async () => {
   const fixture = openBlobApp()
   try {
@@ -1708,6 +1739,9 @@ test('a failed bible or exemplar list is not an empty list', async () => {
       throw new Error('no')
     },
     writeBytes() {
+      throw new Error('no')
+    },
+    storeImage() {
       throw new Error('no')
     },
   }
@@ -7608,6 +7642,94 @@ test('game.pixel passes an empty config through and stays queued without an inpu
     await settledRun(fixture, waiting.runId)
     const alone = (await (await fixture.app.request(`/runs/${waiting.runId}`)).json()) as OpenRunResult
     assert.equal(alone.executions[0]?.status, 'queued')
+    assert.equal(posts, 0)
+  } finally {
+    fixture.close()
+  }
+})
+
+test('game.image publishes the stored PNG into pixel and fails closed without a file', async () => {
+  let posts = 0
+  const fixture = runFixture(async () => {
+    posts += 1
+    throw new Error('the worker should not be called')
+  }, undefined, workerUrl)
+  try {
+    const png = pngBytes('source')
+    const stored = fixture.blobs.writeBytes(png)
+    const sourceId = '00000000-0000-4000-8000-0000000001b1'
+    const pixelId = '00000000-0000-4000-8000-0000000001b2'
+    const missingId = '00000000-0000-4000-8000-0000000001b3'
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [
+          { id: sourceId, typeId: 'game.image', position: { x: 0, y: 0 }, config: { sha256: stored.sha256 } },
+          { id: pixelId, typeId: 'game.pixel', position: { x: 40, y: 0 }, config: {} },
+        ],
+        edges: [
+          {
+            id: '00000000-0000-4000-8000-0000000001b4',
+            source: sourceId,
+            sourcePort: 'image',
+            target: pixelId,
+            targetPort: 'image',
+          },
+        ],
+      })
+    ).json()) as GraphDocument
+    const started = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await settledRun(fixture, started.runId)
+    const opened = (await (await fixture.app.request(`/runs/${started.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      opened.executions.map((item) => item.status),
+      ['completed', 'completed'],
+    )
+    const hashes = opened.records
+      .filter((record) => record.kind === 'node-finished')
+      .map((record) => record.sha256s[0])
+    assert.deepEqual(hashes, [stored.sha256, stored.sha256])
+    assert.equal(posts, 0)
+    assert.equal(opened.records.some((record) => record.kind === 'model-call'), false)
+
+    const again = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: saved.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await settledRun(fixture, again.runId)
+    const cached = (await (await fixture.app.request(`/runs/${again.runId}`)).json()) as OpenRunResult
+    assert.deepEqual(
+      cached.executions.map((item) => item.status),
+      ['cached', 'cached'],
+    )
+    assert.equal(posts, 0)
+
+    const empty = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [{ id: missingId, typeId: 'game.image', position: { x: 0, y: 0 }, config: {} }],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    const failedRun = (await (
+      await postCommand(fixture.app, graphCommands.startRun.path, {
+        graphId: empty.id,
+        bibleVersionId: null,
+        exemplarSha256s: [],
+      })
+    ).json()) as { runId: string }
+    await settledRun(fixture, failedRun.runId)
+    const failed = (await (await fixture.app.request(`/runs/${failedRun.runId}`)).json()) as OpenRunResult
+    assert.equal(failed.executions[0]?.status, 'failed')
     assert.equal(posts, 0)
   } finally {
     fixture.close()

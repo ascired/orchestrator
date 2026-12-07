@@ -118,6 +118,15 @@ export const geometrySettingsSchema = {
         height: integerSchema,
       },
     },
+    'pixel-fit': {
+      type: 'object',
+      additionalProperties: false,
+      required: ['logicalSize', 'finalSize'],
+      properties: {
+        logicalSize: integerSchema,
+        finalSize: integerSchema,
+      },
+    },
     palette: {
       type: 'array',
       maxItems: 12,
@@ -567,6 +576,7 @@ export const graphCommands = {
   listBibleVersions: { method: 'GET', path: '/bible-versions' },
   deleteBibleVersion: { method: 'DELETE', path: '/bible-versions/:id' },
   storeExemplar: { method: 'POST', path: '/exemplars' },
+  storeImage: { method: 'POST', path: '/images' },
   listExemplars: { method: 'GET', path: '/exemplars' },
   deleteExemplar: { method: 'DELETE', path: '/exemplars/:sha256' },
   readBlob: { method: 'GET', path: '/blobs/:sha256' },

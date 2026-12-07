@@ -9,6 +9,7 @@ const knownKeys = [
   'crop',
   'resize',
   'center',
+  'pixel-fit',
   'palette',
   'pixel-grid',
   'atlas',
@@ -19,6 +20,7 @@ export type GeometryOp =
   | { op: 'crop'; x: number; y: number; width: number; height: number }
   | { op: 'center'; width: number; height: number }
   | { op: 'resize'; width: number; height: number }
+  | { op: 'pixel-fit'; logicalSize: number; finalSize: number }
   | { op: 'palette'; colors: string[] }
   | { op: 'pixel-grid'; cellSize: number }
   | { op: 'atlas'; columns: number; cellWidth: number; cellHeight: number }
@@ -80,6 +82,17 @@ export function resolveGeometryOps(config: Record<string, unknown>): GeometryOp[
       op: 'center',
       width: requireInteger(value.width, 'center.width'),
       height: requireInteger(value.height, 'center.height'),
+    })
+  }
+
+  if (Object.hasOwn(config, 'pixel-fit')) {
+    const value = config['pixel-fit']
+    if (!isRecord(value)) throw new Error('pixel-fit must be an object.')
+    assertExactKeys(value, ['logicalSize', 'finalSize'], 'pixel-fit')
+    ops.push({
+      op: 'pixel-fit',
+      logicalSize: requireInteger(value.logicalSize, 'pixel-fit.logicalSize'),
+      finalSize: requireInteger(value.finalSize, 'pixel-fit.finalSize'),
     })
   }
 

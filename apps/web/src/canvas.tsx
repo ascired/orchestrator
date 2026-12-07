@@ -171,6 +171,7 @@ type SchemaField =
   | { key: string; title: string; kind: 'checklist' }
   | { key: string; title: string; kind: 'string-array' }
   | { key: string; title: string; kind: 'boolean' }
+  | { key: string; title: string; kind: 'image-file' }
   | { key: string; title: string; kind: 'integer-object'; properties: { key: string; title: string }[] }
 type ChecklistItem = { itemId: string; text: string }
 type ArmedPort = { nodeId: string; portId: string }
@@ -344,6 +345,7 @@ export function Canvas({ client }: { client: GraphClient }) {
   const [exemplars, setExemplars] = useState<ExemplarRef[]>([])
   const [shown, setShown] = useState<string[]>([])
   const [previews, setPreviews] = useState<StylePreview[]>([])
+  const [nodeImagePreview, setNodeImagePreview] = useState<{ sha256: string; url: string } | null>(null)
   const [imageZoom, setImageZoom] = useState<number>(1)
   const [routesOpen, setRoutesOpen] = useState(false)
   const [routesPhase, setRoutesPhase] = useState<RoutesPhase>('unread')
@@ -1961,6 +1963,33 @@ export function Canvas({ client }: { client: GraphClient }) {
     }
   }
 
+  async function uploadNodeImage(nodeId: string, file: File) {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      if (!hasPngSignature(bytes)) {
+        setNotice({ code: errorCodes.invalidBlob, message: 'The image file is not a PNG.' })
+        return
+      }
+      const stored = await client.storeImage(bytes)
+      const node = documentRef.current.nodes.find((item) => item.id === nodeId)
+      if (!node) return
+      commitConfig(nodeId, { ...node.config, sha256: stored.sha256 })
+      setNodeImagePreview({ sha256: stored.sha256, url: pngDataUrl(bytes) })
+      setNotice(null)
+    } catch (error) {
+      setNotice(noticeFrom(error))
+    }
+  }
+
+  function clearNodeImage(nodeId: string) {
+    const node = documentRef.current.nodes.find((item) => item.id === nodeId)
+    if (!node) return
+    const config = { ...node.config }
+    delete config.sha256
+    commitConfig(nodeId, config)
+    setNodeImagePreview(null)
+  }
+
   async function uploadExemplar(file: File) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
@@ -2116,6 +2145,27 @@ export function Canvas({ client }: { client: GraphClient }) {
       : null
   const typeIds = types.map((entry) => entry.typeId)
   const selected = document.nodes.find((node) => node.id === selectedId) ?? null
+  const selectedImageSha =
+    selected?.typeId === 'game.image' && typeof selected.config.sha256 === 'string' ? selected.config.sha256 : ''
+  useEffect(() => {
+    if (!/^[0-9a-f]{64}$/.test(selectedImageSha)) {
+      setNodeImagePreview(null)
+      return
+    }
+    let cancelled = false
+    void client
+      .readBlob(selectedImageSha)
+      .then((bytes) => {
+        if (cancelled || !hasPngSignature(bytes)) return
+        setNodeImagePreview({ sha256: selectedImageSha, url: pngDataUrl(bytes) })
+      })
+      .catch(() => {
+        if (!cancelled) setNodeImagePreview(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, selectedImageSha])
   const selectedIsImageOutput = selected !== null && isImageOutputNode(types, selected.typeId)
   const runsByNode = new Map<string, NodeRun[]>()
   for (const run of Object.values(nodeRuns)) {
@@ -3589,6 +3639,39 @@ export function Canvas({ client }: { client: GraphClient }) {
                     )
                   }
                   if (editingGate) return null
+                  if (field.kind === 'image-file') {
+                    const sha = typeof stored === 'string' ? stored : ''
+                    const preview = sha !== '' && nodeImagePreview?.sha256 === sha ? nodeImagePreview.url : null
+                    return (
+                      <div className="field-label" key={field.key}>
+                        {field.title}
+                        <p className="field-hint">PNG file. Connect the output to pixel or portrait.</p>
+                        <input
+                          className="node-image-file"
+                          type="file"
+                          accept="image/png,.png"
+                          aria-label="Image file"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0]
+                            event.target.value = ''
+                            if (file && selected) void uploadNodeImage(selected.id, file)
+                          }}
+                        />
+                        {preview ? <img className="node-image-preview" alt="Uploaded image" src={preview} /> : null}
+                        {sha !== '' ? (
+                          <button
+                            type="button"
+                            className="checklist-remove"
+                            onClick={() => {
+                              if (selected) clearNodeImage(selected.id)
+                            }}
+                          >
+                            Remove
+                          </button>
+                        ) : null}
+                      </div>
+                    )
+                  }
                   if (field.kind === 'string-array') {
                     const items = Array.isArray(stored)
                       ? stored.filter((entry): entry is string => typeof entry === 'string')
@@ -3720,6 +3803,7 @@ export function Canvas({ client }: { client: GraphClient }) {
             ) : null}
             {inspectorPane === 'node' &&
             selected &&
+            selected.typeId !== 'game.image' &&
             (selected.typeId === 'game.text' ||
               (selectedIsImageOutput &&
                 opened?.mediaType !== 'image' &&
@@ -4555,7 +4639,9 @@ function controlPlaceholder(
       key === 'height' ||
       key === 'cellSize' ||
       key === 'cellWidth' ||
-      key === 'cellHeight'
+      key === 'cellHeight' ||
+      key === 'logicalSize' ||
+      key === 'finalSize'
     ) {
       return 'Pixels'
     }
@@ -4572,12 +4658,13 @@ const pixelInspectorOrder = [
   'crop',
   'resize',
   'center',
+  'pixel-fit',
   'palette',
   'pixel-grid',
   'atlas',
 ]
 
-const pairedGeometryKeys = new Set(['crop', 'resize', 'center', 'atlas'])
+const pairedGeometryKeys = new Set(['crop', 'resize', 'center', 'pixel-fit', 'atlas'])
 
 function inspectorFields(typeId: string | undefined, schema: Record<string, unknown> | undefined): SchemaField[] {
   const fields = schemaFields(schema)
@@ -4601,6 +4688,10 @@ function schemaFields(schema: Record<string, unknown> | undefined): SchemaField[
     }
     if (value.type === 'boolean') {
       fields.push({ key, title, kind: 'boolean' })
+      continue
+    }
+    if (value.contentMediaType === pngMediaType) {
+      fields.push({ key, title, kind: 'image-file' })
       continue
     }
     if (value.type === 'object' && isRecord(value.properties)) {
@@ -4640,7 +4731,10 @@ function defaultConfig(schema: Record<string, unknown>): Record<string, unknown>
   for (const field of schemaFields(schema)) {
     const omitUntilSet =
       !required.has(field.key) &&
-      (field.kind === 'boolean' || field.kind === 'integer-object' || field.kind === 'string-array')
+      (field.kind === 'boolean' ||
+        field.kind === 'integer-object' ||
+        field.kind === 'string-array' ||
+        field.kind === 'image-file')
     if (omitUntilSet) continue
     if (field.kind === 'enum') config[field.key] = field.options[0]
     else if (field.kind === 'string') config[field.key] = ''
@@ -4887,6 +4981,14 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 }
 
 const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
+
+function hasPngSignature(bytes: Uint8Array): boolean {
+  if (bytes.length < pngSignature.length) return false
+  for (let index = 0; index < pngSignature.length; index += 1) {
+    if (bytes[index] !== pngSignature[index]) return false
+  }
+  return true
+}
 
 function pngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
   if (bytes.length < 24) return null

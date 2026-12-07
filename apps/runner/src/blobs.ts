@@ -26,6 +26,7 @@ export type BlobStore = {
   bible(id: string): BibleVersion | null
   deleteBible(id: string): void
   storeExemplar(bytes: Uint8Array): ExemplarRef
+  storeImage(bytes: Uint8Array): ExemplarRef
   listExemplars(): ExemplarRef[]
   exemplar(sha256: string): ExemplarRef | null
   writeText(text: string): { sha256: string; byteLength: number }
@@ -95,6 +96,15 @@ export function createBlobStore(db: SqliteDatabase, dataDir: string): BlobStore 
     },
     exemplar(sha256) {
       return (readExemplar.get(sha256) as ExemplarRef | undefined) ?? null
+    },
+    storeImage(bytes) {
+      const body = Buffer.from(bytes)
+      if (mediaTypeOf(body) !== pngMediaType) {
+        throw new BlobStoreError(errorCodes.invalidBlob, 'The image file is not a PNG.')
+      }
+      const sha256 = digestOf(body)
+      writeOnce(dataDir, sha256, body)
+      return { sha256, mediaType: pngMediaType, byteLength: body.length }
     },
     writeText(text) {
       const bytes = Buffer.from(text, 'utf8')

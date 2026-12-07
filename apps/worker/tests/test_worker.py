@@ -49,6 +49,7 @@ def test_schema_copy_matches_the_geometry_contract():
         "crop",
         "center",
         "resize",
+        "pixel-fit",
         "palette",
         "pixel-grid",
         "atlas",
@@ -66,6 +67,7 @@ def test_the_same_source_and_ops_are_byte_identical_and_open_no_socket():
         {"op": "crop", "x": 0, "y": 0, "width": 4, "height": 4},
         {"op": "center", "width": 6, "height": 6},
         {"op": "resize", "width": 4, "height": 4},
+        {"op": "pixel-fit", "logicalSize": 6, "finalSize": 12},
         {"op": "palette", "colors": ["#000000", "#ff0000", "#ffffff"]},
         {"op": "pixel-grid", "cellSize": 2},
         {"op": "atlas", "columns": 2, "cellWidth": 2, "cellHeight": 2},
@@ -106,6 +108,11 @@ def test_each_op_has_its_geometry():
     sparse = _solid(2, 2, (0, 0, 0, 0))
     sparse.putpixel((0, 0), (255, 0, 0, 255))
     assert _open(_post(sparse, [{"op": "resize", "width": 1, "height": 1}])).getpixel((0, 0))[3] == 0
+    cleared = _solid(2, 2, (255, 255, 255, 0))
+    _paint(cleared, (0, 0, 2, 2), (10, 20, 30, 255))
+    cleared.putpixel((1, 1), (255, 255, 255, 0))
+    kept = _open(_post(cleared, [{"op": "resize", "width": 1, "height": 1}]))
+    assert kept.getpixel((0, 0)) == (10, 19, 30, 255)
 
     centered = _open(_post(source.crop((0, 0, 2, 2)), [{"op": "center", "width": 4, "height": 4}]))
     assert centered.size == (4, 4)
@@ -203,6 +210,22 @@ def test_resize_then_center_scales_a_large_image_instead_of_cropping_it():
     assert cropped.getpixel((0, 0)) != (255, 0, 0, 255)
 
 
+def test_white_background_does_not_eat_a_dark_sprite():
+    image = _solid(8, 8, (255, 255, 255), "RGB")
+    _paint(image, (2, 2, 6, 6), (8, 10, 14))
+    image.putpixel((1, 1), (227, 255, 255))
+    image.putpixel((1, 2), (230, 232, 236))
+    image.putpixel((2, 1), (80, 90, 100))
+    image.putpixel((3, 3), (230, 232, 236))
+    removed = _open(_post(image, [{"op": "remove-background"}]))
+    assert removed.getpixel((0, 0))[3] == 0
+    assert removed.getpixel((1, 1))[3] == 0
+    assert removed.getpixel((1, 2))[3] == 0
+    assert removed.getpixel((2, 1)) == (80, 90, 100, 255)
+    assert removed.getpixel((3, 3)) == (230, 232, 236, 255)
+    assert removed.getpixel((4, 4)) == (8, 10, 14, 255)
+
+
 def test_closed_outline_keeps_interior_pixels_through_background_removal_and_downscale():
     background = (0x1C, 0x20, 0x26, 255)
     outline = (0x09, 0x0E, 0x14, 255)
@@ -262,6 +285,9 @@ def test_invalid_ops_and_bad_dimensions_are_rejected():
         json.dumps([{"op": "crop", "x": 0, "y": 0, "width": 0, "height": 1}]),
         json.dumps([{"op": "nope"}]),
         json.dumps([{"op": "resize", "width": 1, "height": 1, "extra": 1}]),
+        json.dumps([{"op": "pixel-fit", "logicalSize": 2, "finalSize": 2}]),
+        json.dumps([{"op": "pixel-fit", "logicalSize": 4, "finalSize": 6}]),
+        json.dumps([{"op": "pixel-fit", "logicalSize": 8, "finalSize": 4}]),
     ]
     for ops in cases:
         response = client.post(
@@ -276,3 +302,74 @@ def test_invalid_ops_and_bad_dimensions_are_rejected():
         data={"ops": json.dumps([{"op": "resize", "width": 1, "height": 1}])},
     )
     assert response.status_code == 400
+
+
+def test_remove_background_clears_a_wide_near_white_halo_and_keeps_interior_white():
+    image = _solid(16, 16, (230, 230, 230), "RGB")
+    _paint(image, (0, 0, 16, 1), (255, 255, 255))
+    _paint(image, (0, 15, 16, 16), (255, 255, 255))
+    _paint(image, (0, 0, 1, 16), (255, 255, 255))
+    _paint(image, (15, 0, 16, 16), (255, 255, 255))
+    _paint(image, (6, 6, 11, 7), (8, 10, 14))
+    _paint(image, (6, 10, 11, 11), (8, 10, 14))
+    _paint(image, (6, 6, 7, 11), (8, 10, 14))
+    _paint(image, (10, 6, 11, 11), (8, 10, 14))
+    image.putpixel((8, 8), (255, 255, 255))
+
+    removed = _open(_post(image, [{"op": "remove-background"}]))
+    assert removed.getpixel((0, 0))[3] == 0
+    assert removed.getpixel((5, 5))[3] == 0
+    assert removed.getpixel((6, 6)) == (8, 10, 14, 255)
+    assert removed.getpixel((8, 8)) == (255, 255, 255, 255)
+
+
+def test_trapped_white_between_dark_limbs_is_cleared_and_a_light_rimmed_helmet_stays():
+    gap = _solid(40, 40, (255, 255, 255), "RGB")
+    _paint(gap, (4, 4, 36, 36), (20, 24, 32))
+    _paint(gap, (14, 14, 26, 26), (255, 255, 255))
+    removed = _open(_post(gap, [{"op": "remove-background"}]))
+    assert removed.getpixel((0, 0))[3] == 0
+    assert removed.getpixel((8, 8)) == (20, 24, 32, 255)
+    assert removed.getpixel((18, 18))[3] == 0
+
+    helmet = _solid(48, 48, (255, 255, 255), "RGB")
+    _paint(helmet, (8, 8, 40, 40), (20, 24, 32))
+    _paint(helmet, (14, 14, 34, 34), (200, 214, 220))
+    _paint(helmet, (18, 18, 30, 30), (255, 255, 255))
+    kept = _open(_post(helmet, [{"op": "remove-background"}]))
+    assert kept.getpixel((0, 0))[3] == 0
+    assert kept.getpixel((22, 22)) == (255, 255, 255, 255)
+    assert kept.getpixel((16, 16)) == (200, 214, 220, 255)
+
+
+def test_remove_background_still_clears_a_dark_field():
+    image = _solid(8, 8, (0x1C, 0x20, 0x26, 255))
+    _paint(image, (2, 2, 6, 6), (0xF0, 0xD0, 0x30, 255))
+    removed = _open(_post(image, [{"op": "remove-background"}]))
+    assert removed.getpixel((0, 0))[3] == 0
+    assert removed.getpixel((3, 3)) == (0xF0, 0xD0, 0x30, 255)
+
+
+def test_pixel_fit_builds_crisp_blocks_on_a_bottom_margin():
+    image = _solid(8, 8, (0, 0, 0, 0))
+    _paint(image, (0, 0, 4, 8), (255, 0, 0, 255))
+    _paint(image, (4, 0, 8, 8), (0, 0, 255, 255))
+    fitted = _open(_post(image, [{"op": "pixel-fit", "logicalSize": 4, "finalSize": 8}]))
+    assert fitted.size == (8, 8)
+    assert fitted.getpixel((2, 2)) == (255, 0, 0, 255)
+    assert fitted.getpixel((3, 3)) == (255, 0, 0, 255)
+    assert fitted.getpixel((4, 2)) == (0, 0, 255, 255)
+    assert fitted.getpixel((5, 3)) == (0, 0, 255, 255)
+    assert fitted.getpixel((0, 0))[3] == 0
+    assert fitted.getpixel((2, 6))[3] == 0
+    assert fitted.getpixel((2, 7))[3] == 0
+
+    faint = _solid(2, 2, (255, 0, 0, 10))
+    faint.putpixel((0, 0), (255, 0, 0, 200))
+    snapped = _open(_post(faint, [{"op": "pixel-fit", "logicalSize": 4, "finalSize": 4}]))
+    assert snapped.getpixel((1, 1)) == (255, 0, 0, 255)
+    assert snapped.getpixel((2, 1))[3] == 0
+
+    blank = _open(_post(_solid(4, 4, (0, 0, 0, 0)), [{"op": "pixel-fit", "logicalSize": 4, "finalSize": 8}]))
+    assert blank.size == (8, 8)
+    assert blank.getbbox() is None

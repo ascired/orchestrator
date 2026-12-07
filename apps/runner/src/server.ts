@@ -25,7 +25,13 @@ import {
   type TextOutcome,
   type TextRoute,
 } from '@orchestrator/core'
-import { register as registerGamePack, runGameIcon, runGamePortrait, runGameText } from '@orchestrator/pack-game'
+import {
+  register as registerGamePack,
+  runGameIcon,
+  runGameImage,
+  runGamePortrait,
+  runGameText,
+} from '@orchestrator/pack-game'
 import { runGeometry } from './geometry.ts'
 import {
   aggregateExecutionStatus,
@@ -296,6 +302,18 @@ export function createApp(options: {
       return c.json(deleteArtifactResultSchema.parse({ ok: true }))
     } catch {
       return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be deleted.'), 500)
+    }
+  })
+
+  app.on(graphCommands.storeImage.method, graphCommands.storeImage.path, async (c) => {
+    const blobs = options.blobs
+    if (!blobs) return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
+    try {
+      const stored = blobs.storeImage(Buffer.from(await c.req.arrayBuffer()))
+      return c.json(exemplarRefSchema.parse(stored))
+    } catch (error) {
+      if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
+      return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
     }
   })
 
@@ -1488,6 +1506,42 @@ function launchTextRun(input: {
           throw error
         }
       }
+      if (execution.typeId === 'game.image') {
+        const storedKey = cacheKey({
+          typeId: execution.typeId,
+          config: execution.config,
+          inputSha256s,
+          bibleVersionId: '',
+          exemplarSha256s: [],
+          binding: '',
+        })
+        const storedImage = cachedGenerator(nodeId, storedKey)
+        if (storedImage) return { ref: storedImage, tokenIn: null, tokenOut: null }
+        const ref = await runGameImage({
+          config: execution.config,
+          inputs,
+          bible: null,
+          exemplars: [],
+          misses: [],
+          readBlob(hash) {
+            return input.blobs.read(hash).bytes
+          },
+          async callGateway() {
+            throw new Error('The image file is missing.')
+          },
+        })
+        if (ref.mediaType !== pngMediaType) throw new Error('The image file is not a PNG.')
+        return {
+          ref: {
+            sha256: ref.sha256,
+            mediaType: pngMediaType,
+            byteLength: ref.byteLength,
+            meta: { ...execution.meta },
+          },
+          tokenIn: null,
+          tokenOut: null,
+        }
+      }
       if (execution.typeId === 'game.pixel') {
         const pixelKey = cacheKey({
           typeId: execution.typeId,
@@ -1627,16 +1681,16 @@ function launchTextRun(input: {
       if (!execution) return
       latestRef.set(nodeId, outcome.ref)
       const isPackImage = execution.typeId === 'game.icon' || execution.typeId === 'game.portrait'
-      const isPixel = execution.typeId === 'game.pixel'
-      if (dag && (isPackImage || isPixel || !imageOutput(execution.typeId, input.registry))) {
+      const isLocalImage = execution.typeId === 'game.pixel' || execution.typeId === 'game.image'
+      if (dag && (isPackImage || isLocalImage || !imageOutput(execution.typeId, input.registry))) {
         dag.write(
           cacheKey({
             typeId: execution.typeId,
             config: execution.config,
             inputSha256s: inputHashesByNode.get(nodeId) ?? [],
-            bibleVersionId: isPixel ? '' : bibleVersionId,
-            exemplarSha256s: isPixel ? [] : isPackImage ? pngExemplars : textExemplars,
-            binding: isPixel ? '' : isPackImage ? imageBinding : textBinding,
+            bibleVersionId: isLocalImage ? '' : bibleVersionId,
+            exemplarSha256s: isLocalImage ? [] : isPackImage ? pngExemplars : textExemplars,
+            binding: isLocalImage ? '' : isPackImage ? imageBinding : textBinding,
           }),
           { kind: 'generator', refs: [outcome.ref] },
         )
