@@ -996,6 +996,24 @@ export async function start(
 }
 
 function storedRoute(input: TierRouteSet): TierRoute | null {
+  if (input.imageEndpoint === 'comfy') {
+    if (input.tier !== 'image' || input.mode !== 'local') return null
+    if (!localTarget(input.target)) return null
+    const model = input.model?.trim() ?? ''
+    if (model === '') return null
+    if (input.concurrency === undefined) {
+      return { tier: 'image', mode: 'local', target: input.target, concurrency: 1, model, imageEndpoint: 'comfy' }
+    }
+    if (input.concurrency === null || !Number.isInteger(input.concurrency) || input.concurrency < 1) return null
+    return {
+      tier: 'image',
+      mode: 'local',
+      target: input.target,
+      concurrency: input.concurrency,
+      model,
+      imageEndpoint: 'comfy',
+    }
+  }
   if (input.tier !== 'image' && (input.imageEndpoint === 'images' || input.imageEndpoint === 'chat')) return null
   const imageEndpoint = input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null
   if (input.mode === 'openrouter') {
@@ -2738,12 +2756,24 @@ function gatewayRoute(route: TierRoute | null): TextRoute {
     return { mode: 'openrouter', model: route.target }
   }
   const model = route.model?.trim() ? route.model.trim() : 'local'
+  if (route.tier === 'image' && route.imageEndpoint === 'comfy') {
+    return { mode: 'local', baseUrl: route.target, model: route.model?.trim() || '', imageEndpoint: 'comfy' }
+  }
   return { mode: 'local', baseUrl: route.target, model }
 }
 
 function cacheBinding(route: TierRoute | null): CacheBinding | '' {
   if (!route) return ''
   if (route.tier !== 'image') return { tier: route.tier, mode: route.mode, target: route.target }
+  if (route.mode === 'local' && route.imageEndpoint === 'comfy') {
+    return {
+      tier: route.tier,
+      mode: route.mode,
+      target: route.target,
+      imageEndpoint: 'comfy',
+      model: route.model?.trim() || '',
+    }
+  }
   return {
     tier: route.tier,
     mode: route.mode,

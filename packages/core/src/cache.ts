@@ -5,7 +5,8 @@ export type CacheBinding = {
   tier: string
   mode: 'local' | 'openrouter'
   target: string
-  imageEndpoint?: 'images' | 'chat'
+  imageEndpoint?: 'images' | 'chat' | 'comfy'
+  model?: string
 }
 
 export type CacheKeyMaterial = {
@@ -72,19 +73,22 @@ function bindingSnapshot(binding: CacheBinding): {
   mode: CacheBinding['mode']
   target: string
   tier: string
-  imageEndpoint?: 'images' | 'chat'
+  imageEndpoint?: 'images' | 'chat' | 'comfy'
+  model?: string
 } {
   const snapshot: {
     mode: CacheBinding['mode']
     target: string
     tier: string
-    imageEndpoint?: 'images' | 'chat'
+    imageEndpoint?: 'images' | 'chat' | 'comfy'
+    model?: string
   } = {
     mode: binding.mode,
     target: binding.target,
     tier: binding.tier,
   }
   if (binding.imageEndpoint !== undefined) snapshot.imageEndpoint = binding.imageEndpoint
+  if (binding.imageEndpoint === 'comfy' && binding.model !== undefined) snapshot.model = binding.model
   return snapshot
 }
 

@@ -235,7 +235,7 @@ export const exemplarListSchema = z
 
 export const tierNames = ['text', 'image', 'vision'] as const
 
-export const imageEndpointValues = ['images', 'chat'] as const
+export const imageEndpointValues = ['images', 'chat', 'comfy'] as const
 
 export const tierRouteSetSchema = z
   .object({
@@ -261,6 +261,12 @@ export const tierRouteSchema = z
   .refine((route) => (route.tier === 'image' ? route.imageEndpoint !== null : route.imageEndpoint === null), {
     path: ['imageEndpoint'],
   })
+  .refine(
+    (route) =>
+      route.imageEndpoint !== 'comfy' ||
+      (route.mode === 'local' && typeof route.model === 'string' && route.model.trim() !== ''),
+    { path: ['model'] },
+  )
 
 export const tierRouteListSchema = z
   .object({

@@ -8453,8 +8453,10 @@ function imageReply(png: Buffer) {
 
 test('an image endpoint change misses the cached image call', async () => {
   let calls = 0
-  const fixture = runFixture(async () => {
+  const urls: string[] = []
+  const fixture = runFixture(async (input) => {
     calls += 1
+    urls.push(String(input))
     return imageReply(lineagePng)
   })
   const iconId = '00000000-0000-4000-8000-0000000001c2'
@@ -8505,6 +8507,195 @@ test('an image endpoint change misses the cached image call', async () => {
     assert.equal(secondRun.records.filter((record) => record.kind === 'model-call').length, 1)
     assert.equal(secondRun.records.some((record) => record.kind === 'cache-hit'), false)
     assert.equal(calls, 2)
+    assert.deepEqual(urls, [
+      'http://127.0.0.1:11434/v1/chat/completions',
+      'http://127.0.0.1:11434/v1/chat/completions',
+    ])
+  } finally {
+    fixture.close()
+  }
+})
+
+test('comfy is stored only on a local image route with a model', async () => {
+  const { app, db } = tierApp()
+  const checkpoint = 'sd15/v1-5-pruned-emaonly.safetensors'
+  const saved = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1:8188',
+    concurrency: 2,
+    model: checkpoint,
+    imageEndpoint: 'comfy',
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(await saved.json(), {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1:8188',
+    concurrency: 2,
+    model: checkpoint,
+    imageEndpoint: 'comfy',
+  })
+  db.prepare(
+    `INSERT INTO tier_routes (tier, mode, target, concurrency, model, imageEndpoint) VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run('text', 'openrouter', 'author/model', null, 'leftover', null)
+  createTierRouteStore(db)
+  assert.deepEqual(routeRows(db), [
+    {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:8188',
+      concurrency: 2,
+      model: checkpoint,
+      imageEndpoint: 'comfy',
+    },
+    {
+      tier: 'text',
+      mode: 'openrouter',
+      target: 'author/model',
+      concurrency: null,
+      model: null,
+      imageEndpoint: null,
+    },
+  ])
+  const listed = await app.request(graphCommands.listTierRoutes.path)
+  assert.equal(listed.status, 200)
+  const body = (await listed.json()) as { routes: { tier: string; imageEndpoint: string | null; model: string | null }[] }
+  assert.equal(body.routes.find((route) => route.tier === 'image')?.imageEndpoint, 'comfy')
+  assert.equal(body.routes.find((route) => route.tier === 'image')?.model, checkpoint)
+  const before = routeRows(db)
+  const refused = [
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', model: '', imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', model: '   ', imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'openrouter', target: 'author/model', imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'openrouter', target: 'author/model', model: checkpoint, imageEndpoint: 'comfy' },
+    { tier: 'text', mode: 'local', target: 'http://127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy' },
+    { tier: 'vision', mode: 'openrouter', target: 'author/model', imageEndpoint: 'comfy' },
+    { tier: 'vision', mode: 'local', target: 'http://127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'local', target: 'http://user:pass@127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy' },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy', concurrency: 0 },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy', concurrency: null },
+    { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', model: checkpoint, imageEndpoint: 'comfy', concurrency: 1.5 },
+  ]
+  for (const item of refused) {
+    const response = await postCommand(app, graphCommands.setTierRoute.path, item)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { error: { code: 'invalid-route', message: 'That route cannot be stored.' } })
+  }
+  assert.deepEqual(routeRows(db), before)
+  const omitted = await postCommand(app, graphCommands.setTierRoute.path, {
+    tier: 'image',
+    mode: 'local',
+    target: 'http://127.0.0.1:8188',
+    model: checkpoint,
+    imageEndpoint: 'comfy',
+  })
+  assert.equal(omitted.status, 200)
+  assert.equal(((await omitted.json()) as { concurrency: number | null }).concurrency, 1)
+  assert.equal(routeRows(db).find((row) => row.tier === 'image')?.concurrency, 1)
+})
+
+test('a local comfy image route queues the stored checkpoint and a second model misses the cache', async () => {
+  const firstModel = 'sd15/v1-5-pruned-emaonly.safetensors'
+  const secondModel = 'flux/flux1-dev.safetensors'
+  const secondPng = Buffer.from(lineagePng)
+  secondPng[secondPng.length - 1] = 0x83
+  const prompts: string[] = []
+  const fixture = runFixture(async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/prompt') {
+      const body = JSON.parse(String(init?.body)) as {
+        prompt: Record<string, { class_type: string; inputs: { ckpt_name?: string } }>
+      }
+      const ckpt = Object.values(body.prompt).find((node) => node.class_type === 'CheckpointLoaderSimple')?.inputs.ckpt_name
+      prompts.push(ckpt ?? '')
+      const promptId = `prompt-${prompts.length}`
+      return new Response(JSON.stringify({ prompt_id: promptId }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.pathname.startsWith('/history/')) {
+      const promptId = decodeURIComponent(url.pathname.slice('/history/'.length))
+      return new Response(
+        JSON.stringify({
+          [promptId]: {
+            outputs: { '7': { images: [{ filename: `${promptId}.png`, subfolder: '', type: 'output' }] } },
+            status: { status_str: 'success', completed: true },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (url.pathname === '/view') {
+      const filename = url.searchParams.get('filename') ?? ''
+      const png = filename.startsWith('prompt-2') ? secondPng : lineagePng
+      return new Response(png, { status: 200, headers: { 'Content-Type': 'image/png' } })
+    }
+    throw new Error(`unexpected ${url.pathname}`)
+  })
+  const iconId = '00000000-0000-4000-8000-0000000001c3'
+  try {
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:8188',
+          concurrency: 2,
+          model: firstModel,
+          imageEndpoint: 'comfy',
+        })
+      ).status,
+      200,
+    )
+    const saved = (await (
+      await post(fixture.app, {
+        schemaVersion: 1,
+        nodes: [{ id: iconId, typeId: 'game.icon', position: { x: 0, y: 0 }, config: { instruction: 'Ruby' } }],
+        edges: [],
+      })
+    ).json()) as GraphDocument
+    assert.equal(JSON.stringify(saved).includes('comfy'), false)
+    const first = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(first.runId))
+    const firstRun = (await (await fixture.app.request(`/runs/${first.runId}`)).json()) as OpenRunResult
+    assert.equal(firstRun.executions.find((item) => item.graphNodeId === iconId)?.status, 'completed')
+    const firstCall = firstRun.records.find((record) => record.kind === 'model-call')
+    assert.equal(firstCall?.amount, '0')
+    assert.equal(firstCall?.currency, null)
+    assert.equal(firstCall?.mode, 'local')
+    assert.deepEqual(prompts, [firstModel])
+    const snapshot = fixture.runs.snapshot(first.runId) as {
+      document: GraphDocument
+      routes: { tier: string; imageEndpoint?: string; model?: string | null }[]
+    }
+    assert.equal(JSON.stringify(snapshot.document).includes('comfy'), false)
+    assert.equal(snapshot.routes.find((route) => route.tier === 'image')?.imageEndpoint, 'comfy')
+    assert.equal(snapshot.routes.find((route) => route.tier === 'image')?.model, firstModel)
+    assert.equal(
+      (
+        await postCommand(fixture.app, graphCommands.setTierRoute.path, {
+          tier: 'image',
+          mode: 'local',
+          target: 'http://127.0.0.1:8188',
+          concurrency: 2,
+          model: secondModel,
+          imageEndpoint: 'comfy',
+        })
+      ).status,
+      200,
+    )
+    const second = (await (await startSaved(fixture.app, saved.id)).json()) as { runId: string }
+    await waitUntil(() => fixture.runs.settled(second.runId))
+    const secondRun = (await (await fixture.app.request(`/runs/${second.runId}`)).json()) as OpenRunResult
+    assert.equal(secondRun.executions.find((item) => item.graphNodeId === iconId)?.status, 'completed')
+    assert.equal(secondRun.records.some((record) => record.kind === 'cache-hit'), false)
+    assert.equal(secondRun.records.filter((record) => record.kind === 'model-call').length, 1)
+    assert.deepEqual(prompts, [firstModel, secondModel])
+    const secondCall = secondRun.records.find((record) => record.kind === 'model-call')
+    assert.notEqual(secondCall?.sha256s[0], firstCall?.sha256s[0])
   } finally {
     fixture.close()
   }

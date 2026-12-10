@@ -114,9 +114,120 @@ test('an image endpoint changes only an image cache key', () => {
     [],
     { imageEndpoint: 'images', mode: 'openrouter', target: 'author/model', tier: 'image' },
   ]
+  const local = {
+    typeId: 'game.portrait',
+    config: { character: 'Boris' },
+    inputSha256s: [] as string[],
+    bibleVersionId: '',
+    exemplarSha256s: [] as string[],
+  }
+  const imagesLocal = cacheKey({
+    ...local,
+    binding: { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', imageEndpoint: 'images' },
+  })
+  const chatLocal = cacheKey({
+    ...local,
+    binding: { tier: 'image', mode: 'local', target: 'http://127.0.0.1:8188', imageEndpoint: 'chat' },
+  })
+  const imagesWithModel = cacheKey({
+    ...local,
+    binding: {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:8188',
+      imageEndpoint: 'images',
+      model: 'sd15/v1-5-pruned-emaonly.safetensors',
+    },
+  })
+  const chatWithModel = cacheKey({
+    ...local,
+    binding: {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:8188',
+      imageEndpoint: 'chat',
+      model: 'sd15/v1-5-pruned-emaonly.safetensors',
+    },
+  })
+  const comfyA = cacheKey({
+    ...local,
+    binding: {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:8188',
+      imageEndpoint: 'comfy',
+      model: 'sd15/v1-5-pruned-emaonly.safetensors',
+    },
+  })
+  const comfyB = cacheKey({
+    ...local,
+    binding: {
+      tier: 'image',
+      mode: 'local',
+      target: 'http://127.0.0.1:8188',
+      imageEndpoint: 'comfy',
+      model: 'flux/flux1-dev.safetensors',
+    },
+  })
+  const imagesLocalPayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    { imageEndpoint: 'images', mode: 'local', target: 'http://127.0.0.1:8188', tier: 'image' },
+  ]
+  const chatLocalPayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    { imageEndpoint: 'chat', mode: 'local', target: 'http://127.0.0.1:8188', tier: 'image' },
+  ]
+  const comfyPayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    {
+      imageEndpoint: 'comfy',
+      mode: 'local',
+      model: 'sd15/v1-5-pruned-emaonly.safetensors',
+      target: 'http://127.0.0.1:8188',
+      tier: 'image',
+    },
+  ]
   assert.notEqual(images, chat)
+  assert.notEqual(imagesLocal, chatLocal)
+  assert.notEqual(imagesLocal, comfyA)
+  assert.notEqual(comfyA, comfyB)
+  assert.equal(imagesWithModel, imagesLocal)
+  assert.equal(chatWithModel, chatLocal)
+  const vision = cacheKey({
+    ...material,
+    binding: { tier: 'vision', mode: 'local', target: 'http://127.0.0.1:8188' },
+  })
+  const visionPayload = [
+    'game.portrait',
+    { character: 'Boris' },
+    [],
+    '',
+    [],
+    { mode: 'local', target: 'http://127.0.0.1:8188', tier: 'vision' },
+  ]
   assert.equal(images, createHash('sha256').update(Buffer.from(JSON.stringify(imagePayload), 'utf8')).digest('hex'))
   assert.equal(text, createHash('sha256').update(Buffer.from(JSON.stringify(textPayload), 'utf8')).digest('hex'))
+  assert.equal(vision, createHash('sha256').update(Buffer.from(JSON.stringify(visionPayload), 'utf8')).digest('hex'))
+  assert.equal(
+    imagesLocal,
+    createHash('sha256').update(Buffer.from(JSON.stringify(imagesLocalPayload), 'utf8')).digest('hex'),
+  )
+  assert.equal(chatLocal, createHash('sha256').update(Buffer.from(JSON.stringify(chatLocalPayload), 'utf8')).digest('hex'))
+  assert.equal(comfyA, createHash('sha256').update(Buffer.from(JSON.stringify(comfyPayload), 'utf8')).digest('hex'))
+  assert.equal(JSON.stringify(imagesLocalPayload).includes('model'), false)
+  assert.equal(JSON.stringify(chatLocalPayload).includes('model'), false)
 })
 
 test('portless critic input is the target artifact hash alone', () => {

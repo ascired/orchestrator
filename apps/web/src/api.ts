@@ -71,7 +71,7 @@ type TierRouteWrite = {
   target: string
   concurrency?: number
   model?: string
-  imageEndpoint?: 'images' | 'chat' | null
+  imageEndpoint?: 'images' | 'chat' | 'comfy' | null
 }
 
 function tierRoutePayload(input: TierRouteWrite): TierRouteWrite {

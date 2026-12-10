@@ -75,12 +75,13 @@ type StylePreview =
   | { sha256: string; mediaType: typeof textMediaType; text: string }
   | { sha256: string; mediaType: typeof pngMediaType; url: string | null; error: string | null }
 type RoutesPhase = 'unread' | 'loading' | 'ready' | 'failed'
+type ImageDraftEndpoint = 'images' | 'chat' | 'comfy'
 type TierDraft = {
   mode: '' | 'local' | 'openrouter'
   target: string
   concurrency: string
   model: string
-  imageEndpoint: 'images' | 'chat'
+  imageEndpoint: ImageDraftEndpoint
 }
 type PortView = { id: string; direction: 'in' | 'out' }
 
@@ -1355,7 +1356,7 @@ export function Canvas({ client }: { client: GraphClient }) {
     target: string
     concurrency?: number
     model?: string
-    imageEndpoint?: 'images' | 'chat'
+    imageEndpoint?: ImageDraftEndpoint
   } | null {
     if (draft.mode === '') return null
     const input: {
@@ -1364,7 +1365,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       target: string
       concurrency?: number
       model?: string
-      imageEndpoint?: 'images' | 'chat'
+      imageEndpoint?: ImageDraftEndpoint
     } = {
       tier,
       mode: draft.mode,
@@ -1376,7 +1377,7 @@ export function Canvas({ client }: { client: GraphClient }) {
       if (!Number.isInteger(concurrency) || concurrency < 1) return null
       input.concurrency = concurrency
     }
-    if (tier === 'image') input.imageEndpoint = draft.imageEndpoint
+    if (tier === 'image') input.imageEndpoint = savedImageEndpoint(draft.mode, draft.imageEndpoint)
     return input
   }
 
@@ -1388,7 +1389,7 @@ export function Canvas({ client }: { client: GraphClient }) {
         target: saved.target,
         concurrency: saved.concurrency === null ? '' : String(saved.concurrency),
         model: saved.model ?? '',
-        imageEndpoint: saved.tier === 'image' && saved.imageEndpoint === 'chat' ? 'chat' : 'images',
+        imageEndpoint: draftImageEndpoint(saved),
       },
     }))
   }
@@ -3324,26 +3325,33 @@ export function Canvas({ client }: { client: GraphClient }) {
                             className="field-control tier-stop"
                             data-tier={tier}
                             aria-label={`${tier} target`}
-                            placeholder={tierTargetPlaceholder(draft.mode)}
+                            placeholder={tierTargetPlaceholder(draft.mode, tier, draft.imageEndpoint)}
                             value={draft.target}
                             onChange={(event) => {
                               changeTierDraft(tier, { target: event.target.value })
                             }}
                           />
-                          {tier === 'image' && draft.mode === 'openrouter' ? (
+                          {tier === 'image' && (draft.mode === 'local' || draft.mode === 'openrouter') ? (
                             <select
                               className="field-control tier-stop"
                               aria-label="image endpoint"
-                              value={draft.imageEndpoint}
+                              value={shownImageEndpoint(draft.mode, draft.imageEndpoint)}
                               onChange={(event) => {
-                                const value = event.target.value
-                                if (value === 'images' || value === 'chat') {
-                                  changeTierDraft(tier, { imageEndpoint: value })
-                                }
+                                const next = applyImageEndpoint(draft.mode, draft.imageEndpoint, event.target.value)
+                                if (next) changeTierDraft(tier, { imageEndpoint: next })
                               }}
                             >
-                              <option value="images">images</option>
-                              <option value="chat">chat</option>
+                              {draft.mode === 'local' ? (
+                                <>
+                                  <option value="chat">chat</option>
+                                  <option value="comfy">comfy</option>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="images">images</option>
+                                  <option value="chat">chat</option>
+                                </>
+                              )}
                             </select>
                           ) : null}
                           {draft.mode === 'local' ? (
@@ -4555,7 +4563,7 @@ function draftsFromRoutes(routes: readonly TierRoute[]): Record<TierName, TierDr
       target: route.target,
       concurrency: route.concurrency === null ? '' : String(route.concurrency),
       model: route.model ?? '',
-      imageEndpoint: route.tier === 'image' && route.imageEndpoint === 'chat' ? 'chat' : 'images',
+      imageEndpoint: draftImageEndpoint(route),
     }
   }
   return drafts
@@ -4612,7 +4620,39 @@ function noticeFrom(error: unknown): Notice {
   return { code: 'invalid-graph', message: 'The graph could not be saved.' }
 }
 
-function tierTargetPlaceholder(mode: string): string {
+function draftImageEndpoint(route: { tier: string; imageEndpoint: string | null }): ImageDraftEndpoint {
+  if (route.tier === 'image' && (route.imageEndpoint === 'chat' || route.imageEndpoint === 'comfy')) {
+    return route.imageEndpoint
+  }
+  return 'images'
+}
+
+function shownImageEndpoint(mode: TierDraft['mode'], endpoint: ImageDraftEndpoint): ImageDraftEndpoint {
+  if (mode === 'local') return endpoint === 'comfy' ? 'comfy' : 'chat'
+  return endpoint === 'chat' ? 'chat' : 'images'
+}
+
+function applyImageEndpoint(
+  mode: TierDraft['mode'],
+  current: ImageDraftEndpoint,
+  chosen: string,
+): ImageDraftEndpoint | null {
+  if (mode === 'local') {
+    if (chosen === 'comfy') return 'comfy'
+    if (chosen === 'chat') return current === 'chat' ? 'chat' : 'images'
+    return null
+  }
+  if (chosen === 'images' || chosen === 'chat') return chosen
+  return null
+}
+
+function savedImageEndpoint(mode: TierDraft['mode'], endpoint: ImageDraftEndpoint): ImageDraftEndpoint {
+  if (endpoint === 'comfy') return mode === 'local' ? 'comfy' : 'images'
+  return endpoint === 'chat' ? 'chat' : 'images'
+}
+
+function tierTargetPlaceholder(mode: string, tier = '', endpoint = ''): string {
+  if (mode === 'local' && tier === 'image' && endpoint === 'comfy') return 'http://127.0.0.1:8188'
   if (mode === 'local') return 'http://127.0.0.1:11434/v1'
   if (mode === 'openrouter') return 'Model id, for example openai/gpt-4o'
   return 'Local URL or OpenRouter model id'

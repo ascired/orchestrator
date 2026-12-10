@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import type { GatewayRequest } from '@orchestrator/contracts'
 
 export class GatewayError extends Error {
@@ -26,7 +27,7 @@ export class GatewayError extends Error {
 }
 
 export type TextRoute =
-  | { mode: 'local'; baseUrl: string; model: string }
+  | { mode: 'local'; baseUrl: string; model: string; imageEndpoint?: 'comfy' }
   | { mode: 'openrouter'; model: string; imageEndpoint?: 'images' | 'chat' }
   | null
 
@@ -92,6 +93,16 @@ export function createGateway(options: {
       if (!route) throw new GatewayError('route-unset', 'The text route is unset.')
       if (route.mode === 'openrouter' && (options.credential === null || options.credential === '')) {
         throw new GatewayError('credential-missing', 'OpenRouter credential is missing.')
+      }
+      if (request.tier === 'image' && route.mode === 'local' && route.imageEndpoint === 'comfy') {
+        return callComfy({
+          fetch: options.fetch,
+          readBlob: options.readBlob,
+          writeBlob: options.writeBlob,
+          baseUrl: route.baseUrl,
+          model: route.model,
+          parts: request.parts,
+        })
       }
       const hostedImage =
         request.tier === 'image' && route.mode === 'openrouter' && route.imageEndpoint !== 'chat'
@@ -381,6 +392,262 @@ function partText(part: GatewayRequest['parts'][number], readBlob: (sha256: stri
 function localChatUrl(base: string): string {
   const directory = base.endsWith('/') ? base : `${base}/`
   return new URL('chat/completions', directory).href
+}
+
+function comfyUrl(base: string, path: string): string {
+  const directory = base.endsWith('/') ? base : `${base}/`
+  return new URL(path, directory).href
+}
+
+type ComfyImage = { filename: string; subfolder: string; type: string }
+
+async function callComfy(options: {
+  fetch: typeof fetch
+  readBlob: (sha256: string) => Uint8Array | null
+  writeBlob: (bytes: Uint8Array) => { sha256: string; byteLength: number }
+  baseUrl: string
+  model: string
+  parts: GatewayRequest['parts']
+}): Promise<GatewaySuccess> {
+  const prepared = comfyParts(options.parts, options.readBlob)
+  const imageName = prepared.png ? await uploadComfyImage(options.fetch, options.baseUrl, prepared.png) : null
+  const graph = comfyGraph(options.model, prepared.positive, imageName, randomInt(0, 2 ** 32))
+  const queued = await postJson(options.fetch, comfyUrl(options.baseUrl, 'prompt'), { prompt: graph })
+  const promptId = queuedPromptId(queued)
+  if (!promptId) throw new GatewayError('bad-result', 'The model call failed.')
+  const image = await comfyOutput(options.fetch, options.baseUrl, promptId)
+  const bytes = await downloadComfyView(options.fetch, options.baseUrl, image)
+  if (!isPng(bytes)) throw new GatewayError('bad-result', 'The model call failed.')
+  const stored = options.writeBlob(bytes)
+  return {
+    text: null,
+    sha256: stored.sha256,
+    byteLength: stored.byteLength,
+    mode: 'local',
+    amount: '0',
+    currency: null,
+    tokenIn: null,
+    tokenOut: null,
+  }
+}
+
+function comfyParts(
+  parts: GatewayRequest['parts'],
+  readBlob: (sha256: string) => Uint8Array | null,
+): { positive: string; png: Uint8Array | null } {
+  const texts: string[] = []
+  let png: Uint8Array | null = null
+  for (const part of parts) {
+    const keys = Object.keys(part)
+    if (keys.length !== 1) throw new GatewayError('bad-result', 'The model call failed.')
+    if ('text' in part) {
+      texts.push(part.text)
+      continue
+    }
+    if (!('sha256' in part)) throw new GatewayError('bad-result', 'The model call failed.')
+    const bytes = readBlob(part.sha256)
+    if (!bytes) throw new GatewayError('blob-missing', 'The blob is missing.')
+    if (isPng(bytes)) {
+      if (png === null) png = bytes
+      continue
+    }
+    try {
+      texts.push(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    } catch {
+      throw new GatewayError('blob-missing', 'The blob is missing.')
+    }
+  }
+  return { positive: texts.join('\n\n'), png }
+}
+
+function comfyGraph(ckptName: string, positive: string, imageName: string | null, seed: number): Record<string, unknown> {
+  const graph: Record<string, { class_type: string; inputs: Record<string, unknown> }> = {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: ckptName } },
+    '2': { class_type: 'CLIPTextEncode', inputs: { text: positive, clip: ['1', 1] } },
+    '3': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['1', 1] } },
+  }
+  if (imageName === null) {
+    graph['4'] = { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } }
+    graph['5'] = comfySampler(seed, 1, ['4', 0])
+    graph['6'] = { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } }
+    graph['7'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'orchestrator', images: ['6', 0] } }
+    return graph
+  }
+  graph['4'] = { class_type: 'LoadImage', inputs: { image: imageName } }
+  graph['5'] = { class_type: 'VAEEncode', inputs: { pixels: ['4', 0], vae: ['1', 2] } }
+  graph['6'] = comfySampler(seed, 0.75, ['5', 0])
+  graph['7'] = { class_type: 'VAEDecode', inputs: { samples: ['6', 0], vae: ['1', 2] } }
+  graph['8'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'orchestrator', images: ['7', 0] } }
+  return graph
+}
+
+function comfySampler(seed: number, denoise: number, latent: [string, number]): { class_type: string; inputs: Record<string, unknown> } {
+  return {
+    class_type: 'KSampler',
+    inputs: {
+      seed,
+      steps: 20,
+      cfg: 7,
+      sampler_name: 'euler',
+      scheduler: 'normal',
+      denoise,
+      model: ['1', 0],
+      positive: ['2', 0],
+      negative: ['3', 0],
+      latent_image: latent,
+    },
+  }
+}
+
+async function uploadComfyImage(fetchImpl: typeof fetch, baseUrl: string, bytes: Uint8Array): Promise<string> {
+  const body = new FormData()
+  body.append('image', new Blob([Uint8Array.from(bytes)], { type: 'image/png' }), 'upload.png')
+  body.append('type', 'input')
+  let response: Response
+  try {
+    response = await fetchImpl(comfyUrl(baseUrl, 'upload/image'), { method: 'POST', body })
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  const parsed = await responseBody(response)
+  if (!response.ok) throw httpFailure(response.status, parsed)
+  if (!isRecord(parsed) || typeof parsed.name !== 'string' || parsed.name === '') {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  return parsed.name
+}
+
+const comfyPollDelayMs = 200
+
+async function comfyOutput(fetchImpl: typeof fetch, baseUrl: string, promptId: string): Promise<ComfyImage> {
+  const url = comfyUrl(baseUrl, `history/${encodeURIComponent(promptId)}`)
+  for (;;) {
+    const body = await getJson(fetchImpl, url)
+    const entry = historyRecord(body, promptId)
+    if (entry === null) throw new GatewayError('bad-result', 'The model call failed.')
+    if (entry) {
+      if (comfyFailed(entry)) throw new GatewayError('bad-result', 'The model call failed.')
+      const images = comfyImages(entry)
+      if (images.length > 1) throw new GatewayError('bad-result', 'The model call failed.')
+      const image = images[0]
+      if (images.length === 1 && image) return image
+      if (comfySettled(entry)) throw new GatewayError('bad-result', 'The model call failed.')
+    }
+    await new Promise((resolve) => setTimeout(resolve, comfyPollDelayMs))
+  }
+}
+
+function historyRecord(body: unknown, promptId: string): Record<string, unknown> | null | undefined {
+  if (!isRecord(body)) return null
+  if (!Object.hasOwn(body, promptId)) {
+    if (Object.keys(body).length === 0) return undefined
+    if (isRecord(body.outputs) || isRecord(body.status)) return body
+    return null
+  }
+  const entry = body[promptId]
+  return isRecord(entry) ? entry : null
+}
+
+function comfyFailed(entry: Record<string, unknown>): boolean {
+  const status = entry.status
+  if (!isRecord(status)) return false
+  if (status.status_str === 'error') return true
+  if (!Array.isArray(status.messages)) return false
+  return status.messages.some((message) => Array.isArray(message) && message[0] === 'execution_error')
+}
+
+function comfySettled(entry: Record<string, unknown>): boolean {
+  return isRecord(entry.status) && entry.status.completed === true
+}
+
+function comfyImages(entry: Record<string, unknown>): ComfyImage[] {
+  if (!isRecord(entry.outputs)) return []
+  const images: ComfyImage[] = []
+  for (const node of Object.values(entry.outputs)) {
+    if (!isRecord(node) || !Array.isArray(node.images)) continue
+    for (const image of node.images) {
+      if (!isRecord(image) || typeof image.filename !== 'string' || image.filename === '') continue
+      images.push({
+        filename: image.filename,
+        subfolder: typeof image.subfolder === 'string' ? image.subfolder : '',
+        type: typeof image.type === 'string' && image.type !== '' ? image.type : 'output',
+      })
+    }
+  }
+  return images
+}
+
+async function downloadComfyView(fetchImpl: typeof fetch, baseUrl: string, image: ComfyImage): Promise<Uint8Array> {
+  const url = new URL(comfyUrl(baseUrl, 'view'))
+  url.searchParams.set('filename', image.filename)
+  url.searchParams.set('subfolder', image.subfolder)
+  url.searchParams.set('type', image.type)
+  let response: Response
+  try {
+    response = await fetchImpl(url)
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  if (!response.ok) {
+    const body = await responseBody(response)
+    throw httpFailure(response.status, body)
+  }
+  try {
+    return new Uint8Array(await response.arrayBuffer())
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+}
+
+function queuedPromptId(body: unknown): string | null {
+  if (!isRecord(body) || typeof body.prompt_id !== 'string' || body.prompt_id === '') return null
+  if (isRecord(body.node_errors) && Object.keys(body.node_errors).length > 0) return null
+  return body.prompt_id
+}
+
+async function postJson(fetchImpl: typeof fetch, url: string, payload: unknown): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  const body = await responseBody(response)
+  if (!response.ok) throw httpFailure(response.status, body)
+  if (typeof body === 'string') throw new GatewayError('bad-result', 'The model call failed.')
+  return body
+}
+
+async function getJson(fetchImpl: typeof fetch, url: string): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetchImpl(url)
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  const body = await responseBody(response)
+  if (!response.ok) throw httpFailure(response.status, body)
+  if (typeof body === 'string') throw new GatewayError('bad-result', 'The model call failed.')
+  return body
+}
+
+async function responseBody(response: Response): Promise<unknown> {
+  let raw = ''
+  try {
+    raw = await response.text()
+  } catch {
+    throw new GatewayError('bad-result', 'The model call failed.')
+  }
+  if (raw === '') return ''
+  try {
+    return JSON.parse(raw) as unknown
+  } catch {
+    return raw
+  }
 }
 
 function sameHashes(left: readonly string[], right: readonly string[]): boolean {

@@ -2431,15 +2431,15 @@ function pressKey(key: string, shiftKey = false) {
   element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey }))
 }
 
-test('the image endpoint control is only on an OpenRouter image row', async () => {
-  const sent: { tier: string; mode: string; imageEndpoint?: string }[] = []
+test('the image endpoint offers chat and comfy locally and images and chat on OpenRouter', async () => {
+  const sent: { tier: string; mode: string; imageEndpoint?: 'images' | 'chat' | 'comfy' | null }[] = []
   const view = await render({
     ...quietClient(),
     async listTierRoutes() {
       return { routes: [], credentialPresent: true }
     },
     async setTierRoute(input) {
-      const recorded: { tier: string; mode: string; imageEndpoint?: 'images' | 'chat' | null } = {
+      const recorded: { tier: string; mode: string; imageEndpoint?: 'images' | 'chat' | 'comfy' | null } = {
         tier: input.tier,
         mode: input.mode,
       }
@@ -2464,7 +2464,18 @@ test('the image endpoint control is only on an OpenRouter image row', async () =
     setControlValue(tierMode('vision'), 'openrouter')
     setControlValue(tierMode('image'), 'local')
   })
-  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  const localEndpoint = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(localEndpoint instanceof HTMLSelectElement)
+  assert.equal(localEndpoint.classList.contains('tier-stop'), true)
+  assert.deepEqual([...localEndpoint.options].map((option) => option.textContent), ['chat', 'comfy'])
+  assert.equal(localEndpoint.value, 'chat')
+  assert.equal(tierTarget('image').placeholder, 'http://127.0.0.1:11434/v1')
+  const localRow = document.querySelector('[data-tier-row="image"]')
+  assert.ok(localRow)
+  const localControls = [...localRow.querySelectorAll('.field-control')]
+  assert.equal(localControls[localControls.indexOf(tierTarget('image')) + 1], localEndpoint)
+  assert.equal(document.querySelector('[data-tier-row="text"] [aria-label="image endpoint"]'), null)
+  assert.equal(document.querySelector('[data-tier-row="vision"] [aria-label="image endpoint"]'), null)
   await act(async () => {
     setControlValue(tierMode('image'), 'openrouter')
   })
@@ -2476,16 +2487,18 @@ test('the image endpoint control is only on an OpenRouter image row', async () =
   const controls = [...row.querySelectorAll('.field-control')]
   assert.equal(controls[controls.indexOf(tierTarget('image')) + 1], endpoint)
   assert.deepEqual([...endpoint.options].map((option) => option.textContent), ['images', 'chat'])
+  assert.equal([...endpoint.options].some((option) => option.value === 'comfy'), false)
   assert.equal(endpoint.value, 'images')
-  assert.equal(document.querySelector('[data-tier-row="text"] [aria-label="image endpoint"]'), null)
-  assert.equal(document.querySelector('[data-tier-row="vision"] [aria-label="image endpoint"]'), null)
   await act(async () => {
     setControlValue(endpoint, 'chat')
   })
   await act(async () => {
     setControlValue(tierMode('image'), 'local')
   })
-  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  const localChat = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(localChat instanceof HTMLSelectElement)
+  assert.equal(localChat.value, 'chat')
+  assert.deepEqual([...localChat.options].map((option) => option.textContent), ['chat', 'comfy'])
   await act(async () => {
     setControlValue(tierMode('image'), 'openrouter')
   })
@@ -2511,7 +2524,9 @@ test('the image endpoint control is only on an OpenRouter image row', async () =
   })
   assert.equal(sent.at(-1)?.mode, 'local')
   assert.equal(sent.at(-1)?.imageEndpoint, 'chat')
-  assert.equal(document.querySelector('[aria-label="image endpoint"]'), null)
+  const kept = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(kept instanceof HTMLSelectElement)
+  assert.equal(kept.value, 'chat')
   await act(async () => {
     setInputValue(tierTarget('text'), 'author/text')
     tierTarget('text').focus()
@@ -2519,6 +2534,52 @@ test('the image endpoint control is only on an OpenRouter image row', async () =
   })
   assert.equal(sent.at(-1)?.tier, 'text')
   assert.equal(Object.hasOwn(sent.at(-1) ?? {}, 'imageEndpoint'), false)
+  await view.cleanup()
+})
+
+test('a listed local images row shows chat and saves images', async () => {
+  const sent: { imageEndpoint?: string }[] = []
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return {
+        routes: [
+          {
+            tier: 'image',
+            mode: 'local',
+            target: 'http://127.0.0.1:11434/v1',
+            concurrency: 1,
+            model: 'flux',
+            imageEndpoint: 'images',
+          },
+        ],
+        credentialPresent: true,
+      }
+    },
+    async setTierRoute(input) {
+      sent.push({ ...(input.imageEndpoint !== undefined ? { imageEndpoint: input.imageEndpoint } : {}) })
+      return {
+        tier: 'image',
+        mode: 'local',
+        target: input.target,
+        concurrency: input.concurrency ?? 1,
+        model: input.model ?? 'flux',
+        imageEndpoint: input.imageEndpoint === 'chat' ? 'chat' : input.imageEndpoint === 'comfy' ? 'comfy' : 'images',
+      }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const endpoint = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(endpoint instanceof HTMLSelectElement)
+  assert.equal(endpoint.value, 'chat')
+  assert.deepEqual([...endpoint.options].map((option) => option.value), ['chat', 'comfy'])
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.imageEndpoint, 'images')
   await view.cleanup()
 })
 
@@ -2547,6 +2608,125 @@ test('a listed OpenRouter image chat choice opens on the endpoint select', async
   const endpoint = document.querySelector('[aria-label="image endpoint"]')
   assert.ok(endpoint instanceof HTMLSelectElement)
   assert.equal(endpoint.value, 'chat')
+  await view.cleanup()
+})
+
+test('a local comfy choice uses the ComfyUI placeholder and an OpenRouter save stores images', async () => {
+  const sent: { mode: string; target: string; model?: string; imageEndpoint?: 'images' | 'chat' | 'comfy' | null }[] = []
+  const view = await render({
+    ...quietClient(),
+    async listTierRoutes() {
+      return {
+        routes: [
+          {
+            tier: 'image',
+            mode: 'local',
+            target: 'http://10.0.0.8:8188',
+            concurrency: 1,
+            model: 'sd15/v1-5-pruned-emaonly.safetensors',
+            imageEndpoint: 'comfy',
+          },
+        ],
+        credentialPresent: true,
+      }
+    },
+    async setTierRoute(input) {
+      sent.push({
+        mode: input.mode,
+        target: input.target,
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.imageEndpoint !== undefined ? { imageEndpoint: input.imageEndpoint } : {}),
+      })
+      if (input.imageEndpoint === 'comfy' && (input.model === undefined || input.model.trim() === '')) {
+        throw new GraphRequestError('invalid-route', 'That route cannot be stored.')
+      }
+      const imageEndpoint =
+        input.tier !== 'image'
+          ? null
+          : input.mode !== 'local'
+            ? input.imageEndpoint === 'chat'
+              ? 'chat'
+              : 'images'
+            : input.imageEndpoint === 'comfy'
+              ? 'comfy'
+              : input.imageEndpoint === 'chat'
+                ? 'chat'
+                : 'images'
+      return {
+        tier: input.tier as 'text' | 'image' | 'vision',
+        mode: input.mode as 'local' | 'openrouter',
+        target: input.target,
+        concurrency: input.mode === 'local' ? (input.concurrency ?? 1) : null,
+        model: input.mode === 'local' ? (input.model ?? 'local') : null,
+        imageEndpoint,
+      }
+    },
+  })
+  await act(async () => {
+    button('Tier routes').click()
+  })
+  const opened = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(opened instanceof HTMLSelectElement)
+  assert.equal(opened.value, 'comfy')
+  assert.deepEqual([...opened.options].map((option) => option.textContent), ['chat', 'comfy'])
+  assert.equal(tierTarget('image').value, 'http://10.0.0.8:8188')
+  assert.equal(tierTarget('image').placeholder, 'http://127.0.0.1:8188')
+  const model = document.querySelector('[aria-label="image model"]')
+  assert.ok(model instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(model, '')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.imageEndpoint, 'comfy')
+  assert.equal(Object.hasOwn(sent.at(-1) ?? {}, 'model'), false)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /invalid-route/)
+  assert.match(document.querySelector('.tier-routes-panel')?.textContent ?? '', /That route cannot be stored\./)
+  const modelAgain = document.querySelector('[aria-label="image model"]')
+  assert.ok(modelAgain instanceof HTMLInputElement)
+  await act(async () => {
+    setInputValue(modelAgain, 'sd15/v1-5-pruned-emaonly.safetensors')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.imageEndpoint, 'comfy')
+  assert.equal(sent.at(-1)?.model, 'sd15/v1-5-pruned-emaonly.safetensors')
+  assert.equal(sent.at(-1)?.target, 'http://10.0.0.8:8188')
+  const afterComfy = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(afterComfy instanceof HTMLSelectElement)
+  await act(async () => {
+    setControlValue(afterComfy, 'chat')
+  })
+  await act(async () => {
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.mode, 'local')
+  assert.equal(sent.at(-1)?.imageEndpoint, 'images')
+  const afterChat = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(afterChat instanceof HTMLSelectElement)
+  await act(async () => {
+    setControlValue(afterChat, 'comfy')
+  })
+  await act(async () => {
+    setControlValue(tierMode('image'), 'openrouter')
+  })
+  const hosted = document.querySelector('[aria-label="image endpoint"]')
+  assert.ok(hosted instanceof HTMLSelectElement)
+  assert.deepEqual([...hosted.options].map((option) => option.textContent), ['images', 'chat'])
+  assert.equal([...hosted.options].some((option) => option.value === 'comfy'), false)
+  await act(async () => {
+    setInputValue(tierTarget('image'), 'author/model')
+    tierTarget('image').focus()
+    pressKey('Enter')
+  })
+  assert.equal(sent.at(-1)?.mode, 'openrouter')
+  assert.equal(sent.at(-1)?.imageEndpoint, 'images')
+  assert.equal(tierTarget('image').value, 'author/model')
   await view.cleanup()
 })
 
@@ -2932,13 +3112,15 @@ test('Save and close store the tiers that are set and show them on the next open
     },
     async setTierRoute(input) {
       sent.push(input.tier)
+      const imageEndpoint: 'images' | 'chat' | null =
+        input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null
       const route = {
         tier: input.tier as 'text' | 'image' | 'vision',
         mode: input.mode as 'local' | 'openrouter',
         target: input.target,
         concurrency: input.mode === 'local' ? (input.concurrency ?? 1) : null,
         model: input.mode === 'local' ? (input.model ?? 'local') : null,
-        imageEndpoint: input.tier === 'image' ? (input.imageEndpoint === 'chat' ? 'chat' : 'images') : null,
+        imageEndpoint,
       }
       stored.set(input.tier, route)
       return route

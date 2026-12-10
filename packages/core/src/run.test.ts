@@ -845,3 +845,459 @@ test('an OpenRouter image chat choice uses chat completions and the image messag
   assert.equal(result.text, null)
   assert.equal(result.byteLength, validPng.length)
 })
+
+type ComfyNode = { class_type: string; inputs: Record<string, unknown> }
+
+function comfyPrompt(body: string): Record<string, ComfyNode> {
+  return (JSON.parse(body) as { prompt: Record<string, ComfyNode> }).prompt
+}
+
+function comfyOf(graph: Record<string, ComfyNode>, classType: string): ComfyNode[] {
+  return Object.values(graph).filter((node) => node.class_type === classType)
+}
+
+test('a local comfy image route posts the checkpoint graph and stores one png', async () => {
+  const checkpoint = 'sd15/v1-5-pruned-emaonly.safetensors'
+  const calls: { url: string; init: RequestInit | undefined }[] = []
+  const writes: Uint8Array[] = []
+  let historyHits = 0
+  const client = createGateway({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') {
+        return new Response(JSON.stringify({ prompt_id: 'prompt-1', node_errors: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (path === '/history/prompt-1') {
+        historyHits += 1
+        if (historyHits === 1) return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(
+          JSON.stringify({
+            'prompt-1': {
+              outputs: {
+                '7': { images: [{ filename: 'orchestrator_00001_.png', subfolder: '', type: 'output' }] },
+              },
+              status: { status_str: 'success', completed: true },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (path === '/view') return new Response(validPng, { status: 200 })
+      throw new Error(`unexpected ${String(url)}`)
+    },
+    readBlob(hash) {
+      if (hash === bibleSha) return Buffer.from('The bible', 'utf8')
+      return null
+    },
+    writeBlob(bytes) {
+      writes.push(bytes)
+      return { sha256: sha('comfy-png'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: null,
+    imageRoute: {
+      mode: 'local',
+      baseUrl: 'http://127.0.0.1:8188',
+      model: checkpoint,
+      imageEndpoint: 'comfy',
+    },
+    credential: null,
+  })
+  const result = await client.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    parts: [{ text: 'Draw a sword' }, { text: 'on a table' }, { sha256: bibleSha }],
+  })
+  assert.deepEqual(
+    calls.map((call) => new URL(call.url).pathname),
+    ['/prompt', '/history/prompt-1', '/history/prompt-1', '/view'],
+  )
+  assert.equal(calls.some((call) => call.url.includes('chat/completions')), false)
+  const graph = comfyPrompt(String(calls[0]?.init?.body))
+  const checkpointNodes = comfyOf(graph, 'CheckpointLoaderSimple')
+  assert.equal(checkpointNodes.length, 1)
+  assert.equal(checkpointNodes[0]?.inputs.ckpt_name, checkpoint)
+  const encoded = comfyOf(graph, 'CLIPTextEncode')
+  assert.equal(encoded.length, 2)
+  assert.equal(encoded.some((node) => node.inputs.text === 'Draw a sword\n\non a table\n\nThe bible'), true)
+  assert.equal(encoded.some((node) => node.inputs.text === ''), true)
+  const latent = comfyOf(graph, 'EmptyLatentImage')
+  assert.equal(latent.length, 1)
+  assert.equal(latent[0]?.inputs.width, 1024)
+  assert.equal(latent[0]?.inputs.height, 1024)
+  assert.equal(comfyOf(graph, 'LoadImage').length, 0)
+  assert.equal(comfyOf(graph, 'VAEEncode').length, 0)
+  const sampler = comfyOf(graph, 'KSampler')
+  assert.equal(sampler.length, 1)
+  assert.equal(sampler[0]?.inputs.steps, 20)
+  assert.equal(sampler[0]?.inputs.cfg, 7)
+  assert.equal(sampler[0]?.inputs.sampler_name, 'euler')
+  assert.equal(sampler[0]?.inputs.scheduler, 'normal')
+  assert.equal(sampler[0]?.inputs.denoise, 1)
+  assert.equal(Number.isInteger(sampler[0]?.inputs.seed), true)
+  assert.equal(comfyOf(graph, 'VAEDecode').length, 1)
+  assert.equal(comfyOf(graph, 'SaveImage').length, 1)
+  const view = new URL(calls[3]?.url ?? '')
+  assert.equal(view.searchParams.get('filename'), 'orchestrator_00001_.png')
+  assert.equal(view.searchParams.get('subfolder'), '')
+  assert.equal(view.searchParams.get('type'), 'output')
+  assert.equal(writes.length, 1)
+  assert.equal(result.mode, 'local')
+  assert.equal(result.amount, '0')
+  assert.equal(result.currency, null)
+  assert.equal(result.tokenIn, null)
+  assert.equal(result.tokenOut, null)
+  assert.equal(result.text, null)
+  assert.equal(result.byteLength, validPng.length)
+})
+
+test('a comfy image part uploads the first png at denoise 0.75', async () => {
+  const first = Buffer.from(validPng)
+  const second = Buffer.from(validPng)
+  second[second.length - 1] = 0x83
+  const firstHash = sha('png-first')
+  const secondHash = sha('png-second')
+  const calls: { url: string; init: RequestInit | undefined }[] = []
+  const client = createGateway({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const path = new URL(String(url)).pathname
+      if (path === '/upload/image') {
+        return new Response(JSON.stringify({ name: 'input/first.png', subfolder: '', type: 'input' }), { status: 200 })
+      }
+      if (path === '/prompt') {
+        return new Response(JSON.stringify({ prompt_id: 'prompt-2' }), { status: 200 })
+      }
+      if (path === '/history/prompt-2') {
+        return new Response(
+          JSON.stringify({
+            'prompt-2': {
+              outputs: { '8': { images: [{ filename: 'out.png', subfolder: 'gen', type: 'output' }] } },
+              status: { completed: true, status_str: 'success' },
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      if (path === '/view') return new Response(validPng, { status: 200 })
+      throw new Error(`unexpected ${String(url)}`)
+    },
+    readBlob(hash) {
+      if (hash === firstHash) return first
+      if (hash === secondHash) return second
+      return null
+    },
+    writeBlob(bytes) {
+      return { sha256: sha('stored'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' },
+    imageRoute: {
+      mode: 'local',
+      baseUrl: 'http://127.0.0.1:8188/',
+      model: 'flux/flux1-dev.safetensors',
+      imageEndpoint: 'comfy',
+    },
+    credential: null,
+  })
+  const result = await client.call({
+    tier: 'image',
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    parts: [{ text: 'Repaint' }, { sha256: firstHash }, { sha256: secondHash }],
+  })
+  assert.deepEqual(
+    calls.map((call) => new URL(call.url).pathname),
+    ['/upload/image', '/prompt', '/history/prompt-2', '/view'],
+  )
+  const upload = calls[0]?.init?.body
+  assert.ok(upload instanceof FormData)
+  const file = upload.get('image')
+  assert.ok(file instanceof Blob)
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), first)
+  const graph = comfyPrompt(String(calls[1]?.init?.body))
+  assert.equal(comfyOf(graph, 'CheckpointLoaderSimple')[0]?.inputs.ckpt_name, 'flux/flux1-dev.safetensors')
+  assert.equal(comfyOf(graph, 'EmptyLatentImage').length, 0)
+  assert.equal(comfyOf(graph, 'LoadImage')[0]?.inputs.image, 'input/first.png')
+  assert.equal(comfyOf(graph, 'VAEEncode').length, 1)
+  assert.equal(comfyOf(graph, 'KSampler')[0]?.inputs.denoise, 0.75)
+  assert.equal(comfyOf(graph, 'CLIPTextEncode').some((node) => node.inputs.text === 'Repaint'), true)
+  const view = new URL(calls[3]?.url ?? '')
+  assert.equal(view.searchParams.get('filename'), 'out.png')
+  assert.equal(view.searchParams.get('subfolder'), 'gen')
+  assert.equal(view.searchParams.get('type'), 'output')
+  assert.equal(result.amount, '0')
+  assert.equal(result.byteLength, validPng.length)
+})
+
+test('a comfy failure does not fall back to chat completions', async () => {
+  const calls: string[] = []
+  for (const status of [400, 401, 403, 404]) {
+    const rejected = createGateway({
+      fetch: async (url) => {
+        calls.push(String(url))
+        return new Response(JSON.stringify({ error: { message: 'missing' } }), { status })
+      },
+      readBlob() {
+        return null
+      },
+      writeBlob(bytes) {
+        return { sha256: sha('nope'), byteLength: bytes.byteLength }
+      },
+      bibleSha256: bibleSha,
+      exemplarSha256s: [],
+      pngExemplarSha256s: [],
+      route: null,
+      imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+      credential: null,
+    })
+    await assert.rejects(
+      () =>
+        rejected.call({
+          tier: 'image',
+          bibleSha256: bibleSha,
+          exemplarSha256s: [],
+          parts: [{ text: 'Draw' }],
+        }),
+      (error: unknown) => error instanceof GatewayError && error.code === 'provider-rejected',
+    )
+  }
+  assert.deepEqual(calls.map((url) => new URL(url).pathname), ['/prompt', '/prompt', '/prompt', '/prompt'])
+
+  const broken = createGateway({
+    fetch: async (url) => {
+      calls.push(String(url))
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') return new Response(JSON.stringify({ prompt_id: 'bad' }), { status: 200 })
+      if (path === '/history/bad') {
+        return new Response(
+          JSON.stringify({
+            bad: {
+              outputs: {
+                '7': {
+                  images: [
+                    { filename: 'a.png', subfolder: '', type: 'output' },
+                    { filename: 'b.png', subfolder: '', type: 'output' },
+                  ],
+                },
+              },
+              status: { status_str: 'success', completed: true },
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(validPng, { status: 200 })
+    },
+    readBlob() {
+      return null
+    },
+    writeBlob(bytes) {
+      return { sha256: sha('nope'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' },
+    visionRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  const before = calls.length
+  await assert.rejects(
+    () =>
+      broken.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [],
+        parts: [{ text: 'Draw' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+  assert.equal(calls.slice(before).some((url) => url.includes('chat/completions') || new URL(url).pathname === '/view'), false)
+
+  let stored = 0
+  const notPng = createGateway({
+    fetch: async (url) => {
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') return new Response(JSON.stringify({ prompt_id: 'plain' }), { status: 200 })
+      if (path === '/history/plain') {
+        return new Response(
+          JSON.stringify({
+            plain: {
+              outputs: { '7': { images: [{ filename: 'x.bin', subfolder: '', type: 'output' }] } },
+              status: { status_str: 'success', completed: true },
+            },
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(Buffer.from('not-a-png'), { status: 200 })
+    },
+    readBlob() {
+      return null
+    },
+    writeBlob(bytes) {
+      stored += 1
+      return { sha256: sha('plain'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: null,
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  await assert.rejects(
+    () =>
+      notPng.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [],
+        parts: [{ text: 'Draw' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+  assert.equal(stored, 0)
+
+  let emptyStored = 0
+  const noImage = createGateway({
+    fetch: async (url) => {
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') return new Response(JSON.stringify({ prompt_id: 'none' }), { status: 200 })
+      return new Response(
+        JSON.stringify({ none: { outputs: {}, status: { status_str: 'success', completed: true } } }),
+        { status: 200 },
+      )
+    },
+    readBlob() {
+      return null
+    },
+    writeBlob(bytes) {
+      emptyStored += 1
+      return { sha256: sha('none'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: null,
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  await assert.rejects(
+    () =>
+      noImage.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [],
+        parts: [{ text: 'Draw' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+  assert.equal(emptyStored, 0)
+
+  const failedImageCalls: string[] = []
+  let failedStored = 0
+  const failedImage = createGateway({
+    fetch: async (url) => {
+      failedImageCalls.push(String(url))
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') return new Response(JSON.stringify({ prompt_id: 'err' }), { status: 200 })
+      return new Response(
+        JSON.stringify({
+          err: {
+            outputs: { '7': { images: [{ filename: 'err.png', subfolder: '', type: 'output' }] } },
+            status: { status_str: 'error', completed: true, messages: [['execution_error', { exception_message: 'missing checkpoint' }]] },
+          },
+        }),
+        { status: 200 },
+      )
+    },
+    readBlob() {
+      return null
+    },
+    writeBlob(bytes) {
+      failedStored += 1
+      return { sha256: sha('err'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: null,
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  await assert.rejects(
+    () =>
+      failedImage.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [],
+        parts: [{ text: 'Draw' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+  assert.equal(failedStored, 0)
+  assert.equal(failedImageCalls.some((url) => new URL(url).pathname === '/view'), false)
+
+  const unknownHistory = createGateway({
+    fetch: async (url) => {
+      const path = new URL(String(url)).pathname
+      if (path === '/prompt') return new Response(JSON.stringify({ prompt_id: 'odd' }), { status: 200 })
+      return new Response(JSON.stringify({ error: 'not a history entry' }), { status: 200 })
+    },
+    readBlob() {
+      return null
+    },
+    writeBlob(bytes) {
+      return { sha256: sha('odd'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [],
+    pngExemplarSha256s: [],
+    route: null,
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  await assert.rejects(
+    () =>
+      unknownHistory.call({
+        tier: 'image',
+        bibleSha256: bibleSha,
+        exemplarSha256s: [],
+        parts: [{ text: 'Draw' }],
+      }),
+    (error: unknown) => error instanceof GatewayError && error.code === 'bad-result',
+  )
+
+  const textCalls: string[] = []
+  const textClient = createGateway({
+    fetch: async (url) => {
+      textCalls.push(String(url))
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Dear board' } }] }), { status: 200 })
+    },
+    readBlob(hash) {
+      if (hash === bibleSha) return Buffer.from('The bible', 'utf8')
+      return null
+    },
+    writeBlob(bytes) {
+      return { sha256: sha('text'), byteLength: bytes.byteLength }
+    },
+    bibleSha256: bibleSha,
+    exemplarSha256s: [exemplarSha, earlierSha],
+    route: { mode: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' },
+    imageRoute: { mode: 'local', baseUrl: 'http://127.0.0.1:8188', model: 'ckpt.safetensors', imageEndpoint: 'comfy' },
+    credential: null,
+  })
+  await textClient.call(request())
+  assert.equal(textCalls[0], 'http://127.0.0.1:11434/v1/chat/completions')
+})
