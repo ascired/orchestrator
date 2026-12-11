@@ -1967,15 +1967,17 @@ export function Canvas({ client }: { client: GraphClient }) {
   async function uploadNodeImage(nodeId: string, file: File) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
-      if (!hasPngSignature(bytes)) {
-        setNotice({ code: errorCodes.invalidBlob, message: 'The image file is not a PNG.' })
+      if (!hasPngSignature(bytes) && !hasJpegSignature(bytes)) {
+        setNotice({ code: errorCodes.invalidBlob, message: 'The image file is not a PNG or JPEG.' })
         return
       }
       const stored = await client.storeImage(bytes)
       const node = documentRef.current.nodes.find((item) => item.id === nodeId)
       if (!node) return
       commitConfig(nodeId, { ...node.config, sha256: stored.sha256 })
-      setNodeImagePreview({ sha256: stored.sha256, url: pngDataUrl(bytes) })
+      if (hasPngSignature(bytes)) {
+        setNodeImagePreview({ sha256: stored.sha256, url: pngDataUrl(bytes) })
+      }
       setNotice(null)
     } catch (error) {
       setNotice(noticeFrom(error))
@@ -3653,11 +3655,11 @@ export function Canvas({ client }: { client: GraphClient }) {
                     return (
                       <div className="field-label" key={field.key}>
                         {field.title}
-                        <p className="field-hint">PNG file. Connect the output to pixel or portrait.</p>
+                        <p className="field-hint">PNG or JPEG file. JPEG is saved as PNG. Connect the output to pixel or portrait.</p>
                         <input
                           className="node-image-file"
                           type="file"
-                          accept="image/png,.png"
+                          accept="image/png,image/jpeg,.png,.jpg,.jpeg"
                           aria-label="Image file"
                           onChange={(event) => {
                             const file = event.target.files?.[0]
@@ -5023,9 +5025,19 @@ async function digestHex(bytes: Uint8Array): Promise<string> {
 const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const
 
 function hasPngSignature(bytes: Uint8Array): boolean {
-  if (bytes.length < pngSignature.length) return false
-  for (let index = 0; index < pngSignature.length; index += 1) {
-    if (bytes[index] !== pngSignature[index]) return false
+  return hasSignature(bytes, pngSignature)
+}
+
+const jpegSignature = [0xff, 0xd8, 0xff] as const
+
+function hasJpegSignature(bytes: Uint8Array): boolean {
+  return hasSignature(bytes, jpegSignature)
+}
+
+function hasSignature(bytes: Uint8Array, signature: readonly number[]): boolean {
+  if (bytes.length < signature.length) return false
+  for (let index = 0; index < signature.length; index += 1) {
+    if (bytes[index] !== signature[index]) return false
   }
   return true
 }

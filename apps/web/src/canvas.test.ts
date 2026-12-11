@@ -6991,7 +6991,7 @@ test('a game.pixel inspector renders geometry fields and a new node saves empty 
   await view.cleanup()
 })
 
-test('a game.image inspector stores a PNG and clears it', async () => {
+test('a game.image inspector stores a PNG or JPEG and clears it', async () => {
   const imageType: NodeTypeEntry = {
     typeId: 'game.image',
     configSchema: {
@@ -7045,9 +7045,12 @@ test('a game.image inspector stores a PNG and clears it', async () => {
   await place('game.image')
   const file = document.querySelector('.inspector .node-image-file')
   assert.ok(file instanceof HTMLInputElement)
-  assert.equal(file.accept, 'image/png,.png')
+  assert.equal(file.accept, 'image/png,image/jpeg,.png,.jpg,.jpeg')
   assert.equal(document.querySelector('.inspector textarea'), null)
-  assert.equal(document.querySelector('.inspector .field-hint')?.textContent, 'PNG file. Connect the output to pixel or portrait.')
+  assert.equal(
+    document.querySelector('.inspector .field-hint')?.textContent,
+    'PNG or JPEG file. JPEG is saved as PNG. Connect the output to pixel or portrait.',
+  )
   await act(async () => {
     button('Save').click()
   })
@@ -7056,12 +7059,18 @@ test('a game.image inspector stores a PNG and clears it', async () => {
     setFiles(file, new Uint8Array([1, 2, 3]))
   })
   assert.equal(uploads.length, 0)
-  assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /The image file is not a PNG\./)
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /The image file is not a PNG or JPEG\./)
   await act(async () => {
     setFiles(file, png)
   })
   assert.equal(uploads.length, 1)
   assert.deepEqual([...uploads[0]], [...png])
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1])
+  await act(async () => {
+    setFiles(file, jpeg)
+  })
+  assert.equal(uploads.length, 2)
+  assert.deepEqual([...uploads[1]], [...jpeg])
   const preview = document.querySelector('.node-image-preview')
   assert.ok(preview instanceof HTMLImageElement)
   assert.match(preview.src, /^data:image\/png;base64,/)

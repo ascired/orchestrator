@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from PIL import Image
+from PIL import Image, ImageOps
 
 GEOMETRY_SETTINGS_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -80,6 +80,7 @@ GEOMETRY_SETTINGS_SCHEMA: dict[str, Any] = {
 PALETTE_LIMIT = 12
 PALETTE_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+JPEG_SIGNATURE = b"\xff\xd8\xff"
 # Euclidean RGB distance, computed in int32. A #090e14 outline on #1c2026 is about 31.8,
 # so 28 stops at the contour. int16 wraps a dark pixel on white (255²) into range and
 # the flood then eats the sprite.
@@ -483,6 +484,34 @@ def _run(sources: list[bytes], ops: list[dict[str, Any]]) -> bytes:
     if len(images) != 1:
         raise ValueError("bad dimensions")
     return _png_bytes(images[0])
+
+
+def _to_png(source: bytes) -> bytes:
+    if source.startswith(PNG_SIGNATURE):
+        return source
+    if not source.startswith(JPEG_SIGNATURE):
+        raise ValueError("source is not a png or jpeg")
+    try:
+        image = Image.open(io.BytesIO(source))
+        image.load()
+        transposed = ImageOps.exif_transpose(image)
+        if transposed is None:
+            raise ValueError("source is not a jpeg")
+        if transposed.mode != "RGB":
+            transposed = transposed.convert("RGB")
+    except Exception as error:
+        raise ValueError("source is not a jpeg") from error
+    return _png_bytes(transposed)
+
+
+@app.post("/png")
+async def png(source: UploadFile = File(...)) -> Response:
+    raw = await source.read()
+    try:
+        body = _to_png(raw)
+    except (ValueError, MemoryError) as error:
+        raise HTTPException(status_code=400, detail="invalid image") from error
+    return Response(content=body, media_type="image/png")
 
 
 @app.post("/run")

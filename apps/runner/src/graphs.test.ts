@@ -1245,7 +1245,7 @@ function blobNames(dataDir: string): string[] {
   return readdirSync(dir).sort()
 }
 
-function openBlobApp() {
+function openBlobApp(options?: { fetchImpl?: typeof fetch; workerBaseUrl?: string }) {
   const dataDir = mkdtempSync(join(tmpdir(), 'orchestrator-blobs-'))
   const db = new Database(':memory:')
   const app = createApp({
@@ -1253,6 +1253,8 @@ function openBlobApp() {
     origin,
     registry: loadPacks(),
     blobs: createBlobStore(db, dataDir),
+    fetchImpl: options?.fetchImpl,
+    workerBaseUrl: options?.workerBaseUrl,
   })
   return { dataDir, db, app }
 }
@@ -1297,10 +1299,106 @@ test('a stored image is a PNG blob and not an exemplar', async () => {
     })
     assert.equal(refused.status, 400)
     assert.deepEqual(await refused.json(), {
-      error: { code: 'invalid-blob', message: 'The image file is not a PNG.' },
+      error: { code: 'invalid-blob', message: 'The image file is not a PNG or JPEG.' },
     })
   } finally {
     rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a stored JPEG is converted to PNG and is not an exemplar', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+  const png = pngBytes('from-jpeg')
+  const calls: Buffer[] = []
+  const workerBaseUrl = 'http://127.0.0.1:9090'
+  const fixture = openBlobApp({
+    workerBaseUrl,
+    fetchImpl: async (input, init) => {
+      assert.equal(String(input), `${workerBaseUrl}/png`)
+      assert.equal(init?.method, 'POST')
+      const body = init?.body
+      assert.ok(body instanceof FormData)
+      const source = body.get('source')
+      assert.ok(source instanceof Blob)
+      const posted = Buffer.from(await source.arrayBuffer())
+      calls.push(posted)
+      return new Response(png, { status: 200, headers: { 'content-type': pngMediaType } })
+    },
+  })
+  try {
+    const response = await fixture.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: jpeg,
+    })
+    assert.equal(response.status, 200)
+    const stored = (await response.json()) as { sha256: string; mediaType: string; byteLength: number }
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], jpeg)
+    assert.equal(stored.sha256, sha256(png))
+    assert.notEqual(stored.sha256, sha256(jpeg))
+    assert.equal(stored.mediaType, pngMediaType)
+    assert.equal(stored.byteLength, png.length)
+    const read = await fixture.app.request(`/blobs/${stored.sha256}`)
+    assert.equal(read.status, 200)
+    assert.deepEqual(Buffer.from(await read.arrayBuffer()), png)
+    const listed = (await (await fixture.app.request('/exemplars')).json()) as { exemplars: unknown[] }
+    assert.deepEqual(listed.exemplars, [])
+
+    const plain = pngBytes('plain')
+    const kept = await fixture.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: plain,
+    })
+    assert.equal(kept.status, 200)
+    assert.equal(calls.length, 1)
+    const keptBody = (await kept.json()) as { sha256: string }
+    assert.equal(keptBody.sha256, sha256(plain))
+  } finally {
+    rmSync(fixture.dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a JPEG is refused when it cannot be converted to PNG', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x00])
+  let called = false
+  const missingWorker = openBlobApp({
+    workerBaseUrl: '',
+    fetchImpl: async () => {
+      called = true
+      throw new Error('fetch should not run')
+    },
+  })
+  try {
+    const response = await missingWorker.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: jpeg,
+    })
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), {
+      error: { code: 'invalid-blob', message: 'The image file could not be converted to PNG.' },
+    })
+    assert.equal(called, false)
+    assert.deepEqual(blobNames(missingWorker.dataDir), [])
+  } finally {
+    rmSync(missingWorker.dataDir, { recursive: true, force: true })
+  }
+
+  const failed = openBlobApp({
+    workerBaseUrl: 'http://127.0.0.1:9090',
+    fetchImpl: async () => new Response('no', { status: 400, headers: { 'content-type': 'text/plain' } }),
+  })
+  try {
+    const response = await failed.app.request(graphCommands.storeImage.path, {
+      method: graphCommands.storeImage.method,
+      body: jpeg,
+    })
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), {
+      error: { code: 'invalid-blob', message: 'The image file could not be converted to PNG.' },
+    })
+    assert.deepEqual(blobNames(failed.dataDir), [])
+  } finally {
+    rmSync(failed.dataDir, { recursive: true, force: true })
   }
 })
 

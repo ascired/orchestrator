@@ -350,6 +350,49 @@ def test_remove_background_still_clears_a_dark_field():
     assert removed.getpixel((3, 3)) == (0xF0, 0xD0, 0x30, 255)
 
 
+def _jpeg(image: Image.Image, exif: Image.Exif | None = None) -> bytes:
+    buffer = io.BytesIO()
+    if exif is None:
+        image.save(buffer, format="JPEG", quality=100, subsampling=0)
+    else:
+        image.save(buffer, format="JPEG", quality=100, subsampling=0, exif=exif)
+    return buffer.getvalue()
+
+
+def test_jpeg_is_saved_as_png_and_exif_orientation_is_applied():
+    plain = Image.new("RGB", (4, 4), (200, 10, 10))
+    response = client.post("/png", files={"source": ("shot.jpg", _jpeg(plain), "image/jpeg")})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("image/png")
+    opened = _open(response.content)
+    assert opened.size == (4, 4)
+    assert opened.mode == "RGB"
+    assert opened.getpixel((1, 1)) == (200, 10, 10)
+
+    wide = Image.new("RGB", (32, 16), (0, 0, 255))
+    _paint(wide, (0, 0, 16, 16), (255, 0, 0))
+    exif = wide.getexif()
+    exif[274] = 6
+    turned = client.post("/png", files={"source": ("turned.jpg", _jpeg(wide, exif), "image/jpeg")})
+    assert turned.status_code == 200, turned.text
+    portrait = _open(turned.content)
+    assert portrait.size == (16, 32)
+    red = portrait.getpixel((8, 4))
+    blue = portrait.getpixel((8, 28))
+    assert red[0] >= 250 and red[1] <= 5 and red[2] <= 5
+    assert blue[2] >= 250 and blue[0] <= 5 and blue[1] <= 5
+
+    png = _png(_solid(2, 2, (1, 2, 3), "RGB"))
+    same = client.post("/png", files={"source": ("source.png", png, "image/png")})
+    assert same.status_code == 200
+    assert same.content == png
+
+    refused = client.post("/png", files={"source": ("shot.jpg", b"\xff\xd8\xffnot-a-jpeg", "image/jpeg")})
+    assert refused.status_code == 400
+    other = client.post("/png", files={"source": ("notes.txt", b"not an image", "application/octet-stream")})
+    assert other.status_code == 400
+
+
 def test_pixel_fit_builds_crisp_blocks_on_a_bottom_margin():
     image = _solid(8, 8, (0, 0, 0, 0))
     _paint(image, (0, 0, 4, 8), (255, 0, 0, 255))

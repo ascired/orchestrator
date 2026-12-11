@@ -33,6 +33,7 @@ import {
   runGameText,
 } from '@orchestrator/pack-game'
 import { runGeometry } from './geometry.ts'
+import { pngBytesForStore } from './image-png.ts'
 import {
   aggregateExecutionStatus,
   artifactRefSchema,
@@ -309,7 +310,12 @@ export function createApp(options: {
     const blobs = options.blobs
     if (!blobs) return c.json(errorBody(errorCodes.invalidBlob, 'That cannot be stored.'), 400)
     try {
-      const stored = blobs.storeImage(Buffer.from(await c.req.arrayBuffer()))
+      const png = await pngBytesForStore({
+        bytes: new Uint8Array(await c.req.arrayBuffer()),
+        baseUrl: workerBaseUrl,
+        fetchImpl: options.fetchImpl ?? fetch,
+      })
+      const stored = blobs.storeImage(png)
       return c.json(exemplarRefSchema.parse(stored))
     } catch (error) {
       if (error instanceof BlobStoreError) return c.json(errorBody(error.code, error.message), 400)
